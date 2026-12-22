@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
@@ -571,18 +571,18 @@ const _sampleFront = new THREE.Vector3();
 const _sampleRear = new THREE.Vector3();
 
 // Exact TV Broadcast 3/4 camera constants relative to followed car (forward = tangent, right = (-tangent.z, 0, tangent.x))
-const P_CAM_BACK = 14.0;
-const P_CAM_RIGHT = 10.5;
-const P_CAM_HEIGHT = 6.8;
-const P_CAM_LOOK_AHEAD = 4.5;
-const P_CAM_LOOK_Y = 0.6;
+const P_CAM_BACK = 4.5;
+const P_CAM_RIGHT = 16.5;
+const P_CAM_HEIGHT = 11.5;
+const P_CAM_LOOK_AHEAD = 2.5;
+const P_CAM_LOOK_Y = 0.5;
 
-const MEDIA_CAM_BACK = 24.0;
-const MEDIA_CAM_RIGHT = 20.0;
-const MEDIA_CAM_HEIGHT = 17.5;
-const MEDIA_CAM_LOOK_AHEAD = 5.0;
+const MEDIA_CAM_BACK = 6.0;
+const MEDIA_CAM_RIGHT = 26.0;
+const MEDIA_CAM_HEIGHT = 21.0;
+const MEDIA_CAM_LOOK_AHEAD = 3.0;
 
-export default function RaceCircuit3D({
+function RaceCircuit3D({
   circuit,
   career,
   forecast,
@@ -636,13 +636,18 @@ export default function RaceCircuit3D({
     isSoftwareGl: boolean;
   } | null>(null);
 
-  useEffect(() => {
-    cameraModeRef.current = cameraMode;
-  }, [cameraMode]);
-
-  useEffect(() => {
-    activeFollowSlotRef.current = activeFollowSlot;
-  }, [activeFollowSlot]);
+  // Assign dynamic telemetry/callback props directly to refs during render (zero extra useEffects on HUD ticks)
+  cameraModeRef.current = cameraMode;
+  activeFollowSlotRef.current = activeFollowSlot;
+  raceSpeedRef.current = raceSpeed;
+  careerRef.current = career;
+  forecastRef.current = forecast;
+  onHudSyncRef.current = onHudSync;
+  onGlbStatusRef.current = onGlbStatusChange;
+  onTrackSplineReadyRef.current = onTrackSplineReady;
+  onStartLightsRef.current = onStartLightsChange;
+  onCircuitReadyRef.current = onCircuitReadyChange;
+  safetyCarActiveRef.current = safetyCarActive;
 
   useEffect(() => {
     const prev = sessionModeRef.current;
@@ -651,38 +656,6 @@ export default function RaceCircuit3D({
       resetStartLightsFnRef.current?.();
     }
   }, [sessionMode]);
-
-  useEffect(() => {
-    raceSpeedRef.current = raceSpeed;
-  }, [raceSpeed]);
-
-  useEffect(() => {
-    careerRef.current = career;
-  }, [career]);
-
-  useEffect(() => {
-    forecastRef.current = forecast;
-  }, [forecast]);
-
-  useEffect(() => {
-    onHudSyncRef.current = onHudSync;
-  }, [onHudSync]);
-
-  useEffect(() => {
-    onGlbStatusRef.current = onGlbStatusChange;
-  }, [onGlbStatusChange]);
-
-  useEffect(() => {
-    onTrackSplineReadyRef.current = onTrackSplineReady;
-  }, [onTrackSplineReady]);
-
-  useEffect(() => {
-    onStartLightsRef.current = onStartLightsChange;
-  }, [onStartLightsChange]);
-
-  useEffect(() => {
-    onCircuitReadyRef.current = onCircuitReadyChange;
-  }, [onCircuitReadyChange]);
 
   useEffect(() => {
     graphicsQualityRef.current = graphicsQuality;
@@ -707,10 +680,6 @@ export default function RaceCircuit3D({
       (weatherRef.current === WeatherCondition.LIGHT_RAIN ||
         weatherRef.current === WeatherCondition.HEAVY_RAIN);
   }, [graphicsQuality]);
-
-  useEffect(() => {
-    safetyCarActiveRef.current = safetyCarActive;
-  }, [safetyCarActive]);
 
   useEffect(() => {
     weatherRef.current = weather;
@@ -1457,7 +1426,7 @@ export default function RaceCircuit3D({
     let pitStraightMidY = 0;
     let pitStraightSlopePerUnit = 0;
     let pitSide: 1 | -1 = 1;
-    let pitLateralDist = 7.5;
+    let pitLateralDist = 11.0;
     let hasRealGlbPitAsphalt = false;
     const pitStallHeights: number[] = [];
     const pitBoxPosition = new THREE.Vector3(0, 0, 0);
@@ -1715,7 +1684,7 @@ export default function RaceCircuit3D({
       }
 
       pitSide = best.side;
-      pitLateralDist = best.dist;
+      pitLateralDist = best.dist + 3.5;
       hasRealGlbPitAsphalt = best.asphaltHits >= 4;
     };
 
@@ -1919,6 +1888,11 @@ export default function RaceCircuit3D({
     };
 
     const clock = new THREE.Clock();
+    let smoothDelta = 1 / 60;
+    const _camForward = new THREE.Vector3(0, 0, 1);
+    let camBasisInitialized = false;
+    let lastCamMode: BroadcastCameraMode | null = null;
+    let lastFollowedId: string | null = null;
     let frameId = 0;
     let disposed = false;
     let overviewAngle = 0;
@@ -2056,11 +2030,13 @@ export default function RaceCircuit3D({
       frameId = window.setTimeout(poll, 5);
     };
 
-    // Decoupled 60 FPS requestAnimationFrame loop: trackProgress integrated strictly here with 33ms delta cap
+    // Decoupled 60 FPS requestAnimationFrame loop: trackProgress integrated strictly here with smoothed 33ms delta cap
     const tick = () => {
       if (disposed) return;
       const now = performance.now();
-      const frameDelta = Math.min(0.033, clock.getDelta());
+      const rawDelta = Math.min(0.033, clock.getDelta());
+      smoothDelta = THREE.MathUtils.lerp(smoothDelta, rawDelta > 0 ? rawDelta : 1 / 60, 0.25);
+      const frameDelta = smoothDelta;
       const speed = raceSpeedRef.current;
       const curSession = sessionModeRef.current;
       const totalTrackLength = Math.max(500, activeCurve.getLength());
@@ -2275,16 +2251,9 @@ export default function RaceCircuit3D({
           _carPos.copy(_pt).addScaledVector(_side, car.smoothLateral);
 
           if (activeGlb) {
-            // Zero-raycast 60 FPS elevation read directly from the pre-baked spline heights (maxHitY + 0.34)
-            const targetY = _pt.y;
-            carGroundYCache.set(car.driverId, targetY);
-            const prevY = handle.group.position.y;
-            const smoothAlpha = 1 - Math.exp(-12.0 * frameDelta);
-            const needsSnap =
-              !initializedHeightSet.has(car.driverId) ||
-              !Number.isFinite(prevY) ||
-              Math.abs(prevY - targetY) > 8;
-            _carPos.y = needsSnap ? targetY : THREE.MathUtils.lerp(prevY, targetY, smoothAlpha);
+            // Zero-raycast 60 FPS elevation read directly from the pre-baked spline heights (direct curve placement, zero Y lerp lag)
+            _carPos.y = _pt.y;
+            carGroundYCache.set(car.driverId, _pt.y);
             initializedHeightSet.add(car.driverId);
           } else {
             _carPos.y = Y_CARS;
@@ -2368,8 +2337,22 @@ export default function RaceCircuit3D({
       ) => {
         const tan = carTangents.get(drvId) ?? _tan;
         const lenXZ = Math.hypot(tan.x, tan.z) || 1;
-        const fx = tan.x / lenXZ;
-        const fz = tan.z / lenXZ;
+        const rawFx = tan.x / lenXZ;
+        const rawFz = tan.z / lenXZ;
+
+        if (!camBasisInitialized || lastCamMode !== effectiveMode || lastFollowedId !== drvId) {
+          _camForward.set(rawFx, 0, rawFz);
+          camBasisInitialized = true;
+        } else {
+          const basisAlpha = 1 - Math.exp(-8.5 * frameDelta);
+          _prevTan.set(rawFx, 0, rawFz);
+          _camForward.lerp(_prevTan, basisAlpha);
+          if (_camForward.lengthSq() < 1e-6) _camForward.copy(_prevTan);
+          else _camForward.normalize();
+        }
+
+        const fx = _camForward.x;
+        const fz = _camForward.z;
         const rx = -fz;
         const rz = fx;
         _desiredCamPos.set(
@@ -2479,14 +2462,19 @@ export default function RaceCircuit3D({
         camera.updateProjectionMatrix();
       }
 
-      // Smooth TV camera dampening toward exact target position and look-ahead point
-      const dampAlpha = isSoftwareGl ? 0.35 : 1 - Math.exp(-7.5 * frameDelta);
-      camera.position.lerp(_desiredCamPos, dampAlpha);
+      lastCamMode = effectiveMode;
+      lastFollowedId = followedDriverId;
+
+      // Rigidly lock camera position to followed car updated in the same frame (zero longitudinal lerp lag);
+      // smooth ONLY rotation / lookAt target (and static OVERVIEW transitions).
+      const rotDampAlpha = isSoftwareGl ? 0.35 : 1 - Math.exp(-10.0 * frameDelta);
       if (followedObj) {
-        _currentLook.lerp(_lookTarget, Math.min(1, dampAlpha * 1.4));
+        camera.position.copy(_desiredCamPos);
+        _currentLook.lerp(_lookTarget, Math.min(1, rotDampAlpha * 1.4));
         camera.lookAt(_currentLook);
       } else {
-        _currentLook.lerp(_lookTarget, dampAlpha);
+        camera.position.lerp(_desiredCamPos, isSoftwareGl ? 0.35 : 1 - Math.exp(-7.5 * frameDelta));
+        _currentLook.lerp(_lookTarget, rotDampAlpha);
         camera.lookAt(_currentLook);
       }
 
@@ -2597,3 +2585,17 @@ export default function RaceCircuit3D({
 
   return <div ref={mountRef} className="w-full h-full relative" />;
 }
+
+export default memo(RaceCircuit3D, (prev, next) => {
+  return (
+    prev.circuit.id === next.circuit.id &&
+    prev.glbTrack?.key === next.glbTrack?.key &&
+    prev.graphicsQuality === next.graphicsQuality &&
+    prev.raceSpeed === next.raceSpeed &&
+    prev.cameraMode === next.cameraMode &&
+    prev.activeFollowSlot === next.activeFollowSlot &&
+    prev.sessionMode === next.sessionMode &&
+    prev.weather === next.weather &&
+    prev.safetyCarActive === next.safetyCarActive
+  );
+});

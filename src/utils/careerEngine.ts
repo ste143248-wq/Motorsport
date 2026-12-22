@@ -310,6 +310,48 @@ export function loadCareer(): CareerState | null {
         drivers: [...migrated.drivers, ...missingScouts],
       };
     }
+
+    // Migrate GMA rules to single-proposal-at-a-time + ensure initial vote points >= 1
+    const proposedRules = migrated.gmaRules.filter((r) => r.status === 'PROPOSED');
+    if (proposedRules.length > 1) {
+      const keepProposal = proposedRules.find((r) => r.playerVoted !== null) ?? proposedRules[0];
+      const passedOrRejected = migrated.gmaRules.filter((r) => r.status !== 'PROPOSED');
+      migrated = {
+        ...migrated,
+        gmaRules: [...passedOrRejected, keepProposal],
+        inbox: migrated.inbox.map((m) =>
+          m.id === 'mail_4' && m.subject.includes('4 proposte')
+            ? {
+                ...m,
+                subject: 'Convocazione Assemblea GMA: 1 proposta al voto',
+                body: `È aperta la votazione GMA sulla proposta "${keepProposal.title}". Apri l'Assemblea GMA per votare A Favore, Contro o Astenerti prima della prossima gara.`,
+                requiresAction: true,
+                actionTaken: keepProposal.playerVoted !== null,
+                actionKind: 'GMA_VOTE' as const,
+                actionLabel: 'Vota / Apri Assemblea GMA',
+                actionSection: NavSection.GMA,
+              }
+            : m
+        ),
+      };
+    }
+
+    const activeUnvoted = migrated.gmaRules.find(
+      (r) => r.status === 'PROPOSED' && r.playerVoted === null
+    );
+    const pTeamMigrated = getPlayerTeam(migrated);
+    if (
+      (activeUnvoted && pTeamMigrated.gmaVotePoints <= 0) ||
+      (migrated.day === 1 && migrated.currentRoundIndex === 0 && pTeamMigrated.gmaVotePoints !== 1 && activeUnvoted)
+    ) {
+      migrated = {
+        ...migrated,
+        teams: migrated.teams.map((t) =>
+          t.id === migrated.playerTeamId ? { ...t, gmaVotePoints: 1 } : t
+        ),
+      };
+    }
+
     if (migrated !== parsed) {
       saveCareer(migrated);
     }
@@ -1371,7 +1413,7 @@ export function applyPostRaceResults(
 
       if (promotedIds.has(tm.id)) tm.seasonTargetPos = 9;
       else if (relegatedIds.has(tm.id)) tm.seasonTargetPos = 2;
-      tm.gmaVotePoints = tm.tier === SeriesTier.WMC ? 3 : tm.tier === SeriesTier.APSC ? 2 : 1;
+      tm.gmaVotePoints = 1;
     });
 
     // Compress Player Chassis into fresh Spec-Base next-season parts keeping HQ & Chief Engineer permanent gains
@@ -1503,7 +1545,7 @@ export function applyPostRaceResults(
       relegated: relegatedIds.has(next.playerTeamId),
     };
 
-    // Resolve open GMA proposals and generate 3 NEW GMA proposals for the upcoming season!
+    // Resolve any open GMA proposal and generate ONLY 1 new GMA proposal for the upcoming season!
     const resolvedRules = next.gmaRules.map((r) => {
       if (r.status !== 'PROPOSED') return r;
       const passed = r.votesFor > r.votesAgainst;
@@ -1518,21 +1560,34 @@ export function applyPostRaceResults(
     const inactiveTemplates = SEASONAL_GMA_TEMPLATES.filter(
       (tmpl) => !tmpl.ruleKey || !activePassedByKey.has(tmpl.ruleKey)
     );
-    const pool = inactiveTemplates.length >= 3 ? inactiveTemplates : SEASONAL_GMA_TEMPLATES;
-    const freshProposals: GMARule[] = [];
-    for (let k = 0; k < 3; k++) {
-      const tmpl = pool[(next.season * 3 + k) % pool.length];
-      freshProposals.push({
-        id: `gma_s${next.season}_${k + 1}`,
-        ...tmpl,
-        targetSeries: k === 0 ? newPlayerTier : 'ALL',
-        status: 'PROPOSED',
-        votesFor: 2 + ((next.season + k) % 4),
-        votesAgainst: 2 + ((next.season + k + 1) % 3),
-        playerVoted: null,
-      });
-    }
-    next.gmaRules = [...Array.from(activePassedByKey.values()), ...freshProposals];
+    const pool = inactiveTemplates.length > 0 ? inactiveTemplates : SEASONAL_GMA_TEMPLATES;
+    const pickedTmpl = pool[next.season % pool.length];
+    const freshProposal: GMARule = {
+      id: `gma_s${next.season}_1`,
+      ...pickedTmpl,
+      targetSeries: 'ALL',
+      status: 'PROPOSED',
+      votesFor: 3 + (next.season % 3),
+      votesAgainst: 3 + ((next.season + 1) % 2),
+      playerVoted: null,
+    };
+    next.gmaRules = [...Array.from(activePassedByKey.values()), freshProposal];
+
+    next.inbox.unshift({
+      id: `mail_gma_s${next.season}_1`,
+      from: 'Segreteria GMA',
+      role: 'Commissione Regolamenti',
+      category: 'GMA',
+      subject: `Assemblea GMA Stagione ${next.season}: ${freshProposal.title}`,
+      body: `È aperta una nuova votazione GMA su "${freshProposal.title}". Hai 1 punto voto disponibile: esprimi la tua preferenza nell'Assemblea GMA prima della prima gara.`,
+      day: 1,
+      read: false,
+      requiresAction: true,
+      actionTaken: false,
+      actionKind: 'GMA_VOTE',
+      actionLabel: 'Vota / Apri Assemblea GMA',
+      actionSection: NavSection.GMA,
+    });
 
     next.inbox.unshift({
       id: `mail_newseason_${next.season}`,
@@ -1540,14 +1595,83 @@ export function applyPostRaceResults(
       role: 'Fine Stagione',
       category: 'PRESIDENTE',
       subject: `Stagione ${next.season} al via! Serie attuale: ${next.teams[pTeamIdx].tier}`,
-      body: `La stagione si è chiusa al ${playerStandingPos}° posto con un premio costruttori di ${formatMoney(seasonBonus)}. Nuovo telaio compresso in base a HQ e Ingegnere Capo; 3 nuove proposte GMA aperte al voto.`,
+      body: `La stagione si è chiusa al ${playerStandingPos}° posto con un premio costruttori di ${formatMoney(seasonBonus)}. Nuovo telaio compresso in base a HQ e Ingegnere Capo.`,
       day: 1,
       read: false,
-      actionLabel: 'Classifiche & GMA',
-      actionSection: NavSection.CHAMPIONSHIP,
+      actionLabel: 'Apri Classifiche',
+      actionSection: NavSection.STANDINGS,
     });
   } else {
+    // Mid-season: resolve any active GMA vote after the race weekend
+    const openProposal = next.gmaRules.find((r) => r.status === 'PROPOSED');
+    if (openProposal) {
+      const passed = openProposal.votesFor > openProposal.votesAgainst;
+      next.gmaRules = next.gmaRules.map((r) =>
+        r.id === openProposal.id
+          ? { ...r, status: passed ? ('PASSED' as const) : ('REJECTED' as const) }
+          : r
+      );
+      next.inbox.unshift({
+        id: `mail_gma_res_${openProposal.id}_${Date.now()}`,
+        from: 'Segreteria GMA',
+        role: 'Esito Assemblea',
+        category: 'GMA',
+        subject: `Esito Voto GMA: ${openProposal.title} ${passed ? 'Approvata' : 'Respinta'}`,
+        body: `L'Assemblea GMA ha scrutinato i voti (${openProposal.votesFor} a favore, ${openProposal.votesAgainst} contro): la regola "${openProposal.title}" è stata ${passed ? 'approvata ed entra nel Regolamento in Vigore' : 'respinta'}.`,
+        day: next.day,
+        read: false,
+        actionLabel: 'Apri Assemblea GMA',
+        actionSection: NavSection.GMA,
+      });
+    }
+
     next.currentRoundIndex += 1;
+
+    // Schedule 2 additional single-proposal GMA assemblies during the season (total ~3 per season)
+    const vote2Round = Math.max(2, Math.floor(seasonCalendarLen / 3));
+    const vote3Round = Math.max(vote2Round + 2, Math.floor((seasonCalendarLen * 2) / 3));
+    const hasOpenVote = next.gmaRules.some((r) => r.status === 'PROPOSED');
+    if (!hasOpenVote && (next.currentRoundIndex === vote2Round || next.currentRoundIndex === vote3Round)) {
+      const activeKeys = new Set(
+        next.gmaRules.filter((r) => r.status === 'PASSED' && r.ruleKey).map((r) => r.ruleKey!)
+      );
+      const alreadyProposedIds = new Set(next.gmaRules.map((r) => r.ruleKey).filter(Boolean));
+      const candidates = SEASONAL_GMA_TEMPLATES.filter(
+        (tmpl) => !tmpl.ruleKey || (!activeKeys.has(tmpl.ruleKey) && !alreadyProposedIds.has(tmpl.ruleKey))
+      );
+      const fallback = SEASONAL_GMA_TEMPLATES.filter(
+        (tmpl) => !tmpl.ruleKey || !activeKeys.has(tmpl.ruleKey)
+      );
+      const pool = candidates.length > 0 ? candidates : fallback.length > 0 ? fallback : SEASONAL_GMA_TEMPLATES;
+      const tmpl = pool[(next.season + next.currentRoundIndex) % pool.length];
+      const newProposal: GMARule = {
+        id: `gma_s${next.season}_r${next.currentRoundIndex + 1}_${Date.now()}`,
+        ...tmpl,
+        targetSeries: 'ALL',
+        status: 'PROPOSED',
+        votesFor: 3,
+        votesAgainst: 3,
+        playerVoted: null,
+      };
+      next.gmaRules = [...next.gmaRules, newProposal];
+      next.teams[pTeamIdx].gmaVotePoints = Math.max(1, next.teams[pTeamIdx].gmaVotePoints);
+
+      next.inbox.unshift({
+        id: `mail_gma_call_s${next.season}_r${next.currentRoundIndex + 1}`,
+        from: 'Segreteria GMA',
+        role: 'Commissione Regolamenti',
+        category: 'GMA',
+        subject: `Convocazione GMA: ${newProposal.title}`,
+        body: `La Commissione Regolamenti ha aperto una nuova votazione su "${newProposal.title}". Hai ${next.teams[pTeamIdx].gmaVotePoints} punto voto disponibile: esprimi la tua scelta nell'Assemblea GMA.`,
+        day: next.day,
+        read: false,
+        requiresAction: true,
+        actionTaken: false,
+        actionKind: 'GMA_VOTE',
+        actionLabel: 'Vota / Apri Assemblea GMA',
+        actionSection: NavSection.GMA,
+      });
+    }
   }
 
   next.activeRaceWeekend = null;
@@ -1855,6 +1979,66 @@ export function resolveMailAction(
         : m
     ),
   };
+}
+
+export const GMA_PROPOSAL_COST = 1_000_000;
+
+export function proposeGmaRule(
+  state: CareerState,
+  template: Omit<GMARule, 'id' | 'status' | 'votesFor' | 'votesAgainst' | 'playerVoted'>
+): CareerState {
+  if (state.gmaRules.some((r) => r.status === 'PROPOSED')) return state;
+  const playerTeam = getPlayerTeam(state);
+  if (playerTeam.budget < GMA_PROPOSAL_COST) return state;
+
+  const newRule: GMARule = {
+    id: `gma_custom_s${state.season}_${Date.now()}`,
+    ...template,
+    targetSeries: 'ALL',
+    status: 'PROPOSED',
+    votesFor: 3,
+    votesAgainst: 3,
+    playerVoted: null,
+  };
+
+  return {
+    ...state,
+    teams: state.teams.map((t) =>
+      t.id === state.playerTeamId
+        ? {
+            ...t,
+            budget: t.budget - GMA_PROPOSAL_COST,
+            gmaVotePoints: Math.max(1, t.gmaVotePoints),
+          }
+        : t
+    ),
+    gmaRules: [...state.gmaRules, newRule],
+  };
+}
+
+export function getCircuitPreviewInfo(circuit: Circuit): {
+  weatherLabel: string;
+  recommendedCompounds: string;
+} {
+  const weatherLabel =
+    circuit.rainChance >= 45
+      ? `Rischio Pioggia (${circuit.rainChance}%)`
+      : circuit.rainChance >= 25
+        ? `Variabile (${circuit.rainChance}% pioggia)`
+        : circuit.isNight
+          ? `Notturna Asciutta (${circuit.rainChance}%)`
+          : `Sereno (${circuit.rainChance}% pioggia)`;
+
+  const dryCompounds =
+    circuit.keyStats.usuraGomme >= 4
+      ? 'Medium / Hard'
+      : circuit.keyStats.usuraGomme === 3
+        ? 'Soft / Medium'
+        : 'Soft / Medium';
+  const recommendedCompounds =
+    circuit.rainChance >= 35 ? `${dryCompounds} + Intermedie` : dryCompounds;
+
+  return { weatherLabel, recommendedCompounds };
 }
 
 export { createNewCareer };

@@ -48,6 +48,7 @@ import {
   getSeasonLedger,
   getUsedMechanicSlots,
   loadCareer,
+  proposeGmaRule,
   resolveMailAction,
   saveCareer,
 } from './utils/careerEngine';
@@ -748,6 +749,10 @@ export default function App() {
     });
   };
 
+  const handleProposeGmaRule = (template: Parameters<typeof proposeGmaRule>[1]) => {
+    setCareer((prev) => (prev ? proposeGmaRule(prev, template) : prev));
+  };
+
   const openCarWithTab = (tab: CarSubTab) => {
     setCarSubTab(tab);
     setActiveSection(NavSection.CAR);
@@ -965,7 +970,17 @@ export default function App() {
                 ? 'GMA'
                 : 'STANDINGS'
           }
+          onChangeTab={(tab) => {
+            setActiveSection(
+              tab === 'CALENDAR'
+                ? NavSection.CALENDAR
+                : tab === 'GMA'
+                  ? NavSection.GMA
+                  : NavSection.STANDINGS
+            );
+          }}
           onVoteGma={handleVoteGma}
+          onProposeGmaRule={handleProposeGmaRule}
           onClose={() => setActiveSection(NavSection.HOME)}
         />
       )}

@@ -175,7 +175,7 @@ export default function FinanceSection({
       <button
         key={slotIdx}
         onClick={() => setActiveSlot(slotIdx)}
-        className={`py-2 px-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-0.5 ${
+        className={`py-1.5 px-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-0.5 ${
           selected
             ? 'bg-orange-500/20 border-orange-400 ring-1 ring-orange-400/50'
             : sp
@@ -289,9 +289,9 @@ export default function FinanceSection({
     >
       {currentView === 'SPONSORS' ? (
         /* 100% DEDICATED FULLSCREEN SPONSOR MANAGER (Top half: 6 slots, Bottom half: 3 side-by-side offers) */
-        <div className="flex-1 min-h-0 p-2.5 flex flex-col gap-2 overflow-hidden">
+        <div className="flex-1 min-h-0 p-2.5 flex flex-col gap-2 overflow-y-auto panel-scroll">
           {/* TOP HALF: 6 Sponsor Slots (Row 1: Fixed 1-3, Row 2: Bonus 4-6) */}
-          <div className="bg-zinc-950/90 border border-white/10 rounded-xl p-2 flex flex-col gap-1.5 shrink-0">
+          <div className="bg-zinc-950/90 border border-white/10 rounded-xl p-2.5 flex flex-col gap-2 shrink-0">
             <div className="flex items-center justify-between gap-2 text-[10px] px-0.5">
               <h2 className="font-bold text-white flex items-center gap-1.5 text-xs">
                 <Handshake className="w-3.5 h-3.5 text-orange-400" />
@@ -304,17 +304,17 @@ export default function FinanceSection({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-3 gap-2">
               {fixedSlots.map(renderSponsorSlotCard)}
             </div>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-3 gap-2">
               {bonusSlots.map(renderSponsorSlotCard)}
             </div>
           </div>
 
-          {/* BOTTOM HALF: 3 Side-by-Side Sponsor Offers (always fully visible without scrolling) */}
-          <div className="flex-1 min-h-0 bg-zinc-950/90 border border-white/10 rounded-xl p-2.5 flex flex-col gap-2 overflow-hidden">
-            <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-1.5 shrink-0">
+          {/* BOTTOM HALF: 3 Side-by-Side Sponsor Offers (full natural height, zero clipping) */}
+          <div className="bg-zinc-950/90 border border-white/10 rounded-xl p-2.5 flex flex-col gap-2 shrink-0">
+            <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-1.5">
               <div className="flex items-center gap-2 min-w-0">
                 <span
                   className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide shrink-0 ${
@@ -338,7 +338,7 @@ export default function FinanceSection({
               </span>
             </div>
 
-            <div className="flex-1 min-h-0 grid grid-cols-3 gap-3 overflow-hidden">
+            <div className="grid grid-cols-3 gap-2.5 items-stretch">
               {topOffersForSlot.length > 0 ? (
                 topOffersForSlot.map((offer) => {
                   const eligibility = canSignSponsorOffer(career, offer);
@@ -346,21 +346,22 @@ export default function FinanceSection({
                   return (
                     <div
                       key={offer.id}
-                      className={`h-full min-h-0 p-2.5 rounded-xl border flex flex-col justify-between gap-1.5 overflow-hidden ${
+                      className={`p-2.5 rounded-xl border flex flex-col justify-between gap-1.5 ${
                         locked
                           ? 'bg-zinc-900/50 border-white/5 opacity-60'
                           : 'bg-zinc-900/85 border-white/15 hover:border-orange-400/60 transition-colors'
                       }`}
                     >
-                      <div className="space-y-1.5 min-h-0 overflow-hidden">
-                        <div className="flex items-start justify-between gap-1.5">
+                      <div className="flex flex-col gap-1.5">
+                        {/* Riga 1: Nome Sponsor + Stelle a sinistra, Durata a destra */}
+                        <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <div className="text-xs sm:text-sm font-bold text-white truncate leading-tight">
+                            <div className="text-xs sm:text-sm font-bold text-white leading-tight break-words">
                               {offer.name}
                             </div>
                             <div className="flex items-center gap-0.5 text-amber-400 mt-0.5">
                               {Array.from({ length: offer.tierStars }).map((_, i) => (
-                                <Star key={i} className="w-2.5 h-2.5 fill-amber-400" />
+                                <Star key={i} className="w-3 h-3 fill-amber-400" />
                               ))}
                             </div>
                           </div>
@@ -369,37 +370,40 @@ export default function FinanceSection({
                           </span>
                         </div>
 
-                        <div className="bg-zinc-950/80 border border-white/10 rounded-lg px-2 py-1.5 space-y-1 font-mono-tabular">
-                          <div className="flex items-center justify-between text-[11px]">
-                            <span className="text-zinc-400 font-sans">Premio / GP</span>
+                        {/* Righe 2-4: Premio Gara, Bonus Firma, Obiettivo */}
+                        <div className="bg-zinc-950/80 border border-white/10 rounded-lg px-2.5 py-2 flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between gap-2 text-[11px] leading-tight">
+                            <span className="text-zinc-400 shrink-0">Premio Gara:</span>
                             {offer.kind === 'FIXED' ? (
-                              <span className="text-emerald-400 font-bold">
+                              <span className="text-emerald-400 font-bold font-mono-tabular whitespace-nowrap">
                                 +{formatMoney(offer.fixedPerRace)}/GP
                               </span>
                             ) : (
-                              <span className="text-amber-300 font-bold">
+                              <span className="text-amber-300 font-bold font-mono-tabular whitespace-nowrap">
                                 +{formatMoney(offer.bonusAmount)}/GP
                               </span>
                             )}
                           </div>
-                          <div className="flex items-center justify-between text-[10px]">
-                            <span className="text-zinc-400 font-sans">Bonus Firma</span>
+
+                          <div className="flex items-center justify-between gap-2 text-[11px] leading-tight">
+                            <span className="text-zinc-400 shrink-0">Bonus Firma:</span>
                             <span
-                              className={
+                              className={`font-mono-tabular font-bold whitespace-nowrap ${
                                 (offer.upfrontBonus ?? 0) > 0
-                                  ? 'text-sky-300 font-bold'
+                                  ? 'text-sky-300'
                                   : 'text-zinc-400'
-                              }
+                              }`}
                             >
                               {(offer.upfrontBonus ?? 0) > 0
                                 ? `+${formatMoney(offer.upfrontBonus!)}`
                                 : '€0'}
                             </span>
                           </div>
-                          <div className="flex items-center justify-between text-[10px] pt-0.5 border-t border-white/5 gap-1">
-                            <span className="text-zinc-400 font-sans shrink-0">Obiettivo</span>
+
+                          <div className="flex items-start justify-between gap-2 text-[11px] leading-tight pt-1 border-t border-white/10">
+                            <span className="text-zinc-400 shrink-0">Obiettivo:</span>
                             <span
-                              className={`font-sans font-semibold truncate text-right ${
+                              className={`font-semibold text-right leading-tight ${
                                 offer.kind === 'FIXED' ? 'text-sky-300' : 'text-amber-300'
                               }`}
                             >
@@ -409,21 +413,22 @@ export default function FinanceSection({
                         </div>
 
                         {locked && eligibility.reason && (
-                          <div className="text-[10px] text-rose-300 flex items-center gap-1 truncate">
+                          <div className="text-[10px] text-rose-300 flex items-center gap-1 leading-tight">
                             <Lock className="w-3 h-3 shrink-0" />
-                            <span className="truncate">{eligibility.reason}</span>
+                            <span>{eligibility.reason}</span>
                           </div>
                         )}
                       </div>
 
+                      {/* Riga 5: Pulsante FIRMA CONTRATTO */}
                       <button
                         disabled={locked}
                         onClick={() => onSignSponsor(activeSlot, offer)}
-                        className="w-full py-1.5 px-2.5 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 text-[11px] font-extrabold tracking-wide uppercase shrink-0 cursor-pointer disabled:cursor-not-allowed flex items-center justify-center gap-1.5 transition-colors"
+                        className="w-full py-1.5 px-2.5 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 text-xs font-extrabold tracking-wide uppercase shrink-0 cursor-pointer disabled:cursor-not-allowed flex items-center justify-center gap-1.5 transition-colors mt-0.5"
                       >
                         {locked ? (
                           <>
-                            <Lock className="w-3 h-3" />
+                            <Lock className="w-3.5 h-3.5" />
                             Non Idoneo
                           </>
                         ) : (
@@ -437,7 +442,7 @@ export default function FinanceSection({
                   );
                 })
               ) : (
-                <div className="col-span-3 flex items-center justify-center text-xs text-zinc-400">
+                <div className="col-span-3 flex items-center justify-center py-6 text-xs text-zinc-400">
                   Nessuna altra offerta disponibile per questa categoria.
                 </div>
               )}

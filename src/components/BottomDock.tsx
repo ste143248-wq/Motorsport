@@ -8,6 +8,7 @@ import {
   Handshake,
   Home,
   Mail,
+  Scale,
   Shield,
   Target,
   Trophy,
@@ -50,6 +51,7 @@ const DOCK_TABS: Array<{
   { id: NavSection.SPONSORS, label: 'Sponsor', icon: Handshake },
   { id: NavSection.STANDINGS, label: 'Classifiche', icon: Trophy },
   { id: NavSection.CALENDAR, label: 'Calendario', icon: Calendar },
+  { id: NavSection.GMA, label: 'GMA', icon: Scale },
 ];
 
 export default function BottomDock({
@@ -63,6 +65,9 @@ export default function BottomDock({
   const unreadCount = career.inbox.filter((m) => !m.read).length;
   const pendingActionCount = getPendingActionMails(career).length;
   const freeSponsorSlots = getFreeSponsorSlotsCount(career);
+  const hasOpenGmaVote = career.gmaRules.some(
+    (r) => r.status === 'PROPOSED' && r.playerVoted === null
+  );
   const raceReady = isRaceWeekReady(career);
   const needsSeasonBudget = career.seasonBudgetClaimed === false;
 
@@ -74,12 +79,12 @@ export default function BottomDock({
           const Icon = item.icon;
           const isActive =
             activeSection === item.id ||
-            (item.id === NavSection.STANDINGS &&
-              (activeSection === NavSection.CHAMPIONSHIP || activeSection === NavSection.GMA));
+            (item.id === NavSection.STANDINGS && activeSection === NavSection.CHAMPIONSHIP);
 
           const showInboxBadge =
             item.id === NavSection.INBOX && (pendingActionCount > 0 || unreadCount > 0);
           const showSponsorBadge = item.id === NavSection.SPONSORS && freeSponsorSlots > 0;
+          const showGmaBadge = item.id === NavSection.GMA && hasOpenGmaVote;
 
           return (
             <button
@@ -110,6 +115,14 @@ export default function BottomDock({
                   className="ml-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-zinc-950 text-[10px] font-mono-tabular font-extrabold leading-none flex items-center justify-center shadow-sm"
                 >
                   {freeSponsorSlots}
+                </span>
+              )}
+              {showGmaBadge && (
+                <span
+                  title="Votazione GMA aperta"
+                  className="ml-0.5 min-w-[16px] h-4 px-1 rounded-full bg-orange-500 text-zinc-950 text-[10px] font-mono-tabular font-extrabold leading-none flex items-center justify-center shadow-sm"
+                >
+                  1
                 </span>
               )}
             </button>

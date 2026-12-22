@@ -120,11 +120,13 @@ export default function TopBar({
 
         <button
           onClick={() => onSelectSection(NavSection.CALENDAR)}
-          title={`Prossimo GP: ${circuit.name}`}
+          title={`Anteprima GP e Calendario: ${circuit.name}`}
           className={`px-2.5 py-1 rounded-lg border text-xs flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
-            raceReady
-              ? 'bg-orange-500/20 border-orange-500/60 text-orange-300'
-              : 'bg-zinc-900/80 border-white/10 text-zinc-200 hover:bg-zinc-800'
+            activeSection === NavSection.CALENDAR
+              ? 'bg-zinc-800 border-amber-500/60 text-white'
+              : raceReady
+                ? 'bg-orange-500/20 border-orange-500/60 text-orange-300'
+                : 'bg-zinc-900/80 border-white/10 text-zinc-200 hover:bg-zinc-800'
           }`}
         >
           <WeatherIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />

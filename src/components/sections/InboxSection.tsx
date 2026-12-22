@@ -13,6 +13,7 @@ import {
 import { CareerState, NavSection } from '../../types/game';
 import {
   formatMoney,
+  getCircuitPreviewInfo,
   getCurrentCircuit,
   getNextRaceDay,
   getPlayerTeam,
@@ -47,6 +48,7 @@ export default function InboxSection({
 
   const team = getPlayerTeam(career);
   const circuit = getCurrentCircuit(career);
+  const circuitPreview = getCircuitPreviewInfo(circuit);
   const daysLeft = Math.max(0, getNextRaceDay(career) - career.day);
   const objectiveOptions = getSeasonObjectiveOptions(team.tier);
 
@@ -290,7 +292,7 @@ export default function InboxSection({
                     onClick={() => onNavigate(NavSection.GMA)}
                     className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
                   >
-                    Apri Votazioni GMA
+                    Vota / Apri Assemblea GMA
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -364,7 +366,19 @@ export default function InboxSection({
                 <span>Freni</span>
                 <span className="text-white font-mono-tabular">{circuit.keyStats.freni}/5</span>
               </div>
+              <div className="flex justify-between text-zinc-400 pt-1 border-t border-white/10">
+                <span>Mescole</span>
+                <span className="text-amber-300 font-semibold">{circuitPreview.recommendedCompounds}</span>
+              </div>
             </div>
+
+            <button
+              onClick={() => onNavigate(NavSection.CALENDAR)}
+              className="w-full py-1.5 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-orange-500/40 text-orange-300 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              Anteprima GP · Calendario
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
           </div>
 
           <div className="flex-1 bg-zinc-950/80 border border-white/10 rounded-xl p-3.5 flex flex-col justify-between">
