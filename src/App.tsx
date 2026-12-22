@@ -5,7 +5,7 @@ import MainMenu from './components/MainMenu';
 import PreSeasonSetupScreen from './components/PreSeasonSetupScreen';
 import TopBar from './components/TopBar';
 import RaceWeekendModal from './components/race/RaceWeekendModal';
-import CarSection, { CarSubTab } from './components/sections/CarSection';
+import CarSection, { CarSubTab, StartDesignPayload } from './components/sections/CarSection';
 import ChampionshipSection from './components/sections/ChampionshipSection';
 import DriversSection from './components/sections/DriversSection';
 import FinanceSection from './components/sections/FinanceSection';
@@ -22,7 +22,6 @@ import {
   HQBuildingId,
   LiveryConfig,
   NavSection,
-  PartType,
   PitCrewConfig,
   RaceCarTelemetry,
   SponsorOffer,
@@ -194,43 +193,39 @@ export default function App() {
     });
   };
 
-  const handleStartDesign = (
-    type: PartType,
-    specLevel: 1 | 2 | 3 | 4 | 5,
-    cost: number,
-    days: number,
-    perfGain: number,
-    relPenalty: number,
-    isIllegal: boolean
-  ) => {
+  const handleStartDesign = (payload: StartDesignPayload) => {
     setCareer((prev) => {
       if (!prev || prev.activeDesignJob) return prev;
       const pTeam = prev.teams.find((t) => t.id === prev.playerTeamId)!;
-      if (pTeam.budget < cost) return prev;
+      if (pTeam.budget < payload.cost) return prev;
 
       const bestExisting = Math.max(
-        ...prev.parts.filter((p) => p.type === type).map((p) => p.performance),
+        ...prev.parts.filter((p) => p.type === payload.type).map((p) => p.performance),
         60
       );
-      const targetPerformance = bestExisting + perfGain;
+      const targetPerformance = bestExisting + payload.perfGain;
+      const targetMaxPerformance = targetPerformance + Math.max(25, 35 + payload.maxPerfBonus);
+      const targetReliability = Math.max(30, Math.min(94, Math.round(64 + payload.relDelta)));
+      const illegalRisk = payload.riskPoints > 0 ? Math.min(95, payload.riskPoints * 18) : 0;
 
       return {
         ...prev,
         teams: prev.teams.map((t) =>
-          t.id === prev.playerTeamId ? { ...t, budget: t.budget - cost } : t
+          t.id === prev.playerTeamId ? { ...t, budget: t.budget - payload.cost } : t
         ),
         activeDesignJob: {
           id: `job_${Date.now()}`,
-          type,
-          specLevel,
+          type: payload.type,
+          specLevel: payload.specLevel,
+          grade: payload.grade,
           targetPerformance,
-          targetMaxPerformance: targetPerformance + 40,
-          targetReliability: Math.max(60, Math.min(70, Math.round(66 + relPenalty * 0.22))),
-          isIllegal,
-          illegalRisk: isIllegal ? 38 : 0,
-          daysTotal: days,
-          daysLeft: days,
-          cost,
+          targetMaxPerformance,
+          targetReliability,
+          isIllegal: payload.riskPoints > 0,
+          illegalRisk,
+          daysTotal: payload.days,
+          daysLeft: payload.days,
+          cost: payload.cost,
         },
       };
     });
@@ -245,12 +240,22 @@ export default function App() {
       if (!prev) return prev;
       const maxSlots = getMaxMechanicSlots(prev);
       const usedSlots = getUsedMechanicSlots(prev.parts);
-      if (delta > 0 && usedSlots >= maxSlots) return prev;
 
       return {
         ...prev,
         parts: prev.parts.map((p) => {
           if (p.id !== partId) return p;
+          if (delta === 0) {
+            if (p.assignedMechanics > 0 && p.upgradeTarget === target) {
+              return { ...p, assignedMechanics: 0, upgradeTarget: null };
+            }
+            if (p.assignedMechanics > 0 && p.upgradeTarget !== target) {
+              return { ...p, upgradeTarget: target };
+            }
+            if (usedSlots >= maxSlots) return p;
+            return { ...p, assignedMechanics: 1, upgradeTarget: target };
+          }
+          if (delta > 0 && usedSlots >= maxSlots) return p;
           const nextCount = Math.max(0, p.assignedMechanics + delta);
           return {
             ...p,
@@ -260,6 +265,10 @@ export default function App() {
         }),
       };
     });
+  };
+
+  const handleSetFactoryPriority = (priority: 0 | 25 | 50 | 75 | 100) => {
+    setCareer((prev) => (prev ? { ...prev, factoryReliabilityPriority: priority } : prev));
   };
 
   const handleEquipPart = (partId: string, slot: 1 | 2) => {
@@ -623,6 +632,7 @@ export default function App() {
             onUpdateLivery={handleUpdateLivery}
             onStartDesign={handleStartDesign}
             onAssignMechanics={handleAssignMechanics}
+            onSetFactoryPriority={handleSetFactoryPriority}
             onEquipPart={handleEquipPart}
           />
         )}

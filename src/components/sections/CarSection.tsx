@@ -1,9 +1,12 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Check,
   Hammer,
+  Lock,
   Palette,
+  Play,
   Settings2,
   ShieldAlert,
   Sparkles,
@@ -14,11 +17,14 @@ import {
   CareerState,
   LiveryConfig,
   LiveryPattern,
+  PartGrade,
   PartType,
   TireCompound,
 } from '../../types/game';
 import {
   CarRadarStats,
+  estimateFactoryPartDays,
+  estimateTotalFactoryDays,
   formatMoney,
   getBuildingLevel,
   getCarRadarStats,
@@ -34,40 +40,98 @@ import CarShowroom3D from '../three/CarShowroom3D';
 
 export type CarSubTab = 'DESIGN' | 'FIT' | 'FACTORY' | 'SHOWROOM';
 
+export interface StartDesignPayload {
+  type: PartType;
+  specLevel: 1 | 2 | 3 | 4 | 5;
+  grade: PartGrade;
+  cost: number;
+  days: number;
+  perfGain: number;
+  maxPerfBonus: number;
+  relDelta: number;
+  riskPoints: number;
+}
+
 interface CarSectionProps {
   career: CareerState;
   activeTab: CarSubTab;
   onChangeTab: (tab: CarSubTab) => void;
   onUpdateLivery: (livery: LiveryConfig) => void;
-  onStartDesign: (
-    type: PartType,
-    specLevel: 1 | 2 | 3 | 4 | 5,
-    cost: number,
-    days: number,
-    perfGain: number,
-    relPenalty: number,
-    isIllegal: boolean
-  ) => void;
+  onStartDesign: (payload: StartDesignPayload) => void;
   onAssignMechanics: (partId: string, target: 'PERFORMANCE' | 'RELIABILITY', delta: number) => void;
+  onSetFactoryPriority: (priority: 0 | 25 | 50 | 75 | 100) => void;
   onEquipPart: (partId: string, slot: 1 | 2) => void;
 }
 
-const DESIGN_LEVELS: Array<{
-  level: 1 | 2 | 3 | 4 | 5;
-  title: string;
-  perfGain: number;
+interface DesignElementOption {
+  id: string;
+  tier: 1 | 2 | 3 | 4 | 5;
+  label: string;
+  isEngineer: boolean;
+  perfBonus: number;
+  maxPerfBonus: number;
   relDelta: number;
+  daysDelta: number;
+  riskPoints: number;
   cost: number;
-  days: number;
-  isIllegal: boolean;
-  risk: number;
-  reqDesignCenter: number;
-}> = [
-  { level: 1, title: 'Base Affidabile', perfGain: 26, relDelta: 8, cost: 350000, days: 5, isIllegal: false, risk: 0, reqDesignCenter: 1 },
-  { level: 2, title: 'Sviluppo Standard', perfGain: 48, relDelta: 0, cost: 680000, days: 7, isIllegal: false, risk: 0, reqDesignCenter: 1 },
-  { level: 3, title: 'Specifica Aggressiva', perfGain: 74, relDelta: -10, cost: 1150000, days: 9, isIllegal: false, risk: 0, reqDesignCenter: 2 },
-  { level: 4, title: 'Prototipo Rischioso', perfGain: 102, relDelta: -20, cost: 1650000, days: 11, isIllegal: false, risk: 0, reqDesignCenter: 3 },
-  { level: 5, title: 'Specifica Illegale (+130)', perfGain: 130, relDelta: -25, cost: 2200000, days: 12, isIllegal: true, risk: 38, reqDesignCenter: 2 },
+}
+
+interface TierBandMeta {
+  tier: 1 | 2 | 3 | 4 | 5;
+  grade: PartGrade;
+  colorText: string;
+  colorBg: string;
+  colorBorder: string;
+  colorBar: string;
+  badgeClass: string;
+}
+
+const TIER_BANDS: TierBandMeta[] = [
+  {
+    tier: 1,
+    grade: 'NORMALE',
+    colorText: 'text-emerald-400',
+    colorBg: 'bg-emerald-500/15',
+    colorBorder: 'border-emerald-500/60',
+    colorBar: 'bg-emerald-500',
+    badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50',
+  },
+  {
+    tier: 2,
+    grade: 'BUONO',
+    colorText: 'text-cyan-400',
+    colorBg: 'bg-cyan-500/15',
+    colorBorder: 'border-cyan-500/60',
+    colorBar: 'bg-cyan-500',
+    badgeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50',
+  },
+  {
+    tier: 3,
+    grade: 'OTTIMO',
+    colorText: 'text-blue-400',
+    colorBg: 'bg-blue-500/15',
+    colorBorder: 'border-blue-500/60',
+    colorBar: 'bg-blue-500',
+    badgeClass: 'bg-blue-500/20 text-blue-300 border-blue-500/50',
+  },
+  {
+    tier: 4,
+    grade: 'EPICO',
+    colorText: 'text-violet-400',
+    colorBg: 'bg-violet-500/15',
+    colorBorder: 'border-violet-500/60',
+    colorBar: 'bg-violet-500',
+    badgeClass: 'bg-violet-500/20 text-violet-300 border-violet-500/50',
+  },
+  {
+    tier: 5,
+    grade: 'LEGGENDARIO',
+    colorText: 'text-amber-400',
+    colorBg: 'bg-amber-500/15',
+    colorBorder: 'border-amber-500/60',
+    colorBar: 'bg-amber-500',
+    badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/50',
+  },
 ];
 
 const PATTERNS: Array<{ id: LiveryPattern; label: string }> = [
@@ -78,13 +142,283 @@ const PATTERNS: Array<{ id: LiveryPattern; label: string }> = [
   { id: LiveryPattern.CARBON_FADE, label: 'Gradiente Carbonio' },
 ];
 
+const PRIORITY_NOTCHES: Array<{ value: 0 | 25 | 50 | 75 | 100; label: string }> = [
+  { value: 0, label: '100% Prestazioni' },
+  { value: 25, label: '75% Prestazioni' },
+  { value: 50, label: 'Bilanciato' },
+  { value: 75, label: '75% Affidabilità' },
+  { value: 100, label: '100% Affidabilità' },
+];
+
+function buildTierElements(
+  chiefLastName: string,
+  chiefDesign: number,
+  chiefReliability: number
+): Record<1 | 2 | 3 | 4 | 5, DesignElementOption[]> {
+  const skillBoost = Math.max(0, Math.round((chiefDesign - 8) * 0.8));
+  const relBoost = Math.max(0, Math.round((chiefReliability - 8) * 0.5));
+
+  return {
+    1: [
+      {
+        id: 't1_std',
+        tier: 1,
+        label: 'Materiali Standard',
+        isEngineer: false,
+        perfBonus: 16,
+        maxPerfBonus: 10,
+        relDelta: 8,
+        daysDelta: 0,
+        riskPoints: 0,
+        cost: 220000,
+      },
+      {
+        id: 't1_cool',
+        tier: 1,
+        label: 'Condotti Raffredd.',
+        isEngineer: false,
+        perfBonus: 22,
+        maxPerfBonus: 14,
+        relDelta: 3,
+        daysDelta: 1,
+        riskPoints: 0,
+        cost: 260000,
+      },
+      {
+        id: 't1_light',
+        tier: 1,
+        label: 'Alleggerimento Base',
+        isEngineer: false,
+        perfBonus: 27,
+        maxPerfBonus: 12,
+        relDelta: -4,
+        daysDelta: 0,
+        riskPoints: 0,
+        cost: 280000,
+      },
+      {
+        id: 't1_eng',
+        tier: 1,
+        label: `${chiefLastName}: Taratura`,
+        isEngineer: true,
+        perfBonus: 20 + Math.round(skillBoost * 0.5),
+        maxPerfBonus: 16,
+        relDelta: 5 + relBoost,
+        daysDelta: 0,
+        riskPoints: 0,
+        cost: 245000,
+      },
+    ],
+    2: [
+      {
+        id: 't2_alu',
+        tier: 2,
+        label: 'Lega Aeronautica',
+        isEngineer: false,
+        perfBonus: 24,
+        maxPerfBonus: 16,
+        relDelta: 4,
+        daysDelta: 1,
+        riskPoints: 0,
+        cost: 280000,
+      },
+      {
+        id: 't2_flow',
+        tier: 2,
+        label: 'Flusso Laminare',
+        isEngineer: false,
+        perfBonus: 32,
+        maxPerfBonus: 22,
+        relDelta: -5,
+        daysDelta: 1,
+        riskPoints: 0,
+        cost: 330000,
+      },
+      {
+        id: 't2_risk',
+        tier: 2,
+        label: 'Bypass Tolleranze',
+        isEngineer: false,
+        perfBonus: 40,
+        maxPerfBonus: 18,
+        relDelta: -9,
+        daysDelta: 1,
+        riskPoints: 1,
+        cost: 310000,
+      },
+      {
+        id: 't2_eng',
+        tier: 2,
+        label: `${chiefLastName}: Geometria`,
+        isEngineer: true,
+        perfBonus: 30 + Math.round(skillBoost * 0.7),
+        maxPerfBonus: 20,
+        relDelta: -2 + Math.round(relBoost * 0.5),
+        daysDelta: 1,
+        riskPoints: 0,
+        cost: 340000,
+      },
+    ],
+    3: [
+      {
+        id: 't3_ti',
+        tier: 3,
+        label: 'Titanio Forgiato',
+        isEngineer: false,
+        perfBonus: 34,
+        maxPerfBonus: 24,
+        relDelta: 0,
+        daysDelta: 2,
+        riskPoints: 0,
+        cost: 420000,
+      },
+      {
+        id: 't3_res',
+        tier: 3,
+        label: 'Camera Risonanza',
+        isEngineer: false,
+        perfBonus: 38,
+        maxPerfBonus: 32,
+        relDelta: -6,
+        daysDelta: 2,
+        riskPoints: 0,
+        cost: 440000,
+      },
+      {
+        id: 't3_map',
+        tier: 3,
+        label: 'Mappatura Estrema',
+        isEngineer: false,
+        perfBonus: 46,
+        maxPerfBonus: 26,
+        relDelta: -12,
+        daysDelta: 2,
+        riskPoints: 1,
+        cost: 460000,
+      },
+      {
+        id: 't3_eng',
+        tier: 3,
+        label: `${chiefLastName}: Telemetria`,
+        isEngineer: true,
+        perfBonus: 40 + skillBoost,
+        maxPerfBonus: 28,
+        relDelta: -4 + Math.round(relBoost * 0.5),
+        daysDelta: 2,
+        riskPoints: 0,
+        cost: 480000,
+      },
+    ],
+    4: [
+      {
+        id: 't4_carb',
+        tier: 4,
+        label: 'Carbon-Ceramico',
+        isEngineer: false,
+        perfBonus: 46,
+        maxPerfBonus: 30,
+        relDelta: -5,
+        daysDelta: 2,
+        riskPoints: 0,
+        cost: 520000,
+      },
+      {
+        id: 't4_act',
+        tier: 4,
+        label: 'Micro-Attuatori',
+        isEngineer: false,
+        perfBonus: 52,
+        maxPerfBonus: 36,
+        relDelta: -8,
+        daysDelta: 3,
+        riskPoints: 0,
+        cost: 550000,
+      },
+      {
+        id: 't4_fia',
+        tier: 4,
+        label: 'Soluzione Borderline',
+        isEngineer: false,
+        perfBonus: 62,
+        maxPerfBonus: 28,
+        relDelta: -16,
+        daysDelta: 3,
+        riskPoints: 2,
+        cost: 580000,
+      },
+      {
+        id: 't4_eng',
+        tier: 4,
+        label: `${chiefLastName}: Galleria`,
+        isEngineer: true,
+        perfBonus: 52 + skillBoost,
+        maxPerfBonus: 34,
+        relDelta: -6 + Math.round(relBoost * 0.5),
+        daysDelta: 2,
+        riskPoints: 0,
+        cost: 590000,
+      },
+    ],
+    5: [
+      {
+        id: 't5_aero',
+        tier: 5,
+        label: 'Specifica Aero Pura',
+        isEngineer: false,
+        perfBonus: 64,
+        maxPerfBonus: 40,
+        relDelta: -8,
+        daysDelta: 3,
+        riskPoints: 0,
+        cost: 690000,
+      },
+      {
+        id: 't5_zero',
+        tier: 5,
+        label: 'Tolleranza Zero',
+        isEngineer: false,
+        perfBonus: 70,
+        maxPerfBonus: 44,
+        relDelta: -10,
+        daysDelta: 3,
+        riskPoints: 1,
+        cost: 720000,
+      },
+      {
+        id: 't5_sec',
+        tier: 5,
+        label: 'Segreto di Paddock',
+        isEngineer: false,
+        perfBonus: 80,
+        maxPerfBonus: 38,
+        relDelta: -18,
+        daysDelta: 3,
+        riskPoints: 2,
+        cost: 740000,
+      },
+      {
+        id: 't5_eng',
+        tier: 5,
+        label: `${chiefLastName}: Capolavoro`,
+        isEngineer: true,
+        perfBonus: 68 + Math.round(skillBoost * 1.15),
+        maxPerfBonus: 45,
+        relDelta: -5 + Math.round(relBoost * 0.5),
+        daysDelta: 3,
+        riskPoints: 0,
+        cost: 760000,
+      },
+    ],
+  };
+}
+
 function PartTechnicalSvg({ type, active }: { type: PartType; active: boolean }) {
   const stroke = active ? '#fb923c' : '#a1a1aa';
   const accent = active ? '#f97316' : '#52525b';
   switch (type) {
     case PartType.MOTORE:
       return (
-        <svg viewBox="0 0 64 42" className="w-12 h-8 shrink-0">
+        <svg viewBox="0 0 64 42" className="w-11 h-7 shrink-0">
           <rect x="14" y="10" width="36" height="22" rx="4" fill="#18181b" stroke={stroke} strokeWidth="2" />
           <path d="M18 10 L22 4 L42 4 L46 10" fill="none" stroke={accent} strokeWidth="2" />
           <circle cx="24" cy="21" r="4" fill="none" stroke={stroke} strokeWidth="1.8" />
@@ -94,7 +428,7 @@ function PartTechnicalSvg({ type, active }: { type: PartType; active: boolean })
       );
     case PartType.CAMBIO:
       return (
-        <svg viewBox="0 0 64 42" className="w-12 h-8 shrink-0">
+        <svg viewBox="0 0 64 42" className="w-11 h-7 shrink-0">
           <circle cx="23" cy="21" r="10" fill="#18181b" stroke={stroke} strokeWidth="2" />
           <circle cx="42" cy="21" r="7" fill="#18181b" stroke={accent} strokeWidth="2" />
           <circle cx="23" cy="21" r="3" fill={accent} />
@@ -104,7 +438,7 @@ function PartTechnicalSvg({ type, active }: { type: PartType; active: boolean })
       );
     case PartType.FRENI:
       return (
-        <svg viewBox="0 0 64 42" className="w-12 h-8 shrink-0">
+        <svg viewBox="0 0 64 42" className="w-11 h-7 shrink-0">
           <circle cx="32" cy="21" r="14" fill="#18181b" stroke={stroke} strokeWidth="2.2" />
           <circle cx="32" cy="21" r="7" fill="none" stroke="#52525b" strokeWidth="1.5" strokeDasharray="3 2" />
           <path d="M40 9 A14 14 0 0 1 46 25 L39 23 A7 7 0 0 0 36 15 Z" fill={accent} />
@@ -112,7 +446,7 @@ function PartTechnicalSvg({ type, active }: { type: PartType; active: boolean })
       );
     case PartType.SOSPENSIONI:
       return (
-        <svg viewBox="0 0 64 42" className="w-12 h-8 shrink-0">
+        <svg viewBox="0 0 64 42" className="w-11 h-7 shrink-0">
           <path d="M12 10 L32 21 L12 32" fill="none" stroke={stroke} strokeWidth="2.2" strokeLinejoin="round" />
           <path d="M52 10 L32 21 L52 32" fill="none" stroke={stroke} strokeWidth="2.2" strokeLinejoin="round" />
           <line x1="25" y1="8" x2="39" y2="34" stroke={accent} strokeWidth="3" strokeLinecap="round" />
@@ -120,7 +454,7 @@ function PartTechnicalSvg({ type, active }: { type: PartType; active: boolean })
       );
     case PartType.ALETTONE_ANT:
       return (
-        <svg viewBox="0 0 64 42" className="w-12 h-8 shrink-0">
+        <svg viewBox="0 0 64 42" className="w-11 h-7 shrink-0">
           <path d="M8 14 L56 14 L52 24 L12 24 Z" fill="#18181b" stroke={stroke} strokeWidth="2" />
           <path d="M14 27 L50 27 L47 33 L17 33 Z" fill="none" stroke={accent} strokeWidth="2" />
           <line x1="8" y1="10" x2="8" y2="32" stroke={accent} strokeWidth="2.5" />
@@ -129,7 +463,7 @@ function PartTechnicalSvg({ type, active }: { type: PartType; active: boolean })
       );
     case PartType.ALETTONE_POST:
       return (
-        <svg viewBox="0 0 64 42" className="w-12 h-8 shrink-0">
+        <svg viewBox="0 0 64 42" className="w-11 h-7 shrink-0">
           <rect x="12" y="8" width="40" height="8" rx="2" fill={accent} />
           <rect x="12" y="18" width="40" height="7" rx="2" fill="#18181b" stroke={stroke} strokeWidth="1.8" />
           <line x1="12" y1="7" x2="12" y2="35" stroke={stroke} strokeWidth="2.2" />
@@ -248,6 +582,7 @@ export default function CarSection({
   onUpdateLivery,
   onStartDesign,
   onAssignMechanics,
+  onSetFactoryPriority,
   onEquipPart,
 }: CarSectionProps) {
   const team = getPlayerTeam(career);
@@ -256,13 +591,18 @@ export default function CarSection({
   const [previewCompound, setPreviewCompound] = useState<TireCompound>(TireCompound.SOFT);
 
   const [designPartType, setDesignPartType] = useState<PartType>(PartType.MOTORE);
-  const [designSpec, setDesignSpec] = useState<1 | 2 | 3 | 4 | 5>(2);
+  const [designScreenOpen, setDesignScreenOpen] = useState<boolean>(false);
+  const [selectedSlots, setSelectedSlots] = useState<Partial<Record<1 | 2 | 3 | 4 | 5, string>>>({
+    1: 't1_std',
+  });
   const [fitTypeFilter, setFitTypeFilter] = useState<PartType>(PartType.MOTORE);
 
   const designCenterLv = getBuildingLevel(career, 'centroDesign');
+  const factoryLv = getBuildingLevel(career, 'fabbrica');
   const windTunnelLv = getBuildingLevel(career, 'galleriaVento');
   const telemetryLv = getBuildingLevel(career, 'centroTelemetria');
   const testTrackLv = getBuildingLevel(career, 'pistaTest');
+  const simulatorLv = getBuildingLevel(career, 'simulatore');
   const maxMechs = getMaxMechanicSlots(career);
   const usedMechs = getUsedMechanicSlots(career.parts);
 
@@ -270,19 +610,103 @@ export default function CarSection({
   const chiefEng = career.staff.find(
     (s) => s.teamId === career.playerTeamId && s.role === 'CHIEF_ENGINEER'
   );
-  const chiefDaysBonus = chiefEng && chiefEng.skillDesign >= 12 ? Math.floor((chiefEng.skillDesign - 10) / 3) : 0;
+  const chiefLastName = chiefEng ? chiefEng.name.split(' ').slice(-1)[0] : 'Ingegnere';
+  const chiefSkill = chiefEng?.skillDesign ?? 10;
+  const chiefRel = chiefEng?.skillReliability ?? 10;
+  const chiefDaysBonus = chiefEng && chiefSkill >= 12 ? Math.floor((chiefSkill - 10) / 3) : 0;
 
-  const selectedLevelObj = DESIGN_LEVELS.find((l) => l.level === designSpec) ?? DESIGN_LEVELS[0];
-  const buildingBonus =
-    designPartType === PartType.ALETTONE_ANT || designPartType === PartType.ALETTONE_POST
-      ? (windTunnelLv - 1) * 12
-      : designPartType === PartType.MOTORE || designPartType === PartType.CAMBIO
-        ? (telemetryLv - 1) * 12
-        : (testTrackLv - 1) * 10;
+  const tierElementsMap = useMemo(
+    () => buildTierElements(chiefLastName, chiefSkill, chiefRel),
+    [chiefLastName, chiefSkill, chiefRel]
+  );
 
-  const finalDesignCost = Math.round(selectedLevelObj.cost * gmaCostDiscount);
-  const finalDesignDays = Math.max(2, selectedLevelObj.days - (designCenterLv - 1) - chiefDaysBonus);
-  const finalPerfGain = selectedLevelObj.perfGain + buildingBonus;
+  // Determine which HQ building matches the selected component
+  const partBuildingInfo = useMemo(() => {
+    if (designPartType === PartType.ALETTONE_ANT || designPartType === PartType.ALETTONE_POST) {
+      return { name: 'Galleria del Vento', lv: windTunnelLv, bonus: (windTunnelLv - 1) * 10 };
+    }
+    if (designPartType === PartType.MOTORE || designPartType === PartType.CAMBIO) {
+      return { name: 'Centro Telemetria', lv: telemetryLv, bonus: (telemetryLv - 1) * 10 };
+    }
+    return { name: 'Pista Test', lv: testTrackLv, bonus: (testTrackLv - 1) * 9 };
+  }, [designPartType, windTunnelLv, telemetryLv, testTrackLv]);
+
+  // Real HQ & Chief Engineer unlock rules per tier
+  const getTierUnlockStatus = (tier: 1 | 2 | 3 | 4 | 5): { unlocked: boolean; reason: string } => {
+    if (tier === 1) return { unlocked: true, reason: 'Centro Design Lv.1' };
+    if (tier === 2) return { unlocked: true, reason: 'Centro Design Lv.1' };
+    if (tier === 3) {
+      const ok = designCenterLv >= 2 || partBuildingInfo.lv >= 2;
+      return {
+        unlocked: ok,
+        reason: `Richiede Centro Design Lv.2 o ${partBuildingInfo.name} Lv.2`,
+      };
+    }
+    if (tier === 4) {
+      const ok = designCenterLv >= 3 && factoryLv >= 2;
+      return {
+        unlocked: ok,
+        reason: 'Richiede Centro Design Lv.3 e Fabbrica Lv.2',
+      };
+    }
+    const ok = designCenterLv >= 4 || (simulatorLv >= 3 && chiefSkill >= 14);
+    return {
+      unlocked: ok,
+      reason: 'Richiede Centro Design Lv.4 o Simulatore Lv.3 + Ing. Capo 14',
+    };
+  };
+
+  // Compute aggregated stats for selected elements in the 5-Tier Part Design Screen
+  const chosenElements = useMemo(() => {
+    const list: DesignElementOption[] = [];
+    ([1, 2, 3, 4, 5] as const).forEach((tier) => {
+      const id = selectedSlots[tier];
+      if (!id) return;
+      if (!getTierUnlockStatus(tier).unlocked) return;
+      const found = tierElementsMap[tier].find((el) => el.id === id);
+      if (found) list.push(found);
+    });
+    return list;
+  }, [selectedSlots, tierElementsMap, designCenterLv, factoryLv, partBuildingInfo.lv, simulatorLv, chiefSkill]);
+
+  const bestExistingForDesign = Math.max(
+    ...career.parts.filter((p) => p.type === designPartType).map((p) => p.performance),
+    350
+  );
+
+  const designAggregates = useMemo(() => {
+    const elemPerf = chosenElements.reduce((s, el) => s + el.perfBonus, 0);
+    const maxPerfBonus = chosenElements.reduce((s, el) => s + el.maxPerfBonus, 0);
+    const relDelta = chosenElements.reduce((s, el) => s + el.relDelta, 0);
+    const elemDays = chosenElements.reduce((s, el) => s + el.daysDelta, 0);
+    const riskPoints = chosenElements.reduce((s, el) => s + el.riskPoints, 0);
+    const rawCost = chosenElements.reduce((s, el) => s + el.cost, 0);
+
+    const perfGain = elemPerf + (chosenElements.length > 0 ? partBuildingInfo.bonus : 0);
+    const totalCost = Math.round(rawCost * gmaCostDiscount);
+    const totalDays =
+      chosenElements.length === 0
+        ? 0
+        : Math.max(3, 4 + elemDays - (designCenterLv - 1) - chiefDaysBonus);
+    const highestTier = chosenElements.reduce<1 | 2 | 3 | 4 | 5>(
+      (mx, el) => (el.tier > mx ? el.tier : mx),
+      1
+    );
+    const attainedGrade = TIER_BANDS.find((b) => b.tier === highestTier)?.grade ?? 'NORMALE';
+    const projReliability = Math.max(30, Math.min(94, Math.round(64 + relDelta)));
+
+    return {
+      perfGain,
+      maxPerfBonus,
+      relDelta,
+      projReliability,
+      riskPoints,
+      totalCost,
+      totalDays,
+      highestTier,
+      attainedGrade,
+    };
+  }, [chosenElements, partBuildingInfo.bonus, gmaCostDiscount, designCenterLv, chiefDaysBonus]);
 
   const partTypes = Object.values(PartType);
   const tierTeams = career.teams.filter((t) => t.tier === team.tier);
@@ -300,21 +724,37 @@ export default function CarSection({
     return { playerBest, tierAvg, tierMax };
   };
 
+  const handleOpenPartDesign = (pt: PartType) => {
+    setDesignPartType(pt);
+    setSelectedSlots({ 1: 't1_std' });
+    setDesignScreenOpen(true);
+  };
+
+  const handleToggleElement = (tier: 1 | 2 | 3 | 4 | 5, elementId: string) => {
+    setSelectedSlots((prev) => ({
+      ...prev,
+      [tier]: prev[tier] === elementId ? undefined : elementId,
+    }));
+  };
+
+  const factoryPriority = career.factoryReliabilityPriority ?? 50;
+  const totalFactoryEtaDays = estimateTotalFactoryDays(career);
+
   const radar1 = getCarRadarStats(career, 1);
   const radar2 = getCarRadarStats(career, 2);
 
   return (
-    <div className="w-full h-full flex flex-col gap-3 p-3.5 lg:p-5 overflow-hidden">
-      {/* Top Header + MM PC Sub-tabs */}
+    <div className="w-full h-full flex flex-col gap-2.5 p-3 lg:p-4 overflow-hidden">
+      {/* Compact Top Sub-Header + MM PC Sub-tabs */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div>
-          <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none">
-            Monoposto & Sviluppo Componenti
+        <div className="flex items-center gap-3 min-w-0">
+          <h1 className="font-display text-xl lg:text-2xl font-bold text-white leading-none whitespace-nowrap">
+            Monoposto & Sviluppo
           </h1>
-          <p className="text-xs text-zinc-300 mt-1">
+          <span className="hidden sm:inline text-xs text-zinc-300 font-mono-tabular whitespace-nowrap">
             Auto 1 ({starter1.shortName}): {getCarRatingForSlot(career, 1)} · Auto 2 ({starter2.shortName}):{' '}
-            {getCarRatingForSlot(career, 2)} · Meccanici Fabbrica {usedMechs}/{maxMechs}
-          </p>
+            {getCarRatingForSlot(career, 2)} · Mecc. {usedMechs}/{maxMechs}
+          </span>
         </div>
 
         <div className="flex items-center gap-1 p-1 bg-zinc-950/92 border border-white/10 rounded-xl overflow-x-auto no-scrollbar">
@@ -330,7 +770,7 @@ export default function CarSection({
               <button
                 key={tab.id}
                 onClick={() => onChangeTab(tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                   active ? 'bg-orange-500 text-zinc-950 font-semibold' : 'text-zinc-300 hover:text-white'
                 }`}
               >
@@ -342,10 +782,56 @@ export default function CarSection({
         </div>
       </div>
 
-      {/* TAB 1: PROGETTA COMPONENTI (Top Comparative Chart + 6 Side-by-Side SVG Cards + 5 Risk Tiers) */}
-      {activeTab === 'DESIGN' && (
+      {/* TAB 1: PROGETTA COMPONENTI (Overview -> Dedicated 2-Area 5-Tier Part Design Screen) */}
+      {activeTab === 'DESIGN' && !designScreenOpen && (
         <div className="flex-1 min-h-0 overflow-y-auto panel-scroll pr-1 flex flex-col gap-3">
-          {/* Top Comparative Performance Chart */}
+          {/* Active Design Job Status Banner (if in progress) */}
+          {career.activeDesignJob && (
+            <div className="bg-zinc-950/90 border border-orange-500/50 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <PartTechnicalSvg type={career.activeDesignJob.type} active />
+                <div>
+                  <div className="text-[11px] font-semibold text-orange-400">
+                    Progetto Attivo in Corso ({career.activeDesignJob.grade ?? `Spec-Lv.${career.activeDesignJob.specLevel}`})
+                  </div>
+                  <div className="text-sm font-bold text-white">
+                    {getPartLabel(career.activeDesignJob.type)} · Target Prest.{' '}
+                    <span className="font-mono-tabular text-emerald-400">
+                      {career.activeDesignJob.targetPerformance}
+                    </span>{' '}
+                    · Affid.{' '}
+                    <span className="font-mono-tabular text-zinc-200">
+                      {career.activeDesignJob.targetReliability}%
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <div className="w-36">
+                  <div className="flex justify-between text-[11px] font-mono-tabular text-zinc-300 mb-1">
+                    <span>Avanzamento</span>
+                    <span className="text-orange-300 font-bold">
+                      -{career.activeDesignJob.daysLeft}g / {career.activeDesignJob.daysTotal}g
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-orange-500 rounded-full"
+                      style={{
+                        width: `${Math.round(
+                          ((career.activeDesignJob.daysTotal - career.activeDesignJob.daysLeft) /
+                            career.activeDesignJob.daysTotal) *
+                            100
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Top Comparative Performance Chart vs Grid */}
           <div className="bg-zinc-950/88 border border-white/10 rounded-2xl p-3.5 shrink-0">
             <div className="flex items-center justify-between mb-2">
               <span className="text-xs font-semibold text-zinc-200">
@@ -382,164 +868,403 @@ export default function CarSection({
             </div>
           </div>
 
-          {/* 6 Side-by-Side Component Selector Cards with Technical SVGs */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 shrink-0">
+          {/* 6 Clickable Component Selector Cards opening Dedicated Part Design Screen */}
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 flex-1 min-h-[210px]">
             {partTypes.map((pt) => {
-              const bestCurrent = Math.max(
-                ...career.parts.filter((p) => p.type === pt).map((p) => p.performance),
-                0
-              );
-              const active = designPartType === pt;
+              const bestPart = [...career.parts]
+                .filter((p) => p.type === pt)
+                .sort((a, b) => b.performance - a.performance)[0];
+              const { tierAvg, tierMax } = getPartBenchmark(pt);
               return (
                 <button
                   key={pt}
-                  onClick={() => setDesignPartType(pt)}
-                  className={`p-3 rounded-xl border text-left transition-colors flex flex-col items-center gap-2 cursor-pointer ${
-                    active
-                      ? 'bg-orange-500/20 border-orange-500 text-white'
-                      : 'bg-zinc-950/85 border-white/10 text-zinc-300 hover:bg-zinc-900'
-                  }`}
+                  onClick={() => handleOpenPartDesign(pt)}
+                  className="bg-zinc-950/88 hover:bg-zinc-900/95 border border-white/10 hover:border-orange-500/70 rounded-2xl p-3.5 text-left transition-colors flex flex-col justify-between gap-2 cursor-pointer group"
                 >
-                  <PartTechnicalSvg type={pt} active={active} />
-                  <div className="text-center">
-                    <div className="text-xs font-bold text-white">{getPartLabel(pt)}</div>
-                    <div className="text-[11px] font-mono-tabular text-zinc-400">
-                      Attuale: <span className="text-emerald-400 font-semibold">{bestCurrent}</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <PartTechnicalSvg type={pt} active={false} />
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-white group-hover:text-orange-300 transition-colors truncate">
+                          {getPartLabel(pt)}
+                        </div>
+                        <div className="text-[11px] text-zinc-400 font-mono-tabular">
+                          Migliore: <span className="text-emerald-400 font-semibold">{bestPart?.performance ?? 350}</span>{' '}
+                          <span className="text-zinc-500">/ Max {bestPart?.maxPerformance ?? 390}</span>
+                        </div>
+                      </div>
                     </div>
+                    <span className="px-2 py-1 rounded-lg bg-orange-500/15 border border-orange-500/40 text-orange-300 text-[11px] font-bold shrink-0 group-hover:bg-orange-500 group-hover:text-zinc-950 transition-colors">
+                      Progetta ▶
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] font-mono-tabular text-zinc-400 pt-2 border-t border-white/10">
+                    <span>Media Griglia: {tierAvg}</span>
+                    <span>Leader: {tierMax}</span>
                   </div>
                 </button>
               );
             })}
           </div>
+        </div>
+      )}
 
-          {/* Bottom Split: 5 Risk Levels + Summary Launch */}
-          <div className="grid grid-cols-12 gap-3 shrink-0">
-            <div className="col-span-12 lg:col-span-8 bg-zinc-950/88 border border-white/10 rounded-2xl p-4 space-y-2">
-              <div className="text-xs font-semibold text-zinc-300 pb-1 border-b border-white/10">
-                Livello Rischio & Prestazione (Centro Design Lv.{designCenterLv} · Bonus HQ +{buildingBonus})
+      {/* DEDICATED 2-AREA PART DESIGN SCREEN (1:1 Motorsport Manager PC) */}
+      {activeTab === 'DESIGN' && designScreenOpen && (
+        <div className="flex-1 min-h-0 grid grid-cols-12 gap-3 overflow-hidden">
+          {/* LEFT AREA: 5-Tier Matrix & Chief Engineer Elements */}
+          <div className="col-span-12 lg:col-span-8 min-h-0 overflow-y-auto panel-scroll pr-1 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-950/90 border border-white/10 rounded-xl px-3 py-2">
+              <div className="flex items-center gap-2.5">
+                <PartTechnicalSvg type={designPartType} active />
+                <div>
+                  <div className="text-xs font-bold text-white">
+                    Matrice Sviluppo · {getPartLabel(designPartType)}
+                  </div>
+                  <div className="text-[11px] text-zinc-400">
+                    Seleziona fino a 1 elemento per fascia sbloccata · Bonus {partBuildingInfo.name} Lv.{partBuildingInfo.lv}: +{partBuildingInfo.bonus} Prest.
+                  </div>
+                </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {DESIGN_LEVELS.map((lvl) => {
-                  const locked = designCenterLv < lvl.reqDesignCenter;
-                  const active = designSpec === lvl.level;
-                  return (
-                    <button
-                      key={lvl.level}
-                      disabled={locked}
-                      onClick={() => setDesignSpec(lvl.level)}
-                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                        active
-                          ? lvl.isIllegal
-                            ? 'bg-amber-600/20 border-amber-500 text-white'
-                            : 'bg-orange-500/20 border-orange-500 text-white'
-                          : 'bg-zinc-900/75 border-white/10 text-zinc-300 hover:bg-zinc-800/80'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold flex items-center gap-1.5">
-                          Lv.{lvl.level} · {lvl.title}
-                          {lvl.isIllegal && <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />}
-                        </span>
-                        <span className="text-xs font-mono-tabular text-emerald-400 font-semibold">
-                          +{lvl.perfGain}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-zinc-400 mt-1 font-mono-tabular">
-                        <span>
-                          Affid.: {lvl.relDelta >= 0 ? `+${lvl.relDelta}%` : `${lvl.relDelta}%`}
-                          {lvl.isIllegal ? ` · Rischio ${lvl.risk}%` : ''}
-                        </span>
-                        <span>
-                          {locked
-                            ? `Richiede Design Lv.${lvl.reqDesignCenter}`
-                            : formatMoney(Math.round(lvl.cost * gmaCostDiscount))}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                {partTypes.map((pt) => (
+                  <button
+                    key={pt}
+                    onClick={() => setDesignPartType(pt)}
+                    className={`px-2 py-1 rounded-md text-[10px] font-semibold cursor-pointer whitespace-nowrap ${
+                      designPartType === pt
+                        ? 'bg-orange-500 text-zinc-950'
+                        : 'bg-zinc-900 text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {getPartLabel(pt)}
+                  </button>
+                ))}
               </div>
             </div>
 
-            <div className="col-span-12 lg:col-span-4 bg-zinc-950/88 border border-white/10 rounded-2xl p-4 flex flex-col justify-between gap-3">
-              {career.activeDesignJob ? (
-                <div className="space-y-2.5">
-                  <div className="text-xs font-semibold text-amber-400">Progetto in Corso</div>
-                  <div className="text-lg font-bold text-white">
-                    {getPartLabel(career.activeDesignJob.type)} Spec-Lv.{career.activeDesignJob.specLevel}
-                  </div>
-                  <div className="text-xs text-zinc-300 font-mono-tabular">
-                    Giorni rimanenti: {career.activeDesignJob.daysLeft} / {career.activeDesignJob.daysTotal}
-                  </div>
-                  <div className="w-full h-2.5 bg-zinc-800 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-orange-500 rounded-full"
-                      style={{
-                        width: `${Math.round(
-                          ((career.activeDesignJob.daysTotal - career.activeDesignJob.daysLeft) /
-                            career.activeDesignJob.daysTotal) *
-                            100
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                  <p className="text-xs text-zinc-400">
-                    Premi CONTINUA nella barra in basso per far avanzare lo sviluppo.
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  <div className="text-xs font-semibold text-zinc-400">Riepilogo Progetto</div>
-                  <div className="text-xl font-display font-bold text-white">
-                    {getPartLabel(designPartType)} · Specifica Lv.{designSpec}
-                  </div>
-                  <div className="space-y-1.5 text-xs bg-zinc-900/75 p-3 rounded-xl border border-white/10 font-mono-tabular">
-                    <div className="flex justify-between">
-                      <span className="text-zinc-400">Guadagno Prestazioni</span>
-                      <span className="text-emerald-400">+{finalPerfGain}</span>
+            {TIER_BANDS.map((band) => {
+              const unlock = getTierUnlockStatus(band.tier);
+              const elements = tierElementsMap[band.tier];
+              const selectedInTier = selectedSlots[band.tier];
+
+              return (
+                <div
+                  key={band.tier}
+                  className={`rounded-xl border p-2.5 transition-colors ${
+                    unlock.unlocked
+                      ? 'bg-zinc-950/90 border-white/10'
+                      : 'bg-zinc-950/60 border-white/5 opacity-70'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center gap-2">
+                      <span className={`w-1.5 h-4 rounded-full ${band.colorBar}`} />
+                      <span className={`text-xs font-display font-extrabold tracking-wider ${band.colorText}`}>
+                        {band.grade}
+                      </span>
+                      <span className="text-[10px] text-zinc-400 font-mono-tabular">
+                        (Slot {band.tier})
+                      </span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-zinc-400">Durata Sviluppo</span>
-                      <span className="text-white">{finalDesignDays} giorni</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-zinc-400">Costo Progetto</span>
-                      <span className="text-amber-300">{formatMoney(finalDesignCost)}</span>
-                    </div>
+
+                    {!unlock.unlocked ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-400 bg-zinc-900 px-2 py-0.5 rounded border border-white/10">
+                        <Lock className="w-3 h-3 text-amber-400" />
+                        BLOCCATO — {unlock.reason}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-zinc-400">
+                        {selectedInTier ? '1 elemento selezionato' : 'Nessun elemento attivo'}
+                      </span>
+                    )}
                   </div>
-                  {selectedLevelObj.isIllegal && (
-                    <div className="p-2 rounded-lg bg-amber-950/60 border border-amber-500/40 text-[11px] text-amber-200 flex items-start gap-2">
-                      <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
-                      <span>Fuori regolamento: rischio penalità -4 posizioni alle verifiche post-gara!</span>
+
+                  {unlock.unlocked && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {elements.map((el) => {
+                        const isSelected = selectedInTier === el.id;
+                        return (
+                          <button
+                            key={el.id}
+                            onClick={() => handleToggleElement(band.tier, el.id)}
+                            className={`p-2 rounded-lg border text-left transition-colors cursor-pointer flex flex-col justify-between gap-1.5 ${
+                              isSelected
+                                ? `${band.colorBg} ${band.colorBorder} text-white`
+                                : el.isEngineer
+                                  ? 'bg-zinc-900/90 border-amber-500/25 hover:border-amber-400/60 text-zinc-200'
+                                  : 'bg-zinc-900/70 border-white/10 hover:border-white/25 text-zinc-200'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-1">
+                              <span className="text-[11px] font-bold leading-tight">
+                                {el.label}
+                              </span>
+                              {el.isEngineer && (
+                                <span className="text-[9px] font-bold px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 shrink-0">
+                                  ING
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-x-1.5 gap-y-0.5 text-[10px] font-mono-tabular">
+                              <span className="text-violet-300 font-semibold">
+                                +{el.perfBonus} Prest.
+                              </span>
+                              <span className="text-zinc-400 text-right">
+                                +{el.maxPerfBonus} Max
+                              </span>
+                              <span
+                                className={
+                                  el.relDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                }
+                              >
+                                {el.relDelta >= 0 ? `+${el.relDelta}%` : `${el.relDelta}%`} Aff.
+                              </span>
+                              <span className="text-zinc-400 text-right">
+                                +{el.daysDelta}g
+                              </span>
+                            </div>
+
+                            <div className="flex items-center justify-between pt-1 border-t border-white/10 text-[10px] font-mono-tabular">
+                              <span className="text-amber-300 font-semibold">
+                                {formatMoney(Math.round(el.cost * gmaCostDiscount))}
+                              </span>
+                              {el.riskPoints > 0 ? (
+                                <span className="text-rose-400 font-bold flex items-center gap-0.5">
+                                  <ShieldAlert className="w-3 h-3" />+{el.riskPoints}
+                                </span>
+                              ) : (
+                                <span className="text-zinc-500">Sicuro</span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
-              )}
+              );
+            })}
+          </div>
 
+          {/* RIGHT AREA: Part Preview, 5 Slots, Risk Bar & Build Action */}
+          <div className="col-span-12 lg:col-span-4 bg-zinc-950/92 border border-white/10 rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 min-h-0 overflow-y-auto panel-scroll">
+            <div className="space-y-3">
+              {/* Top Title + Back Button */}
+              <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <PartTechnicalSvg type={designPartType} active />
+                  <div className="min-w-0">
+                    <div className="text-[10px] text-orange-400 font-semibold">
+                      Nuovo Prototipo
+                    </div>
+                    <div className="text-base font-display font-bold text-white truncate">
+                      {getPartLabel(designPartType)}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setDesignScreenOpen(false)}
+                  className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-xs text-zinc-300 flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Indietro
+                </button>
+              </div>
+
+              {/* Slot 1..5 Summary + Attained Grade */}
+              <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-2.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-zinc-300">
+                    Slot Attivi ({chosenElements.length}/5)
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded border text-[10px] font-display font-extrabold tracking-wider ${
+                      TIER_BANDS.find((b) => b.grade === designAggregates.attainedGrade)?.badgeClass
+                    }`}
+                  >
+                    {designAggregates.attainedGrade}
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {TIER_BANDS.map((band) => {
+                    const activeId = selectedSlots[band.tier];
+                    const unlocked = getTierUnlockStatus(band.tier).unlocked;
+                    return (
+                      <div
+                        key={band.tier}
+                        className={`h-7 rounded-md border flex items-center justify-center text-[10px] font-mono-tabular font-bold ${
+                          !unlocked
+                            ? 'bg-zinc-950 border-white/5 text-zinc-600'
+                            : activeId
+                              ? `${band.colorBg} ${band.colorBorder} ${band.colorText}`
+                              : 'bg-zinc-950 border-white/10 text-zinc-500'
+                        }`}
+                      >
+                        {unlocked ? `S${band.tier}` : <Lock className="w-3 h-3" />}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Performance Preview Bar (Current + Gain + Max Potential) */}
+              <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-mono-tabular">
+                  <span className="text-zinc-300 font-semibold">Prestazione</span>
+                  <div>
+                    <span className="text-violet-300 font-bold">
+                      {bestExistingForDesign + designAggregates.perfGain}
+                    </span>{' '}
+                    <span className="text-emerald-400 text-[11px]">
+                      (+{designAggregates.perfGain})
+                    </span>{' '}
+                    <span className="text-zinc-500 text-[10px]">
+                      · Max +{Math.max(25, 35 + designAggregates.maxPerfBonus)}
+                    </span>
+                  </div>
+                </div>
+                <div className="relative w-full h-2.5 bg-zinc-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-zinc-600 rounded-l-full"
+                    style={{
+                      width: `${Math.min(100, (bestExistingForDesign / 1000) * 100)}%`,
+                    }}
+                  />
+                  <div
+                    className="absolute top-0 bottom-0 bg-violet-500"
+                    style={{
+                      left: `${Math.min(100, (bestExistingForDesign / 1000) * 100)}%`,
+                      width: `${Math.min(
+                        100 - Math.min(100, (bestExistingForDesign / 1000) * 100),
+                        (designAggregates.perfGain / 1000) * 100
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Reliability Bar with Red Danger Zone */}
+              <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-mono-tabular">
+                  <span className="text-zinc-300 font-semibold">Affidabilità Iniziale</span>
+                  <span
+                    className={`font-bold ${
+                      designAggregates.projReliability < 40
+                        ? 'text-rose-400'
+                        : designAggregates.projReliability < 60
+                          ? 'text-amber-400'
+                          : 'text-emerald-400'
+                    }`}
+                  >
+                    {designAggregates.projReliability}% ({designAggregates.relDelta >= 0 ? `+${designAggregates.relDelta}%` : `${designAggregates.relDelta}%`})
+                  </span>
+                </div>
+                <div className="relative w-full h-2.5 bg-zinc-800 rounded-full overflow-hidden">
+                  {/* Red danger zone marker (0-35%) */}
+                  <div className="absolute inset-y-0 left-0 w-[35%] bg-rose-950/80 border-r border-rose-500/60" />
+                  <div
+                    className={`relative z-10 h-full rounded-full ${
+                      designAggregates.projReliability < 40
+                        ? 'bg-rose-500'
+                        : designAggregates.projReliability < 60
+                          ? 'bg-amber-500'
+                          : 'bg-emerald-500'
+                    }`}
+                    style={{ width: `${designAggregates.projReliability}%` }}
+                  />
+                </div>
+                <div className="text-[10px] text-zinc-500">
+                  Zona rossa (&lt;35%): alto rischio guasto in gara prima di migliorarla in fabbrica.
+                </div>
+              </div>
+
+              {/* Infringement Risk Meter */}
+              <div
+                className={`rounded-xl p-2.5 border flex items-center justify-between gap-2 text-xs ${
+                  designAggregates.riskPoints > 0
+                    ? 'bg-rose-950/50 border-rose-500/50 text-rose-200'
+                    : 'bg-zinc-900/75 border-white/10 text-zinc-300'
+                }`}
+              >
+                <div className="flex items-center gap-1.5">
+                  {designAggregates.riskPoints > 0 ? (
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                  ) : (
+                    <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                  )}
+                  <span className="font-semibold">Rischio di Infrazione</span>
+                </div>
+                <span className="font-mono-tabular font-bold">
+                  {designAggregates.riskPoints > 0
+                    ? `+${designAggregates.riskPoints} (${Math.min(95, designAggregates.riskPoints * 18)}% Verifiche)`
+                    : '0 (Legale)'}
+                </span>
+              </div>
+
+              {/* Time & Total Cost */}
+              <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-2.5 space-y-1 text-xs font-mono-tabular">
+                <div className="flex justify-between">
+                  <span className="text-zinc-400">Tempo di costruzione</span>
+                  <span className="text-white font-bold">{designAggregates.totalDays} giorni</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-zinc-400">
+                    Costo totale {gmaCostDiscount < 1 ? '(-15% GMA)' : ''}
+                  </span>
+                  <span
+                    className={`font-bold ${
+                      team.budget < designAggregates.totalCost ? 'text-rose-400' : 'text-amber-300'
+                    }`}
+                  >
+                    {formatMoney(designAggregates.totalCost)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Bottom Actions: Annulla + Costruisci componente ▶ */}
+            <div className="flex items-center gap-2 pt-1 shrink-0">
+              <button
+                onClick={() => setDesignScreenOpen(false)}
+                className="px-3.5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-200 text-xs font-semibold cursor-pointer"
+              >
+                Annulla
+              </button>
               <button
                 disabled={
                   Boolean(career.activeDesignJob) ||
-                  team.budget < finalDesignCost ||
-                  designCenterLv < selectedLevelObj.reqDesignCenter
+                  chosenElements.length === 0 ||
+                  team.budget < designAggregates.totalCost
                 }
-                onClick={() =>
-                  onStartDesign(
-                    designPartType,
-                    designSpec,
-                    finalDesignCost,
-                    finalDesignDays,
-                    finalPerfGain,
-                    selectedLevelObj.relDelta,
-                    selectedLevelObj.isIllegal
-                  )
-                }
-                className="w-full py-2.5 px-4 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-bold text-xs transition-colors cursor-pointer disabled:cursor-not-allowed"
+                onClick={() => {
+                  onStartDesign({
+                    type: designPartType,
+                    specLevel: designAggregates.highestTier,
+                    grade: designAggregates.attainedGrade,
+                    cost: designAggregates.totalCost,
+                    days: designAggregates.totalDays,
+                    perfGain: designAggregates.perfGain,
+                    maxPerfBonus: designAggregates.maxPerfBonus,
+                    relDelta: designAggregates.relDelta,
+                    riskPoints: designAggregates.riskPoints,
+                  });
+                  setDesignScreenOpen(false);
+                }}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
               >
-                {career.activeDesignJob
-                  ? 'Progetto Già Attivo'
-                  : team.budget < finalDesignCost
-                    ? 'Budget Insufficiente'
-                    : 'Avvia Progettazione'}
+                {career.activeDesignJob ? (
+                  'Progetto Già Attivo'
+                ) : team.budget < designAggregates.totalCost ? (
+                  'Budget Insufficiente'
+                ) : (
+                  <>
+                    <span>Costruisci componente</span>
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -596,7 +1321,7 @@ export default function CarSection({
                       </div>
                       <div className="w-full h-1.5 bg-zinc-800 rounded-full mt-0.5 overflow-hidden">
                         <div
-                          className="h-full bg-orange-500 rounded-full"
+                          className="h-full bg-violet-500 rounded-full"
                           style={{ width: `${Math.min(100, (avgPerf / 1000) * 100)}%` }}
                         />
                       </div>
@@ -804,114 +1529,213 @@ export default function CarSection({
         </div>
       )}
 
-      {/* TAB 3: MIGLIORA COMPONENTI IN FABBRICA */}
+      {/* TAB 3: MIGLIORA COMPONENTI (MM PC Purple/Green Bars + Compact List + 5-Notch Priority Footer) */}
       {activeTab === 'FACTORY' && (
-        <div className="flex-1 min-h-0 bg-zinc-950/85 border border-white/10 rounded-2xl p-4 flex flex-col gap-3 overflow-hidden">
-          <div className="flex items-center justify-between shrink-0">
-            <div>
-              <h2 className="text-sm font-bold text-white">Assegnazione Meccanici Fabbrica</h2>
-              <p className="text-xs text-zinc-400">
-                Assegna i meccanici a Prestazioni o Affidabilità (%). Slot liberi: {maxMechs - usedMechs} su {maxMechs}.
-              </p>
+        <div className="flex-1 min-h-0 bg-zinc-950/88 border border-white/10 rounded-2xl p-3 flex flex-col gap-2 overflow-hidden">
+          {/* Ultra-Compact 1-Line Header freeing max vertical height */}
+          <div className="flex items-center justify-between gap-2 text-sm border-b border-white/10 pb-1.5 shrink-0">
+            <div className="flex items-center gap-2 min-w-0 truncate">
+              <Wrench className="w-4 h-4 text-orange-400 shrink-0" />
+              <span className="font-bold text-white truncate">Migliora Componenti</span>
+              <span className="text-zinc-400 text-xs font-mono-tabular">
+                · Meccanici liberi: <strong className="text-white">{maxMechs - usedMechs}</strong>/{maxMechs}
+              </span>
             </div>
-            <div className="text-xs font-mono-tabular text-zinc-300 bg-zinc-900 px-3 py-1.5 rounded-lg border border-white/10">
-              Fabbrica Lv.{getBuildingLevel(career, 'fabbrica')}
-            </div>
+            <span className="text-xs font-mono-tabular text-zinc-300 bg-zinc-900 px-2.5 py-0.5 rounded-md border border-white/10 shrink-0">
+              Fabbrica Lv.{factoryLv}
+            </span>
           </div>
 
-          <div className="flex-1 min-h-0 panel-scroll overflow-y-auto grid grid-cols-1 lg:grid-cols-2 gap-2.5 pr-1">
-            {career.parts.map((part: CarPart) => (
-              <div
-                key={part.id}
-                className="bg-zinc-900/75 border border-white/10 rounded-xl p-3 flex items-center justify-between gap-3"
-              >
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-white truncate">{part.name}</span>
-                    {part.equippedOn && (
-                      <span className="text-[10px] font-mono-tabular text-orange-300">
-                        · Auto {part.equippedOn}
+          {/* Scrollable Dense List: shows 5-6 component rows cleanly without clipping */}
+          <div className="flex-1 min-h-0 panel-scroll overflow-y-auto space-y-1.5 pr-1">
+            {career.parts.map((part: CarPart) => {
+              const partEta = estimateFactoryPartDays(career, part);
+              const isPerfActive = part.upgradeTarget === 'PERFORMANCE' && part.assignedMechanics > 0;
+              const isRelActive = part.upgradeTarget === 'RELIABILITY' && part.assignedMechanics > 0;
+              const perfDone = part.performance >= part.maxPerformance;
+              const relDone = part.reliability >= 100;
+
+              return (
+                <div
+                  key={part.id}
+                  className="bg-zinc-900/78 border border-white/10 rounded-xl px-3 py-2 flex flex-wrap md:flex-nowrap items-center justify-between gap-2.5"
+                >
+                  {/* Component Name & Slot */}
+                  <div className="w-full md:w-44 shrink-0 min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-bold text-white truncate">{part.name}</span>
+                      {part.isIllegal && (
+                        <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 text-[10px] font-mono-tabular text-zinc-400">
+                      <span className={part.equippedOn ? 'text-orange-300 font-semibold' : ''}>
+                        {part.equippedOn ? `Montato Auto ${part.equippedOn}` : 'In Scorta'}
                       </span>
-                    )}
-                    {part.isIllegal && (
-                      <span className="text-[10px] text-amber-400 font-semibold">· Rischio</span>
-                    )}
+                      {partEta !== null && (
+                        <span className="text-zinc-300">· {partEta}g stim.</span>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 text-[11px] font-mono-tabular">
+                  {/* Purple Performance Bar & Green Reliability Bar */}
+                  <div className="flex-1 min-w-[220px] grid grid-cols-2 gap-3 text-[11px] font-mono-tabular">
                     <div>
-                      <div className="flex justify-between text-zinc-400">
-                        <span>Prestazioni</span>
-                        <span className="text-white">
+                      <div className="flex justify-between text-zinc-300 mb-0.5">
+                        <span className="text-violet-300 font-medium">Prestazioni</span>
+                        <span className="text-white font-semibold">
                           {part.performance}/{part.maxPerformance}
                         </span>
                       </div>
-                      <div className="w-full h-1.5 bg-zinc-800 rounded-full mt-0.5 overflow-hidden">
+                      <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-orange-500 rounded-full"
-                          style={{ width: `${Math.min(100, (part.performance / part.maxPerformance) * 100)}%` }}
+                          className="h-full bg-violet-500 rounded-full transition-all"
+                          style={{
+                            width: `${Math.min(100, (part.performance / part.maxPerformance) * 100)}%`,
+                          }}
                         />
                       </div>
                     </div>
+
                     <div>
-                      <div className="flex justify-between text-zinc-400">
-                        <span>Affidabilità</span>
-                        <span className={part.reliability < 60 ? 'text-amber-400' : 'text-emerald-400'}>
+                      <div className="flex justify-between text-zinc-300 mb-0.5">
+                        <span className="text-emerald-300 font-medium">Affidabilità</span>
+                        <span className={part.reliability < 60 ? 'text-amber-400 font-semibold' : 'text-emerald-400 font-semibold'}>
                           {part.reliability}%
                         </span>
                       </div>
-                      <div className="w-full h-1.5 bg-zinc-800 rounded-full mt-0.5 overflow-hidden">
+                      <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
                         <div
-                          className={`h-full rounded-full ${part.reliability < 60 ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                          className="h-full bg-emerald-500 rounded-full transition-all"
                           style={{ width: `${part.reliability}%` }}
                         />
                       </div>
                     </div>
                   </div>
-                </div>
 
-                <div className="flex flex-col items-end gap-1.5 shrink-0">
-                  <div className="flex items-center gap-1">
+                  {/* Side-by-Side Toggle Buttons (Viola Prestazioni / Verde Affidabilità) + Mechanic Counter */}
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
-                      onClick={() => onAssignMechanics(part.id, 'PERFORMANCE', 1)}
-                      disabled={usedMechs >= maxMechs || part.performance >= part.maxPerformance}
-                      className={`px-2 py-1 rounded text-[11px] font-medium border cursor-pointer disabled:opacity-40 ${
-                        part.upgradeTarget === 'PERFORMANCE'
-                          ? 'bg-orange-500 border-orange-400 text-zinc-950 font-semibold'
-                          : 'bg-zinc-800 border-white/10 text-zinc-300'
+                      onClick={() => onAssignMechanics(part.id, 'PERFORMANCE', 0)}
+                      disabled={perfDone || (!isPerfActive && part.assignedMechanics === 0 && usedMechs >= maxMechs)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                        isPerfActive
+                          ? 'bg-violet-600 border-violet-400 text-white shadow-sm'
+                          : 'bg-zinc-800 border-white/10 text-zinc-300 hover:border-violet-400/60 hover:text-violet-200'
                       }`}
                     >
-                      +Prest.
+                      Prestazioni
                     </button>
                     <button
-                      onClick={() => onAssignMechanics(part.id, 'RELIABILITY', 1)}
-                      disabled={usedMechs >= maxMechs || part.reliability >= 100}
-                      className={`px-2 py-1 rounded text-[11px] font-medium border cursor-pointer disabled:opacity-40 ${
-                        part.upgradeTarget === 'RELIABILITY'
-                          ? 'bg-emerald-600 border-emerald-500 text-white'
-                          : 'bg-zinc-800 border-white/10 text-zinc-300'
+                      onClick={() => onAssignMechanics(part.id, 'RELIABILITY', 0)}
+                      disabled={relDone || (!isRelActive && part.assignedMechanics === 0 && usedMechs >= maxMechs)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                        isRelActive
+                          ? 'bg-emerald-600 border-emerald-400 text-white shadow-sm'
+                          : 'bg-zinc-800 border-white/10 text-zinc-300 hover:border-emerald-400/60 hover:text-emerald-200'
                       }`}
                     >
-                      +Affid.
+                      Affidabilità
                     </button>
-                  </div>
-                  <div className="flex items-center gap-1.5 text-[11px] font-mono-tabular text-zinc-300">
-                    <Wrench className="w-3 h-3 text-zinc-400" />
-                    <span>{part.assignedMechanics} mecc.</span>
-                    {part.assignedMechanics > 0 && (
+
+                    <div className="flex items-center bg-zinc-950 border border-white/10 rounded-lg overflow-hidden text-[11px] font-mono-tabular ml-0.5">
                       <button
                         onClick={() =>
                           onAssignMechanics(part.id, part.upgradeTarget ?? 'RELIABILITY', -1)
                         }
-                        className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                        disabled={part.assignedMechanics <= 0}
+                        className="px-2 py-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-30 cursor-pointer"
                       >
-                        -1
+                        -
                       </button>
-                    )}
+                      <span className="px-2 py-1 text-white font-bold min-w-[26px] text-center">
+                        {part.assignedMechanics}
+                      </span>
+                      <button
+                        onClick={() =>
+                          onAssignMechanics(
+                            part.id,
+                            part.upgradeTarget ?? (relDone ? 'PERFORMANCE' : 'RELIABILITY'),
+                            1
+                          )
+                        }
+                        disabled={
+                          usedMechs >= maxMechs ||
+                          (part.upgradeTarget === 'PERFORMANCE' && perfDone) ||
+                          (part.upgradeTarget === 'RELIABILITY' && relDone)
+                        }
+                        className="px-2 py-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-30 cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
                   </div>
                 </div>
+              );
+            })}
+          </div>
+
+          {/* Fixed Bottom Bar: Priorità Meccanici Fabbrica (5-Notch Purple <-> Green Slider + Exact ETA) */}
+          <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 shrink-0 bg-zinc-950/90 rounded-xl px-3 py-2">
+            <div className="flex items-center gap-3 flex-1 min-w-[260px]">
+              <span className="text-xs font-bold text-white whitespace-nowrap">
+                Priorità Meccanici Fabbrica
+              </span>
+
+              <div className="flex items-center gap-2 flex-1 max-w-md">
+                <span className="text-[10px] font-semibold text-violet-400 whitespace-nowrap">
+                  100% Prest.
+                </span>
+
+                <div className="relative flex-1 flex items-center justify-between px-1">
+                  <div className="absolute left-2 right-2 h-1.5 rounded-full bg-gradient-to-r from-violet-600 via-zinc-500 to-emerald-500 pointer-events-none" />
+                  {PRIORITY_NOTCHES.map((notch) => {
+                    const active = factoryPriority === notch.value;
+                    const activeColor =
+                      notch.value < 50
+                        ? 'bg-violet-500 border-white scale-110'
+                        : notch.value > 50
+                          ? 'bg-emerald-500 border-white scale-110'
+                          : 'bg-zinc-200 border-zinc-950 scale-110';
+                    return (
+                      <button
+                        key={notch.value}
+                        title={notch.label}
+                        onClick={() => onSetFactoryPriority(notch.value)}
+                        className={`relative z-10 w-4 h-4 rounded-full border-2 transition-transform cursor-pointer ${
+                          active
+                            ? activeColor
+                            : 'bg-zinc-900 border-zinc-400 hover:border-white'
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+
+                <span className="text-[10px] font-semibold text-emerald-400 whitespace-nowrap">
+                  100% Affid.
+                </span>
               </div>
-            ))}
+
+              <span className="hidden lg:inline text-[11px] font-semibold text-zinc-300 bg-zinc-900 px-2 py-0.5 rounded border border-white/10">
+                {PRIORITY_NOTCHES.find((n) => n.value === factoryPriority)?.label ?? 'Bilanciato'}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-3 text-xs font-mono-tabular shrink-0">
+              <span className="text-zinc-400">
+                Assegnati: <strong className="text-white">{usedMechs}/{maxMechs}</strong>
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-white/10 text-zinc-200">
+                {totalFactoryEtaDays > 0 ? (
+                  <>
+                    Giorni mancanti: <strong className="text-orange-400">{totalFactoryEtaDays}g</strong>
+                  </>
+                ) : (
+                  'Nessuna coda attiva'
+                )}
+              </span>
+            </div>
           </div>
         </div>
       )}

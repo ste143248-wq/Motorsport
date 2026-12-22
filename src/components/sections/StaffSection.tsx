@@ -55,6 +55,7 @@ export default function StaffSection({ career, onNavigate, onRenewStaff }: Staff
                 <DriverAvatar
                   variant="STAFF"
                   name={chief.name}
+                  badgeNumber="CE"
                   nationality={chief.nationality}
                   primaryColor={team.livery.primaryColor}
                   secondaryColor={team.livery.secondaryColor}
@@ -135,6 +136,7 @@ export default function StaffSection({ career, onNavigate, onRenewStaff }: Staff
                     <DriverAvatar
                       variant="STAFF"
                       name={eng.name}
+                      badgeNumber={`RE${idx + 1}`}
                       nationality={eng.nationality}
                       primaryColor={team.livery.primaryColor}
                       secondaryColor={team.livery.secondaryColor}

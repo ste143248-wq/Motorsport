@@ -213,6 +213,7 @@ export default function TeamSection({
                 <DriverAvatar
                   variant="STAFF"
                   name={career.managerName}
+                  badgeNumber="TP"
                   primaryColor={team.livery.primaryColor}
                   secondaryColor={team.livery.secondaryColor}
                   accentColor={team.livery.accentColor}
@@ -240,6 +241,7 @@ export default function TeamSection({
                   <DriverAvatar
                     variant="DRIVER"
                     name={drv.name}
+                    shortCode={drv.shortName}
                     nationality={drv.nationality}
                     primaryColor={team.livery.primaryColor}
                     secondaryColor={team.livery.secondaryColor}
@@ -267,6 +269,7 @@ export default function TeamSection({
                   <DriverAvatar
                     variant="STAFF"
                     name={chief.name}
+                    badgeNumber="CE"
                     nationality={chief.nationality}
                     primaryColor={team.livery.primaryColor}
                     secondaryColor={team.livery.secondaryColor}
@@ -297,6 +300,7 @@ export default function TeamSection({
                   <DriverAvatar
                     variant="STAFF"
                     name={eng.name}
+                    badgeNumber={`RE${idx + 1}`}
                     nationality={eng.nationality}
                     primaryColor={team.livery.primaryColor}
                     secondaryColor={team.livery.secondaryColor}

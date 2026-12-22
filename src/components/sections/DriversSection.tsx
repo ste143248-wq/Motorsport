@@ -98,6 +98,7 @@ export default function DriversSection({
                       <DriverAvatar
                         variant="DRIVER"
                         name={d.name}
+                        shortCode={d.shortName}
                         nationality={d.nationality}
                         primaryColor={team.livery.primaryColor}
                         secondaryColor={team.livery.secondaryColor}
@@ -229,6 +230,7 @@ export default function DriversSection({
                   <DriverAvatar
                     variant="DRIVER"
                     name={selected.name}
+                    shortCode={selected.shortName}
                     nationality={selected.nationality}
                     primaryColor={team.livery.primaryColor}
                     secondaryColor={team.livery.secondaryColor}

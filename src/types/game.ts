@@ -139,11 +139,14 @@ export interface PitCrewConfig {
   trainingFocus: 'VELOCITA' | 'AFFIDABILITA' | 'RIPOSO';
 }
 
+export type PartGrade = 'NORMALE' | 'BUONO' | 'OTTIMO' | 'EPICO' | 'LEGGENDARIO';
+
 export interface CarPart {
   id: string;
   type: PartType;
   name: string;
   specLevel: 1 | 2 | 3 | 4 | 5;
+  grade?: PartGrade;
   performance: number; // current
   maxPerformance: number; // upgrade cap
   reliability: number; // 0-100
@@ -158,6 +161,7 @@ export interface PartDesignJob {
   id: string;
   type: PartType;
   specLevel: 1 | 2 | 3 | 4 | 5;
+  grade?: PartGrade;
   targetPerformance: number;
   targetMaxPerformance: number;
   targetReliability: number;
@@ -376,6 +380,7 @@ export interface CareerState {
   circuits: Circuit[];
   activeRaceWeekend: RaceWeekendSetupState | null;
   chassis?: ChassisProfile;
+  factoryReliabilityPriority?: 0 | 25 | 50 | 75 | 100;
   lastSeasonSummary?: LastSeasonSummary | null;
   lastRaceSummary: {
     circuitName: string;
