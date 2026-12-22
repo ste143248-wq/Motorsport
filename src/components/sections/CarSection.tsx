@@ -671,51 +671,84 @@ export default function CarSection({
     [designPartType, windTunnelLv, telemetryLv, testTrackLv]
   );
 
-  // Highest completed & produced specLevel for a category in the current season (career.parts resets each season)
-  const getHighestCompletedTierForPart = (pt: PartType): 1 | 2 | 3 | 4 | 5 => {
-    const maxLv = Math.max(
-      1,
-      ...career.parts.filter((p) => p.type === pt).map((p) => p.specLevel)
+  // Checks whether at least 1 component of the required grade (or higher) was ACTUALLY DESIGNED & COMPLETED
+  // in this category (starting baseline chassis parts have grade === undefined and do NOT count as built).
+  const hasBuiltGradeForPart = (pt: PartType, reqTier: 1 | 2 | 3 | 4 | 5): boolean => {
+    const reqGrade = TIER_BANDS.find((b) => b.tier === reqTier)?.grade;
+    return career.parts.some(
+      (p) => p.type === pt && Boolean(p.grade) && (p.grade === reqGrade || p.specLevel >= reqTier)
     );
-    return Math.min(5, Math.max(1, maxLv)) as 1 | 2 | 3 | 4 | 5;
   };
 
-  // Real HQ + Chief Engineer + strict sequential progression rules per tier & category
+  // Real HQ + Chief Engineer + strict sequential progression rules per tier & category (NORMALE -> BUONO -> OTTIMO -> EPICO -> LEGGENDARIO)
   const getTierUnlockStatusForPart = (
     pt: PartType,
     tier: 1 | 2 | 3 | 4 | 5
   ): { unlocked: boolean; reason: string; lockKind?: 'HQ' | 'SEQUENCE' } => {
-    if (tier === 1) return { unlocked: true, reason: 'Centro Design Lv.1' };
-    if (tier === 2) return { unlocked: true, reason: 'Centro Design Lv.1' };
+    if (tier === 1) return { unlocked: true, reason: 'Slot attivo' };
+
+    const prevTier = (tier - 1) as 1 | 2 | 3 | 4;
+    const prevGrade = TIER_BANDS.find((b) => b.tier === prevTier)?.grade ?? 'NORMALE';
+    const hasPrevBuilt = hasBuiltGradeForPart(pt, prevTier);
+
+    if (tier === 2) {
+      if (!hasPrevBuilt) {
+        return {
+          unlocked: false,
+          reason: `Richiede prima la costruzione di un componente ${prevGrade}`,
+          lockKind: 'SEQUENCE',
+        };
+      }
+      return { unlocked: true, reason: 'Slot attivo' };
+    }
 
     const bInfo = getPartBuildingInfo(pt);
     let hqUnlocked = true;
+    let hqShort = '';
     let hqReason = '';
     if (tier === 3) {
       hqUnlocked = designCenterLv >= 2 || bInfo.lv >= 2;
+      hqShort = `Centro Design Lv.2 / ${bInfo.name} Lv.2`;
       hqReason = `Richiede Centro Design Lv.2 o ${bInfo.name} Lv.2`;
     } else if (tier === 4) {
       hqUnlocked = designCenterLv >= 3 && factoryLv >= 2;
+      hqShort = 'Centro Design Lv.3 e Fabbrica Lv.2';
       hqReason = 'Richiede Centro Design Lv.3 e Fabbrica Lv.2';
     } else {
       hqUnlocked = designCenterLv >= 4 || (simulatorLv >= 3 && chiefSkill >= 14);
+      hqShort = 'Centro Design Lv.4 / Simulatore Lv.3 + Ing. Capo 14';
       hqReason = 'Richiede Centro Design Lv.4 o Simulatore Lv.3 + Ing. Capo 14';
+    }
+
+    if (!hasPrevBuilt && !hqUnlocked) {
+      return {
+        unlocked: false,
+        reason: `Richiede prima un componente ${prevGrade} + ${hqShort}`,
+        lockKind: 'SEQUENCE',
+      };
+    }
+
+    if (!hasPrevBuilt) {
+      return {
+        unlocked: false,
+        reason: `Richiede prima la costruzione di un componente ${prevGrade}`,
+        lockKind: 'SEQUENCE',
+      };
     }
 
     if (!hqUnlocked) {
       return { unlocked: false, reason: hqReason, lockKind: 'HQ' };
     }
 
-    const prevTier = (tier - 1) as 1 | 2 | 3 | 4;
-    if (getHighestCompletedTierForPart(pt) < prevTier) {
-      return {
-        unlocked: false,
-        reason: `Richiede prima il completamento di un componente ${GRADE_DISPLAY_LABELS[prevTier]}`,
-        lockKind: 'SEQUENCE',
-      };
-    }
-
     return { unlocked: true, reason: 'Sbloccato' };
+  };
+
+  const getHqMaxTierForPart = (pt: PartType): 1 | 2 | 3 | 4 | 5 => {
+    const bInfo = getPartBuildingInfo(pt);
+    if (designCenterLv >= 4 || (simulatorLv >= 3 && chiefSkill >= 14)) return 5;
+    if (designCenterLv >= 3 && factoryLv >= 2) return 4;
+    if (designCenterLv >= 2 || bInfo.lv >= 2) return 3;
+    return 2;
   };
 
   const getTierUnlockStatus = (tier: 1 | 2 | 3 | 4 | 5) =>
@@ -808,6 +841,7 @@ export default function CarSection({
   };
 
   const handleToggleElement = (tier: 1 | 2 | 3 | 4 | 5, elementId: string) => {
+    if (!getTierUnlockStatusForPart(designPartType, tier).unlocked) return;
     setSelectedSlots((prev) => ({
       ...prev,
       [tier]: prev[tier] === elementId ? undefined : elementId,
@@ -975,11 +1009,13 @@ export default function CarSection({
               const spec = PART_DESIGN_SPECS[pt];
               const highestUnlockedTier = ([5, 4, 3, 2, 1] as const).find(
                 (t) => getTierUnlockStatusForPart(pt, t).unlocked
-              ) ?? 2;
-              const nextSequenceLock = ([3, 4, 5] as const)
+              ) ?? 1;
+              const hqMaxTier = getHqMaxTierForPart(pt);
+              const nextSequenceLock = ([2, 3, 4, 5] as const)
                 .map((t) => ({ tier: t, status: getTierUnlockStatusForPart(pt, t) }))
                 .find((entry) => !entry.status.unlocked && entry.status.lockKind === 'SEQUENCE');
               const highestUnlockedBand = TIER_BANDS.find((b) => b.tier === highestUnlockedTier);
+              const hqMaxBand = TIER_BANDS.find((b) => b.tier === hqMaxTier);
               return (
                 <button
                   key={pt}
@@ -1013,20 +1049,25 @@ export default function CarSection({
 
                   <div className="flex flex-col gap-1.5 pt-2 border-t border-white/10">
                     <div className="flex items-center justify-between gap-2 text-[10px]">
-                      <span className="text-zinc-400">
-                        Sviluppo max:{' '}
-                        <strong className={highestUnlockedBand?.colorText ?? 'text-cyan-400'}>
+                      <span className="text-zinc-400 truncate">
+                        Attivo:{' '}
+                        <strong className={highestUnlockedBand?.colorText ?? 'text-emerald-400'}>
                           {GRADE_DISPLAY_LABELS[highestUnlockedTier]}
+                        </strong>
+                        <span className="text-zinc-600 mx-1">·</span>
+                        <span>Tetto HQ: </span>
+                        <strong className={hqMaxBand?.colorText ?? 'text-cyan-400'}>
+                          {GRADE_DISPLAY_LABELS[hqMaxTier]}
                         </strong>
                       </span>
                       <span className="font-mono-tabular text-zinc-400 shrink-0">
-                        Media {tierAvg} · Leader {tierMax}
+                        Media {tierAvg} · Top {tierMax}
                       </span>
                     </div>
                     {nextSequenceLock && (
-                      <div className="flex items-center gap-1.5 text-[10px] text-amber-300/90 leading-tight">
+                      <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-zinc-900/90 border border-white/10 text-[10px] text-amber-300/95 leading-tight">
                         <Lock className="w-3 h-3 shrink-0" />
-                        <span>
+                        <span className="truncate">
                           {GRADE_DISPLAY_LABELS[nextSequenceLock.tier]}: {nextSequenceLock.status.reason}
                         </span>
                       </div>
@@ -1084,9 +1125,7 @@ export default function CarSection({
                   className={`rounded-lg border py-1.5 px-2 transition-colors flex items-stretch gap-2 ${
                     unlock.unlocked
                       ? 'bg-zinc-950/90 border-white/10'
-                      : unlock.lockKind === 'SEQUENCE'
-                        ? 'bg-zinc-950/65 border-amber-500/25 opacity-85'
-                        : 'bg-zinc-950/55 border-white/5 opacity-75'
+                      : 'bg-zinc-950/55 border-white/5 opacity-75'
                   }`}
                 >
                   {/* Colored Grade Label on the Left */}
@@ -1157,13 +1196,7 @@ export default function CarSection({
                       })}
                     </div>
                   ) : (
-                    <div
-                      className={`flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 rounded border text-[11px] leading-snug ${
-                        unlock.lockKind === 'SEQUENCE'
-                          ? 'bg-amber-950/35 border-amber-500/30 text-amber-200'
-                          : 'bg-zinc-900/60 border-white/5 text-zinc-400'
-                      }`}
-                    >
+                    <div className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 rounded-lg bg-zinc-900/95 border border-white/10 text-[11px] font-medium leading-snug text-zinc-300 select-none">
                       <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                       <span>{unlock.reason}</span>
                     </div>

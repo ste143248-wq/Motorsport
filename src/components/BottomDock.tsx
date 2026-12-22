@@ -16,7 +16,11 @@ import {
   Wrench,
 } from 'lucide-react';
 import { CareerState, NavSection } from '../types/game';
-import { isRaceWeekReady } from '../utils/careerEngine';
+import {
+  getFreeSponsorSlotsCount,
+  getPendingActionMails,
+  isRaceWeekReady,
+} from '../utils/careerEngine';
 
 interface BottomDockProps {
   career: CareerState;
@@ -54,6 +58,8 @@ export default function BottomDock({
   onLaunchRaceWeekend,
 }: BottomDockProps) {
   const unreadCount = career.inbox.filter((m) => !m.read).length;
+  const pendingActionCount = getPendingActionMails(career).length;
+  const freeSponsorSlots = getFreeSponsorSlotsCount(career);
   const raceReady = isRaceWeekReady(career);
 
   return (
@@ -67,6 +73,10 @@ export default function BottomDock({
             (item.id === NavSection.STANDINGS &&
               (activeSection === NavSection.CHAMPIONSHIP || activeSection === NavSection.GMA));
 
+          const showInboxBadge =
+            item.id === NavSection.INBOX && (pendingActionCount > 0 || unreadCount > 0);
+          const showSponsorBadge = item.id === NavSection.SPONSORS && freeSponsorSlots > 0;
+
           return (
             <button
               key={item.id}
@@ -79,9 +89,23 @@ export default function BottomDock({
             >
               <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-orange-400' : ''}`} />
               <span>{item.label}</span>
-              {item.id === NavSection.INBOX && unreadCount > 0 && (
-                <span className="ml-0.5 px-1 rounded bg-rose-600 text-white text-[9px] font-mono-tabular font-bold leading-tight">
-                  {unreadCount}
+              {showInboxBadge && (
+                <span
+                  className={`ml-0.5 min-w-[16px] h-4 px-1 rounded-full text-white text-[10px] font-mono-tabular font-extrabold leading-none flex items-center justify-center ${
+                    pendingActionCount > 0
+                      ? 'bg-rose-600 ring-2 ring-rose-400/50 animate-pulse'
+                      : 'bg-rose-600'
+                  }`}
+                >
+                  {pendingActionCount > 0 ? pendingActionCount : unreadCount}
+                </span>
+              )}
+              {showSponsorBadge && (
+                <span
+                  title={`${freeSponsorSlots} slot sponsor liberi`}
+                  className="ml-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-zinc-950 text-[10px] font-mono-tabular font-extrabold leading-none flex items-center justify-center shadow-sm"
+                >
+                  {freeSponsorSlots}
                 </span>
               )}
             </button>
@@ -89,9 +113,17 @@ export default function BottomDock({
         })}
       </div>
 
-      {/* Pinned Prominent Orange Primary CTA Button */}
+      {/* Pinned Prominent Primary CTA Button */}
       <div className="shrink-0 flex items-stretch border-l border-white/10">
-        {raceReady ? (
+        {pendingActionCount > 0 ? (
+          <button
+            onClick={() => onSelectSection(NavSection.INBOX)}
+            className="px-4 sm:px-5 bg-rose-600 hover:bg-rose-500 text-white font-display text-sm sm:text-base font-bold tracking-wide flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
+          >
+            <Mail className="w-4 h-4 shrink-0" />
+            <span>RISPONDI ALLA POSTA</span>
+          </button>
+        ) : raceReady ? (
           <button
             onClick={onLaunchRaceWeekend}
             className="px-4 sm:px-6 bg-orange-500 hover:bg-orange-400 text-zinc-950 font-display text-sm sm:text-base font-bold tracking-wide flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"

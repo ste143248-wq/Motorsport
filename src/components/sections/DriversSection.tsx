@@ -1,9 +1,17 @@
 import { useEffect, useState } from 'react';
 import { ArrowUpDown, Award, Check, FileSignature, Trophy, Users } from 'lucide-react';
 import { CareerState, Driver } from '../../types/game';
-import { formatMoney, getDriverOverall, getPlayerDrivers, getPlayerTeam } from '../../utils/careerEngine';
+import {
+  formatMoney,
+  getDriverOverall,
+  getDriverPotentialStars,
+  getDriverStars,
+  getPlayerDrivers,
+  getPlayerTeam,
+} from '../../utils/careerEngine';
 import DriverAvatar from '../DriverAvatar';
 import FullscreenSectionShell from '../FullscreenSectionShell';
+import StarRating from '../StarRating';
 
 interface DriversSectionProps {
   career: CareerState;
@@ -16,14 +24,14 @@ interface DriversSectionProps {
 
 const ATTR_LABELS: Array<{ key: keyof Driver['attributes']; label: string }> = [
   { key: 'frenata', label: 'Frenata' },
-  { key: 'curva', label: 'Curva' },
-  { key: 'rettilineo', label: 'Rettilineo' },
-  { key: 'sorpasso', label: 'Sorpasso' },
-  { key: 'difesa', label: 'Difesa' },
+  { key: 'curva', label: 'Sterzata / Curva' },
+  { key: 'rettilineo', label: 'Fluidità (Gestione Gomme)' },
+  { key: 'sorpasso', label: 'Sorpassi' },
   { key: 'costanza', label: 'Costanza' },
-  { key: 'adattabilita', label: 'Adattabilità' },
+  { key: 'adattabilita', label: 'Adattabilità (Pioggia/Meteo)' },
   { key: 'formaFisica', label: 'Forma Fisica' },
-  { key: 'feedback', label: 'Feedback' },
+  { key: 'feedback', label: 'Feedback Tecnico' },
+  { key: 'difesa', label: 'Concentrazione' },
 ];
 
 export default function DriversSection({
@@ -142,6 +150,19 @@ export default function DriversSection({
                     </div>
                   </div>
 
+                  {/* 5.0★ Half-Star Rating + Potential */}
+                  <div className="flex items-center justify-between bg-zinc-950/70 rounded-lg px-2 py-1 border border-white/5">
+                    <StarRating
+                      rating={getDriverStars(d)}
+                      potentialRating={getDriverPotentialStars(d)}
+                      size="xs"
+                      showValue
+                    />
+                    <span className="text-[10px] font-mono-tabular text-zinc-400">
+                      Pot. {getDriverPotentialStars(d).toFixed(1)}★
+                    </span>
+                  </div>
+
                   {/* Season & Contract Quick Grid */}
                   <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono-tabular">
                     <div className="bg-zinc-950/70 rounded-lg px-2 py-1 border border-white/5">
@@ -186,9 +207,11 @@ export default function DriversSection({
                       const val = d.attributes[attr.key];
                       return (
                         <div key={attr.key} className="text-[10px]">
-                          <div className="flex justify-between text-zinc-300">
-                            <span>{attr.label}</span>
-                            <span className="font-mono-tabular font-bold text-white">{val}</span>
+                          <div className="flex justify-between gap-1 text-zinc-300">
+                            <span className="truncate">{attr.label}</span>
+                            <span className="font-mono-tabular font-bold text-white shrink-0">
+                              {val}/20
+                            </span>
                           </div>
                           <div className="w-full h-1 bg-zinc-800 rounded-full overflow-hidden mt-0.5">
                             <div
@@ -270,6 +293,14 @@ export default function DriversSection({
                     <p className="text-xs text-zinc-400">
                       Commerciabilità {selected.marketability}% · Podi {selected.careerPodiums}
                     </p>
+                    <div className="mt-1">
+                      <StarRating
+                        rating={getDriverStars(selected)}
+                        potentialRating={getDriverPotentialStars(selected)}
+                        size="sm"
+                        showValue
+                      />
+                    </div>
                   </div>
                 </div>
 

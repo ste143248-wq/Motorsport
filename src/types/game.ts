@@ -269,6 +269,15 @@ export interface MailMessage {
   read: boolean;
   actionLabel?: string;
   actionSection?: NavSection;
+  requiresAction?: boolean;
+  actionTaken?: boolean;
+  actionKind?: 'SEASON_OBJECTIVE' | 'GMA_VOTE' | 'DILEMMA';
+  decisionChoices?: Array<{
+    id: string;
+    label: string;
+    description?: string;
+  }>;
+  resolvedChoiceLabel?: string;
 }
 
 export interface GMARule {
@@ -391,6 +400,7 @@ export interface CareerState {
   day: number;
   currentRoundIndex: number; // index into current tier's calendar
   pendingPreSeasonSetup?: boolean;
+  seasonObjectiveConfirmed?: boolean;
   playerTeamId: string;
   teams: Team[];
   drivers: Driver[];

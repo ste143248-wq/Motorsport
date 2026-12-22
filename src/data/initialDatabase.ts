@@ -654,7 +654,85 @@ export function createInitialDrivers(playerTeamId: string): Driver[] {
     idx++;
   }
 
+  // Append 28 extra scoutable talents, free agents & cross-category prospects
+  const extraDrivers = createExtraScoutDrivers();
+  drivers.push(...extraDrivers);
+
   return drivers;
+}
+
+const EXTRA_SCOUT_DRIVER_SEEDS: Array<[string, string, number, SeriesTier, number, number]> = [
+  // [Name, Nationality, Age, TierOrigin, BaseAttr (1-20), Potential (1-20)]
+  ['Andrea Kimi Valenti', 'ITA', 18, SeriesTier.APSC, 12, 19],
+  ['Oliver Bearman-Kerr', 'GBR', 19, SeriesTier.WMC, 14, 18],
+  ['Gabriele Minì-Costa', 'ITA', 19, SeriesTier.APSC, 12, 18],
+  ['Zane Maloney-Reid', 'BRB', 21, SeriesTier.APSC, 12, 16],
+  ['Kush Maini-Patel', 'IND', 23, SeriesTier.APSC, 13, 16],
+  ['Victor Martins-Loir', 'FRA', 22, SeriesTier.WMC, 14, 17],
+  ['Isack Hadjar-Nour', 'FRA', 19, SeriesTier.APSC, 13, 18],
+  ['Paul Aron-Tamm', 'EST', 20, SeriesTier.APSC, 12, 17],
+  ['Dennis Hauger-Sol', 'NOR', 21, SeriesTier.APSC, 12, 16],
+  ['Jak Crawford-Lane', 'USA', 19, SeriesTier.APSC, 11, 17],
+  ['Enzo Fittipaldi-Rios', 'BRA', 22, SeriesTier.APSC, 12, 15],
+  ['Jehan Daruvala-Shah', 'IND', 25, SeriesTier.WMC, 14, 15],
+  ['Théo Pourchaire-Malo', 'FRA', 20, SeriesTier.WMC, 15, 18],
+  ['Felipe Drugovich-Neri', 'BRA', 23, SeriesTier.WMC, 15, 17],
+  ['Liam Lawson-Blake', 'NZL', 22, SeriesTier.WMC, 15, 18],
+  ['Ayumu Iwasa-Kato', 'JPN', 22, SeriesTier.APSC, 13, 17],
+  ['Frederik Vesti-Holm', 'DEN', 22, SeriesTier.APSC, 13, 16],
+  ['Jack Doohan-Grant', 'AUS', 21, SeriesTier.WMC, 14, 17],
+  ['Leonardo Fornaroli', 'ITA', 19, SeriesTier.ERS, 10, 17],
+  ['Luke Browning-Hart', 'GBR', 21, SeriesTier.ERS, 10, 16],
+  ['Dino Beganovic-Lind', 'SWE', 20, SeriesTier.ERS, 10, 17],
+  ['Sami Meguetounif', 'FRA', 19, SeriesTier.ERS, 9, 16],
+  ['Arvid Lindblad-Ford', 'GBR', 17, SeriesTier.ERS, 10, 19],
+  ['Rafael Câmara-Mota', 'BRA', 19, SeriesTier.ERS, 10, 18],
+  ['Tuukka Taponen-Mäki', 'FIN', 18, SeriesTier.ERS, 9, 18],
+  ['Sebastian Montoya-Vega', 'COL', 19, SeriesTier.ERS, 10, 16],
+  ['Ugo Ugochukwu-Ndi', 'USA', 17, SeriesTier.ERS, 9, 18],
+  ['Martinius Stenshorne', 'NOR', 18, SeriesTier.ERS, 9, 17],
+];
+
+export function createExtraScoutDrivers(): Driver[] {
+  return EXTRA_SCOUT_DRIVER_SEEDS.map(([name, nat, age, tierOrigin, base, pot], i) => {
+    const tierEcon = getTierEconomyScale(tierOrigin);
+    // Keep all 9 attributes coherent with target base/star rating (e.g. 4.5★ -> 16-19)
+    const spread = (offset: number) =>
+      clampAttr(base + (((i * 7 + offset * 3) % 4) - 1));
+    return {
+      id: `drv_scout_${i + 1}`,
+      name,
+      shortName: makeShortName(name),
+      nationality: nat,
+      age,
+      teamId: null,
+      role: 'FREE_AGENT',
+      tierOrigin,
+      attributes: {
+        frenata: spread(1),
+        curva: spread(2),
+        rettilineo: spread(3),
+        sorpasso: spread(4),
+        difesa: spread(5),
+        costanza: spread(6),
+        adattabilita: spread(7),
+        formaFisica: clampAttr(Math.max(spread(8), age <= 21 ? base + 1 : base)),
+        feedback: spread(9),
+      },
+      potential: clampAttr(pot),
+      morale: 82 + (i % 12),
+      marketability: 48 + (i % 38),
+      salaryPerRace:
+        Math.round((tierEcon.driverSalaryBase + base * tierEcon.driverSalaryStep * 0.72) / 1000) *
+        1000,
+      contractRacesLeft: 0,
+      traits: [TRAITS_POOL[(i * 3 + 1) % TRAITS_POOL.length]],
+      seasonPoints: 0,
+      careerWins: i < 6 ? 1 : 0,
+      careerPodiums: i % 4,
+      scouted: i % 5 === 0, // Most start unscouted so player can actively scout them
+    };
+  });
 }
 
 export function createInitialStaff(playerTeamId: string): StaffMember[] {
@@ -1088,12 +1166,13 @@ export function createNewCareer(
       from: 'Presidente Scuderia',
       role: 'Proprietà',
       category: 'PRESIDENTE',
-      subject: `Benvenuto in ${playerTeam.name}`,
-      body: `Il consiglio ha riposto piena fiducia nella tua nomina a Team Principal. Il nostro obiettivo stagionale in ${playerTeam.tier} è chiudere almeno al ${playerTeam.seasonTargetPos}° posto costruttori. Gestisci il budget con lucidità e sviluppa una monoposto competitiva.`,
+      subject: `Obiettivo Stagionale & Mandato · ${playerTeam.name}`,
+      body: `Il consiglio ha riposto piena fiducia nella tua nomina a Team Principal in ${playerTeam.tier}. Prima di scendere in pista, scegli e conferma l'obiettivo costruttori per questa stagione: riceverai subito il relativo bonus di inizio campionato sul budget della scuderia.`,
       day: 1,
       read: false,
-      actionLabel: 'Obiettivi & Finanze',
-      actionSection: NavSection.FINANCE,
+      requiresAction: true,
+      actionTaken: false,
+      actionKind: 'SEASON_OBJECTIVE',
     },
     {
       id: 'mail_2',
@@ -1140,6 +1219,7 @@ export function createNewCareer(
     day: 1,
     currentRoundIndex: 0,
     pendingPreSeasonSetup: false,
+    seasonObjectiveConfirmed: false,
     playerTeamId: playerTeam.id,
     teams,
     drivers,

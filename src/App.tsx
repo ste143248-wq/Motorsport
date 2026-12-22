@@ -24,6 +24,8 @@ import {
   LiveryConfig,
   NavSection,
   PitCrewConfig,
+  PitCrewMember,
+  PitRoleId,
   RaceCarTelemetry,
   SponsorOffer,
   Team,
@@ -33,15 +35,19 @@ import {
   applyPostRaceResults,
   applyPreSeasonSetup,
   canSignSponsorOffer,
+  confirmSeasonObjective,
   createNewCareer,
   deleteCareer,
   getExpiredPersonnel,
   getMaxMechanicSlots,
+  getPendingActionMails,
+  getPitCrewMemberStars,
   getPitCrewRoster,
   getPlayerTeam,
   getSeasonLedger,
   getUsedMechanicSlots,
   loadCareer,
+  resolveMailAction,
   saveCareer,
 } from './utils/careerEngine';
 
@@ -189,6 +195,14 @@ export default function App() {
         inbox: prev.inbox.map((m) => (m.id === id ? { ...m, read: true } : m)),
       };
     });
+  };
+
+  const handleConfirmSeasonObjective = (mailId: string, targetPos: number) => {
+    setCareer((prev) => (prev ? confirmSeasonObjective(prev, mailId, targetPos) : prev));
+  };
+
+  const handleResolveMailAction = (mailId: string, choiceLabel: string) => {
+    setCareer((prev) => (prev ? resolveMailAction(prev, mailId, choiceLabel) : prev));
   };
 
   const handleUpdateLivery = (livery: LiveryConfig) => {
@@ -446,6 +460,79 @@ export default function App() {
     });
   };
 
+  const handleAutoAssignPitCrew = () => {
+    setCareer((prev) => {
+      if (!prev) return prev;
+      const roster = getPitCrewRoster(prev);
+      const roleSlots: Array<{ role: PitRoleId; specialty: PitCrewMember['specialty'] }> = [
+        { role: 'TIRE_FL', specialty: 'Gomme' },
+        { role: 'TIRE_FR', specialty: 'Gomme' },
+        { role: 'TIRE_RL', specialty: 'Gomme' },
+        { role: 'TIRE_RR', specialty: 'Gomme' },
+        { role: 'JACK_FRONT', specialty: 'Cric Ant.' },
+        { role: 'JACK_REAR', specialty: 'Cric Post.' },
+        { role: 'REPAIR_1', specialty: 'Riparazioni' },
+        { role: 'REPAIR_2', specialty: 'Riparazioni' },
+      ];
+
+      // Pick the 8 freshest & highest-rated mechanics (combining star rating + stamina + stats)
+      const scoreMember = (m: PitCrewMember) =>
+        m.stamina * 0.72 + getPitCrewMemberStars(m) * 18 + (m.speed + m.consistency) * 1.4;
+
+      const sortedByHealth = [...roster].sort((a, b) => scoreMember(b) - scoreMember(a));
+      const activePool = new Set(sortedByHealth.slice(0, 8).map((m) => m.id));
+      const remainingIds = new Set(activePool);
+      const assignedRoleById = new Map<string, PitRoleId | 'RESERVE'>();
+
+      // First pass: match specialty strictly within activePool
+      roleSlots.forEach(({ role, specialty }) => {
+        const candidates = roster
+          .filter((m) => remainingIds.has(m.id) && m.specialty === specialty)
+          .sort((a, b) => scoreMember(b) - scoreMember(a));
+        if (candidates.length > 0) {
+          assignedRoleById.set(candidates[0].id, role);
+          remainingIds.delete(candidates[0].id);
+        }
+      });
+
+      // Second pass: fill any remaining open operational roles with best remaining active mechanics
+      roleSlots.forEach(({ role }) => {
+        const alreadyFilled = Array.from(assignedRoleById.values()).includes(role);
+        if (alreadyFilled) return;
+        const fallback = roster
+          .filter((m) => remainingIds.has(m.id))
+          .sort((a, b) => scoreMember(b) - scoreMember(a))[0];
+        if (fallback) {
+          assignedRoleById.set(fallback.id, role);
+          remainingIds.delete(fallback.id);
+        }
+      });
+
+      const updatedRoster: PitCrewMember[] = roster.map((m) => ({
+        ...m,
+        role: assignedRoleById.get(m.id) ?? 'RESERVE',
+      }));
+
+      const active = updatedRoster.filter((m) => m.role !== 'RESERVE');
+      const avgSpd = active.reduce((s, m) => s + m.speed, 0) / Math.max(1, active.length);
+      const avgCons = active.reduce((s, m) => s + m.consistency, 0) / Math.max(1, active.length);
+      const avgStam = Math.round(
+        active.reduce((s, m) => s + m.stamina, 0) / Math.max(1, active.length)
+      );
+
+      return {
+        ...prev,
+        pitCrewRoster: updatedRoster,
+        pitCrew: {
+          ...prev.pitCrew,
+          speedRating: Math.min(99, Math.round(avgSpd * 4.7)),
+          consistencyRating: Math.min(99, Math.round(avgCons * 4.7)),
+          stamina: avgStam,
+        },
+      };
+    });
+  };
+
   const handleUpgradeBuilding = (id: HQBuildingId) => {
     setCareer((prev) => {
       if (!prev) return prev;
@@ -475,17 +562,7 @@ export default function App() {
     });
   };
 
-  const handleSelectTargetPos = (pos: number) => {
-    setCareer((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        teams: prev.teams.map((t) =>
-          t.id === prev.playerTeamId ? { ...t, seasonTargetPos: pos } : t
-        ),
-      };
-    });
-  };
+
 
   const handleSignSponsor = (slotIndex: number, offer: SponsorOffer) => {
     setCareer((prev) => {
@@ -653,6 +730,11 @@ export default function App() {
             votesAgainst: r.votesAgainst + (vote === 'AGAINST' ? 1 : 0),
           };
         }),
+        inbox: prev.inbox.map((m) =>
+          m.actionKind === 'GMA_VOTE' && !m.actionTaken
+            ? { ...m, read: true, actionTaken: true, resolvedChoiceLabel: 'Voto GMA registrato' }
+            : m
+        ),
       };
     });
   };
@@ -707,8 +789,18 @@ export default function App() {
             career={career}
             activeSection={activeSection}
             onSelectSection={setActiveSection}
-            onAdvanceWeek={() => setCareer((prev) => (prev ? advanceCareerDays(prev, 7) : prev))}
+            onAdvanceWeek={() =>
+              setCareer((prev) => {
+                if (!prev) return prev;
+                if (getPendingActionMails(prev).length > 0) return prev;
+                return advanceCareerDays(prev, 7);
+              })
+            }
             onLaunchRaceWeekend={() => {
+              if (getPendingActionMails(career).length > 0) {
+                setActiveSection(NavSection.INBOX);
+                return;
+              }
               const expired = getExpiredPersonnel(career);
               if (expired.drivers.length > 0) {
                 setActiveSection(NavSection.DRIVERS);
@@ -736,6 +828,8 @@ export default function App() {
         <InboxSection
           career={career}
           onMarkRead={handleMarkMailRead}
+          onConfirmSeasonObjective={handleConfirmSeasonObjective}
+          onResolveMailAction={handleResolveMailAction}
           onNavigate={setActiveSection}
           onClose={() => setActiveSection(NavSection.HOME)}
         />
@@ -799,6 +893,7 @@ export default function App() {
           career={career}
           onUpdatePitCrew={handleUpdatePitCrew}
           onSwapPitCrewMember={handleSwapPitCrewMember}
+          onAutoAssignPitCrew={handleAutoAssignPitCrew}
           onClose={() => setActiveSection(NavSection.HOME)}
         />
       )}
@@ -818,7 +913,6 @@ export default function App() {
         <FinanceSection
           career={career}
           viewMode={activeSection === NavSection.SPONSORS ? 'SPONSORS' : 'FINANCE'}
-          onSelectTargetPos={handleSelectTargetPos}
           onSignSponsor={handleSignSponsor}
           onClose={() => setActiveSection(NavSection.HOME)}
         />

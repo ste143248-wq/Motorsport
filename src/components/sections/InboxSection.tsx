@@ -1,11 +1,22 @@
 import { useState } from 'react';
-import { ArrowRight, CloudRain, Mail, MailOpen, Sun, Thermometer } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  CloudRain,
+  Mail,
+  MailOpen,
+  Sun,
+  Target,
+  Thermometer,
+} from 'lucide-react';
 import { CareerState, NavSection } from '../../types/game';
 import {
   formatMoney,
   getCurrentCircuit,
   getNextRaceDay,
   getPlayerTeam,
+  getSeasonObjectiveOptions,
 } from '../../utils/careerEngine';
 import DriverAvatar from '../DriverAvatar';
 import FullscreenSectionShell from '../FullscreenSectionShell';
@@ -13,6 +24,8 @@ import FullscreenSectionShell from '../FullscreenSectionShell';
 interface InboxSectionProps {
   career: CareerState;
   onMarkRead: (id: string) => void;
+  onConfirmSeasonObjective: (mailId: string, targetPos: number) => void;
+  onResolveMailAction: (mailId: string, choiceLabel: string) => void;
   onNavigate: (section: NavSection) => void;
   onClose: () => void;
 }
@@ -20,21 +33,38 @@ interface InboxSectionProps {
 export default function InboxSection({
   career,
   onMarkRead,
+  onConfirmSeasonObjective,
+  onResolveMailAction,
   onNavigate,
   onClose,
 }: InboxSectionProps) {
-  const [selectedId, setSelectedId] = useState<string>(career.inbox[0]?.id ?? '');
+  const firstPendingMail = career.inbox.find((m) => m.requiresAction && !m.actionTaken);
+  const [selectedId, setSelectedId] = useState<string>(
+    firstPendingMail?.id ?? career.inbox[0]?.id ?? ''
+  );
   const selectedMail =
     career.inbox.find((m) => m.id === selectedId) ?? career.inbox[0] ?? null;
 
   const team = getPlayerTeam(career);
   const circuit = getCurrentCircuit(career);
   const daysLeft = Math.max(0, getNextRaceDay(career) - career.day);
+  const objectiveOptions = getSeasonObjectiveOptions(team.tier);
+  const [chosenTargetPos, setChosenTargetPos] = useState<number>(
+    objectiveOptions.some((o) => o.targetPos === team.seasonTargetPos)
+      ? team.seasonTargetPos
+      : 6
+  );
 
   const handleSelect = (id: string) => {
     setSelectedId(id);
     onMarkRead(id);
   };
+
+  const showObjectiveSelector =
+    Boolean(selectedMail) &&
+    selectedMail!.actionKind === 'SEASON_OBJECTIVE' &&
+    !selectedMail!.actionTaken &&
+    !career.seasonObjectiveConfirmed;
 
   return (
     <FullscreenSectionShell
@@ -49,36 +79,62 @@ export default function InboxSection({
         </span>
       }
       headerRightExtra={
-        career.lastRaceSummary ? (
-          <span className="text-[11px] text-zinc-300 font-mono-tabular whitespace-nowrap">
-            Ultimo GP: <strong className="text-white">{career.lastRaceSummary.circuitName}</strong>
-          </span>
-        ) : undefined
+        <div className="flex items-center gap-2.5 whitespace-nowrap">
+          {career.seasonObjectiveConfirmed && (
+            <span className="px-2 py-0.5 rounded bg-zinc-900 border border-white/10 text-[11px] text-zinc-200 font-semibold flex items-center gap-1">
+              <Target className="w-3 h-3 text-orange-400" />
+              Obiettivo: {team.seasonTargetPos === 1 ? '1° Posto' : `Top ${team.seasonTargetPos}`}
+            </span>
+          )}
+          {career.lastRaceSummary && (
+            <span className="hidden md:inline text-[11px] text-zinc-300 font-mono-tabular">
+              Ultimo GP: <strong className="text-white">{career.lastRaceSummary.circuitName}</strong>
+            </span>
+          )}
+        </div>
       }
     >
       {/* Main 3-Column Landscape Grid */}
       <div className="flex-1 min-h-0 p-3 grid grid-cols-12 gap-3 overflow-hidden">
         {/* Email List */}
         <div className="col-span-4 bg-zinc-950/80 border border-white/10 rounded-xl p-2.5 flex flex-col min-h-0">
-          <div className="text-xs font-semibold text-zinc-300 px-2 pb-2 border-b border-white/10 shrink-0">
-            Posta in Arrivo ({career.inbox.length})
+          <div className="text-xs font-semibold text-zinc-300 px-2 pb-2 border-b border-white/10 shrink-0 flex items-center justify-between">
+            <span>Posta in Arrivo ({career.inbox.length})</span>
+            {career.inbox.some((m) => m.requiresAction && !m.actionTaken) && (
+              <span className="text-[10px] font-bold text-rose-400 flex items-center gap-1">
+                <AlertCircle className="w-3 h-3" />
+                Azione richiesta
+              </span>
+            )}
           </div>
           <div className="flex-1 min-h-0 panel-scroll overflow-y-auto pt-2 space-y-1.5">
             {career.inbox.map((mail) => {
               const active = selectedMail?.id === mail.id;
+              const isBlocking = Boolean(mail.requiresAction) && !mail.actionTaken;
               return (
                 <button
                   key={mail.id}
                   onClick={() => handleSelect(mail.id)}
                   className={`w-full text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
                     active
-                      ? 'bg-zinc-800/90 border-rose-500/70'
-                      : 'bg-zinc-900/60 border-white/5 hover:bg-zinc-800/60'
+                      ? isBlocking
+                        ? 'bg-rose-950/50 border-rose-500'
+                        : 'bg-zinc-800/90 border-rose-500/70'
+                      : isBlocking
+                        ? 'bg-rose-950/30 border-rose-500/60 hover:bg-rose-950/50'
+                        : 'bg-zinc-900/60 border-white/5 hover:bg-zinc-800/60'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
                     <span className="font-semibold text-rose-400">{mail.category}</span>
-                    <span className="text-zinc-400 font-mono-tabular">G{mail.day}</span>
+                    <div className="flex items-center gap-1.5">
+                      {isBlocking && (
+                        <span className="px-1.5 py-0.2 rounded bg-rose-600 text-white font-bold uppercase tracking-wide text-[9px]">
+                          Rispondi
+                        </span>
+                      )}
+                      <span className="text-zinc-400 font-mono-tabular">G{mail.day}</span>
+                    </div>
                   </div>
                   <div className="flex items-center gap-2 mt-1">
                     <DriverAvatar
@@ -91,12 +147,20 @@ export default function InboxSection({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        {!mail.read ? (
+                        {isBlocking ? (
+                          <AlertCircle className="w-3 h-3 text-rose-400 shrink-0" />
+                        ) : !mail.read ? (
                           <Mail className="w-3 h-3 text-amber-400 shrink-0" />
                         ) : (
                           <MailOpen className="w-3 h-3 text-zinc-500 shrink-0" />
                         )}
-                        <span className={`text-xs truncate ${!mail.read ? 'font-bold text-white' : 'font-medium text-zinc-200'}`}>
+                        <span
+                          className={`text-xs truncate ${
+                            isBlocking || !mail.read
+                              ? 'font-bold text-white'
+                              : 'font-medium text-zinc-200'
+                          }`}
+                        >
                           {mail.subject}
                         </span>
                       </div>
@@ -110,10 +174,10 @@ export default function InboxSection({
         </div>
 
         {/* Email Reader */}
-        <div className="col-span-5 bg-zinc-950/80 border border-white/10 rounded-xl p-4 flex flex-col justify-between min-h-0">
+        <div className="col-span-5 bg-zinc-950/80 border border-white/10 rounded-xl p-4 flex flex-col justify-between min-h-0 overflow-hidden">
           {selectedMail ? (
             <>
-              <div className="space-y-3 overflow-y-auto panel-scroll pr-1">
+              <div className="flex-1 min-h-0 space-y-3 overflow-y-auto panel-scroll pr-1">
                 <div className="flex items-center gap-3 border-b border-white/10 pb-3">
                   <DriverAvatar
                     variant={selectedMail.category === 'PILOTI' ? 'DRIVER' : 'STAFF'}
@@ -127,27 +191,140 @@ export default function InboxSection({
                     <div className="text-xs text-rose-400 font-medium">
                       {selectedMail.category} · {selectedMail.role}
                     </div>
-                    <h2 className="text-lg font-bold text-white mt-0.5 leading-snug">{selectedMail.subject}</h2>
+                    <h2 className="text-base sm:text-lg font-bold text-white mt-0.5 leading-snug">
+                      {selectedMail.subject}
+                    </h2>
                     <div className="text-xs text-zinc-400 mt-0.5">
-                      Da: <span className="text-zinc-200">{selectedMail.from}</span> · Giorno {selectedMail.day}
+                      Da: <span className="text-zinc-200">{selectedMail.from}</span> · Giorno{' '}
+                      {selectedMail.day}
                     </div>
                   </div>
                 </div>
-                <p className="text-sm text-zinc-200 leading-relaxed whitespace-pre-line">
+                <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed whitespace-pre-line">
                   {selectedMail.body}
                 </p>
+
+                {/* Resolved confirmation pill (selector vanishes once confirmed) */}
+                {selectedMail.actionTaken && selectedMail.resolvedChoiceLabel && (
+                  <div className="mt-2 px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-xs font-semibold flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>Confermato: {selectedMail.resolvedChoiceLabel}</span>
+                  </div>
+                )}
+
+                {/* ONE-TIME SEASON OBJECTIVE SELECTOR (visible ONLY until seasonObjectiveConfirmed === true) */}
+                {showObjectiveSelector && (
+                  <div className="mt-2 bg-zinc-900/80 border border-orange-500/40 rounded-xl p-3 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-white flex items-center gap-1.5">
+                        <Target className="w-4 h-4 text-orange-400" />
+                        Scegli l’Obiettivo Stagionale del Presidente
+                      </span>
+                      <span className="text-[10px] text-amber-300 font-semibold">
+                        Scelta unica
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      {objectiveOptions.map((opt) => {
+                        const active = chosenTargetPos === opt.targetPos;
+                        return (
+                          <button
+                            key={opt.targetPos}
+                            onClick={() => setChosenTargetPos(opt.targetPos)}
+                            className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-between gap-1 ${
+                              active
+                                ? 'bg-orange-500/20 border-orange-400 text-white'
+                                : 'bg-zinc-950/80 border-white/10 text-zinc-300 hover:border-white/25'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-xs font-bold">{opt.label}</span>
+                              {active && (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                              )}
+                            </div>
+                            <span className="text-[10px] text-zinc-400 leading-tight">
+                              {opt.description}
+                            </span>
+                            <span className="text-[11px] font-mono-tabular font-bold text-emerald-400 mt-0.5">
+                              Bonus: +{formatMoney(opt.bonusGrant)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Generic Dilemma Choices */}
+                {selectedMail.requiresAction &&
+                  !selectedMail.actionTaken &&
+                  selectedMail.actionKind === 'DILEMMA' &&
+                  selectedMail.decisionChoices && (
+                    <div className="mt-2 space-y-2">
+                      {selectedMail.decisionChoices.map((ch) => (
+                        <button
+                          key={ch.id}
+                          onClick={() => onResolveMailAction(selectedMail.id, ch.label)}
+                          className="w-full p-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/15 hover:border-orange-400/60 text-left cursor-pointer transition-colors"
+                        >
+                          <div className="text-xs font-bold text-white">{ch.label}</div>
+                          {ch.description && (
+                            <div className="text-[11px] text-zinc-400 mt-0.5">
+                              {ch.description}
+                            </div>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
               </div>
 
-              {selectedMail.actionSection && (
-                <div className="pt-3 border-t border-white/10 flex justify-end shrink-0">
+              {/* Footer Action Bar */}
+              {showObjectiveSelector ? (
+                <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-2 shrink-0">
+                  <span className="text-[11px] text-zinc-400 truncate">
+                    Accredito immediato alla conferma
+                  </span>
                   <button
-                    onClick={() => onNavigate(selectedMail.actionSection!)}
+                    onClick={() => onConfirmSeasonObjective(selectedMail.id, chosenTargetPos)}
+                    className="px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-zinc-950 text-xs font-extrabold tracking-wide uppercase flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    CONFERMA OBIETTIVO
+                  </button>
+                </div>
+              ) : selectedMail.requiresAction &&
+                !selectedMail.actionTaken &&
+                selectedMail.actionKind === 'GMA_VOTE' ? (
+                <div className="pt-3 border-t border-white/10 flex items-center justify-end gap-2 shrink-0">
+                  <button
+                    onClick={() => onResolveMailAction(selectedMail.id, 'Astensione registrata')}
+                    className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold cursor-pointer"
+                  >
+                    Astieniti e Chiudi
+                  </button>
+                  <button
+                    onClick={() => onNavigate(NavSection.GMA)}
                     className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
                   >
-                    {selectedMail.actionLabel ?? 'Apri Sezione'}
+                    Apri Votazioni GMA
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
+              ) : (
+                selectedMail.actionSection && (
+                  <div className="pt-3 border-t border-white/10 flex justify-end shrink-0">
+                    <button
+                      onClick={() => onNavigate(selectedMail.actionSection!)}
+                      className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                    >
+                      {selectedMail.actionLabel ?? 'Apri Sezione'}
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )
               )}
             </>
           ) : (
@@ -214,7 +391,13 @@ export default function InboxSection({
               <div className="text-xs font-semibold text-zinc-300">Stato Scuderia</div>
               <div className="flex justify-between text-xs">
                 <span className="text-zinc-400">Obiettivo Costruttori</span>
-                <span className="text-white font-semibold font-mono-tabular">P{team.seasonTargetPos}</span>
+                <span className="text-white font-semibold font-mono-tabular">
+                  {career.seasonObjectiveConfirmed
+                    ? team.seasonTargetPos === 1
+                      ? '1°'
+                      : `Top ${team.seasonTargetPos}`
+                    : 'Da confermare'}
+                </span>
               </div>
               <div>
                 <div className="flex justify-between text-xs mb-1">

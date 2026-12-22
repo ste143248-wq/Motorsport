@@ -3,7 +3,13 @@ import {
   createSponsorPoolForTier,
   getTierEconomyScale,
 } from '../data/economyConfig';
-import { createInitialPitCrewRoster, createNewCareer, REAL_F1_PRESETS, SEASONAL_GMA_TEMPLATES } from '../data/initialDatabase';
+import {
+  createExtraScoutDrivers,
+  createInitialPitCrewRoster,
+  createNewCareer,
+  REAL_F1_PRESETS,
+  SEASONAL_GMA_TEMPLATES,
+} from '../data/initialDatabase';
 import {
   CarPart,
   CarSetup,
@@ -212,7 +218,47 @@ export function loadCareer(): CareerState | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CareerState;
     if (!parsed || !parsed.playerTeamId || !Array.isArray(parsed.teams)) return null;
-    const migrated = migrateCareerToRealF1(parsed);
+    let migrated = migrateCareerToRealF1(parsed);
+    if (migrated.seasonObjectiveConfirmed === undefined) {
+      const hasStarted = migrated.currentRoundIndex > 0 || migrated.day > 1;
+      if (hasStarted) {
+        migrated = { ...migrated, seasonObjectiveConfirmed: true };
+      } else {
+        const hasObjectiveMail = migrated.inbox.some((m) => m.actionKind === 'SEASON_OBJECTIVE');
+        const playerTeam = getPlayerTeam(migrated);
+        const nextInbox = hasObjectiveMail
+          ? migrated.inbox
+          : [
+              {
+                id: `mail_obj_s${migrated.season}`,
+                from: 'Presidente Scuderia',
+                role: 'Proprietà',
+                category: 'PRESIDENTE' as const,
+                subject: `Obiettivo Stagionale & Mandato · ${playerTeam.name}`,
+                body: `Il consiglio ti chiede di confermare l'obiettivo costruttori per la Stagione ${migrated.season} in ${playerTeam.tier}. Una volta confermato, riceverai subito il relativo bonus di inizio stagione sul budget.`,
+                day: migrated.day,
+                read: false,
+                requiresAction: true,
+                actionTaken: false,
+                actionKind: 'SEASON_OBJECTIVE' as const,
+              },
+              ...migrated.inbox.filter((m) => m.id !== 'mail_1'),
+            ];
+        migrated = {
+          ...migrated,
+          seasonObjectiveConfirmed: false,
+          inbox: nextInbox,
+        };
+      }
+    }
+    const existingIds = new Set(migrated.drivers.map((d) => d.id));
+    const missingScouts = createExtraScoutDrivers().filter((d) => !existingIds.has(d.id));
+    if (missingScouts.length > 0) {
+      migrated = {
+        ...migrated,
+        drivers: [...migrated.drivers, ...missingScouts],
+      };
+    }
     if (migrated !== parsed) {
       saveCareer(migrated);
     }
@@ -256,6 +302,32 @@ export function getDriverOverall(d: Driver): number {
     a.formaFisica +
     a.feedback;
   return Number((sum / 9).toFixed(1));
+}
+
+export function score20ToStars(score20: number): number {
+  return Math.max(0.5, Math.min(5.0, Math.round((score20 / 4) * 2) / 2));
+}
+
+export function getDriverStars(d: Driver): number {
+  return score20ToStars(getDriverOverall(d));
+}
+
+export function getDriverPotentialStars(d: Driver): number {
+  return Math.max(getDriverStars(d), score20ToStars(d.potential));
+}
+
+export function getStaffOverall(s: StaffMember): number {
+  return Number(
+    ((s.skillDesign + s.skillReliability + s.skillStrategy + s.skillSetup) / 4).toFixed(1)
+  );
+}
+
+export function getStaffStars(s: StaffMember): number {
+  return score20ToStars(getStaffOverall(s));
+}
+
+export function getPitCrewMemberStars(m: PitCrewMember): number {
+  return score20ToStars((m.speed + m.consistency) / 2);
 }
 
 export function getPlayerTeam(state: CareerState): Team {
@@ -1538,6 +1610,7 @@ export function applyPreSeasonSetup(
   freshLedger.expenses.chassisCost = cost;
 
   next.pendingPreSeasonSetup = false;
+  next.seasonObjectiveConfirmed = false;
   next.chassis = profile;
   next.seasonLedger = freshLedger;
   next.lastRaceLedger = null;
@@ -1553,6 +1626,24 @@ export function applyPreSeasonSetup(
       : t
   );
 
+  const objectiveMailId = `mail_obj_s${next.season}`;
+  next.inbox = [
+    {
+      id: objectiveMailId,
+      from: 'Presidente Scuderia',
+      role: 'Proprietà',
+      category: 'PRESIDENTE' as const,
+      subject: `Obiettivo Stagionale & Mandato · Stagione ${next.season}`,
+      body: `Benvenuto alla Stagione ${next.season} in ${playerTeam.tier}. Prima di scendere in pista, scegli e conferma l'obiettivo costruttori del consiglio: riceverai subito il relativo bonus di inizio stagione sul budget della scuderia.`,
+      day: next.day,
+      read: false,
+      requiresAction: true,
+      actionTaken: false,
+      actionKind: 'SEASON_OBJECTIVE' as const,
+    },
+    ...next.inbox.filter((m) => m.id !== 'mail_1' && m.id !== objectiveMailId),
+  ].slice(0, 35);
+
   if (imprDelta !== 0 || relDelta !== 0) {
     next.parts = next.parts.map((p) => ({
       ...p,
@@ -1562,6 +1653,121 @@ export function applyPreSeasonSetup(
   }
 
   return next;
+}
+
+export interface SeasonObjectiveOption {
+  targetPos: number;
+  label: string;
+  shortLabel: string;
+  description: string;
+  bonusGrant: number;
+}
+
+export function getSeasonObjectiveOptions(tier: SeriesTier): SeasonObjectiveOption[] {
+  const base = getTierEconomyScale(tier).chairmanBudgets[0];
+  const r50k = (v: number) => Math.round(v / 50_000) * 50_000;
+  return [
+    {
+      targetPos: 9,
+      label: 'Salvezza (Top 9)',
+      shortLabel: 'Top 9',
+      description: 'Obiettivo prudente per proteggere la categoria e costruire il progetto.',
+      bonusGrant: r50k(base * 0.05),
+    },
+    {
+      targetPos: 6,
+      label: 'Metà Classifica (Top 6)',
+      shortLabel: 'Top 6',
+      description: 'Traguardo equilibrato con ottimo margine di crescita economica.',
+      bonusGrant: r50k(base * 0.1),
+    },
+    {
+      targetPos: 3,
+      label: 'Podio (Top 3)',
+      shortLabel: 'Top 3',
+      description: 'Ambizione da vertice con bonus immediato sostanzioso dal Presidente.',
+      bonusGrant: r50k(base * 0.18),
+    },
+    {
+      targetPos: 1,
+      label: 'Titolo (1°)',
+      shortLabel: '1° Posto',
+      description: 'Piena fiducia della proprietà per puntare direttamente al campionato.',
+      bonusGrant: r50k(base * 0.26),
+    },
+  ];
+}
+
+export function getPendingActionMails(state: CareerState) {
+  return state.inbox.filter((m) => Boolean(m.requiresAction) && !m.actionTaken);
+}
+
+export function getFreeSponsorSlotsCount(state: CareerState): number {
+  return Math.max(0, 6 - state.sponsors.length);
+}
+
+export function confirmSeasonObjective(
+  state: CareerState,
+  mailId: string,
+  targetPos: number
+): CareerState {
+  if (state.seasonObjectiveConfirmed) return state;
+  const playerTeam = getPlayerTeam(state);
+  const options = getSeasonObjectiveOptions(playerTeam.tier);
+  const chosen = options.find((o) => o.targetPos === targetPos) ?? options[1];
+
+  const prevLedger = getSeasonLedger(state);
+  return {
+    ...state,
+    seasonObjectiveConfirmed: true,
+    teams: state.teams.map((t) =>
+      t.id === state.playerTeamId
+        ? {
+            ...t,
+            seasonTargetPos: chosen.targetPos,
+            budget: t.budget + chosen.bonusGrant,
+          }
+        : t
+    ),
+    seasonLedger: {
+      ...prevLedger,
+      income: {
+        ...prevLedger.income,
+        chairmanBudget: prevLedger.income.chairmanBudget + chosen.bonusGrant,
+      },
+    },
+    inbox: state.inbox.map((m) =>
+      m.id === mailId || m.actionKind === 'SEASON_OBJECTIVE'
+        ? {
+            ...m,
+            read: true,
+            actionTaken: true,
+            resolvedChoiceLabel: `${chosen.label} · +${formatMoney(chosen.bonusGrant)}`,
+            body: `${m.body}\n\nObiettivo confermato: ${chosen.label}. Il Presidente ha accreditato immediatamente +${formatMoney(chosen.bonusGrant)} sul budget della scuderia.`,
+          }
+        : m
+    ),
+  };
+}
+
+export function resolveMailAction(
+  state: CareerState,
+  mailId: string,
+  choiceLabel: string
+): CareerState {
+  return {
+    ...state,
+    inbox: state.inbox.map((m) =>
+      m.id === mailId
+        ? {
+            ...m,
+            read: true,
+            actionTaken: true,
+            resolvedChoiceLabel: choiceLabel,
+          }
+        : m
+    ),
+  };
 }
 
 export { createNewCareer };

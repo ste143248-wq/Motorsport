@@ -20,6 +20,7 @@ export default function ChampionshipSection({
   const playerTeam = getPlayerTeam(career);
   const [selectedTier, setSelectedTier] = useState<SeriesTier>(playerTeam.tier);
   const [subTab, setSubTab] = useState<'STANDINGS' | 'CALENDAR' | 'GMA'>(initialTab);
+  const [standingsTab, setStandingsTab] = useState<'DRIVERS' | 'TEAMS'>('DRIVERS');
 
   useEffect(() => {
     setSubTab(initialTab);
@@ -106,96 +107,209 @@ export default function ChampionshipSection({
       }
     >
       <div className="flex-1 min-h-0 p-3 flex flex-col overflow-hidden">
-      {/* STANDINGS */}
+      {/* STANDINGS (Full-height single table with Classifica Piloti / Classifica Costruttori tabs) */}
       {subTab === 'STANDINGS' && (
-        <div className="flex-1 min-h-0 grid grid-cols-12 gap-3">
-          <div className="col-span-12 lg:col-span-6 bg-zinc-950/88 border border-white/10 rounded-2xl p-3.5 flex flex-col min-h-0">
-            <div className="text-xs font-semibold text-zinc-300 pb-2 border-b border-white/10 shrink-0">
-              Classifica Piloti · {selectedTier}
+        <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 bg-zinc-950/88 border border-white/10 rounded-xl px-3 py-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => setStandingsTab('DRIVERS')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  standingsTab === 'DRIVERS'
+                    ? 'bg-orange-500 text-zinc-950'
+                    : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-white border border-white/10'
+                }`}
+              >
+                Classifica Piloti ({tierDrivers.length})
+              </button>
+              <button
+                onClick={() => setStandingsTab('TEAMS')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  standingsTab === 'TEAMS'
+                    ? 'bg-orange-500 text-zinc-950'
+                    : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-white border border-white/10'
+                }`}
+              >
+                Classifica Costruttori ({tierTeams.length})
+              </button>
             </div>
-            <div className="flex-1 min-h-0 panel-scroll overflow-y-auto pt-1">
-              <table className="w-full text-xs text-left">
-                <thead className="text-zinc-400 border-b border-white/10">
-                  <tr>
-                    <th className="py-1.5 w-8">#</th>
-                    <th className="py-1.5">Pilota</th>
-                    <th className="py-1.5">Scuderia</th>
-                    <th className="py-1.5 text-right">Punti</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {tierDrivers.map((d, idx) => {
-                    const tm = career.teams.find((t) => t.id === d.teamId);
-                    const isP = d.teamId === career.playerTeamId;
-                    return (
-                      <tr key={d.id} className={isP ? 'bg-orange-500/15' : ''}>
-                        <td className="py-1.5 font-mono-tabular text-zinc-400">{idx + 1}</td>
-                        <td className="py-1.5 font-semibold text-white">{d.name}</td>
-                        <td className="py-1.5 text-zinc-300 truncate max-w-[130px]">{tm?.shortCode}</td>
-                        <td className="py-1.5 text-right font-mono-tabular font-bold text-white">
-                          {d.seasonPoints}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+
+            <div className="flex items-center gap-2 text-[11px] text-zinc-400">
+              {standingsTab === 'TEAMS' ? (
+                <span>
+                  <strong className="text-emerald-400">1°</strong> Promozione ·{' '}
+                  <strong className="text-rose-400">10°</strong> Retrocessione
+                </span>
+              ) : (
+                <span>Stagione {career.season} · Categoria {selectedTier}</span>
+              )}
             </div>
           </div>
 
-          <div className="col-span-12 lg:col-span-6 bg-zinc-950/88 border border-white/10 rounded-2xl p-3.5 flex flex-col min-h-0">
-            <div className="flex items-center justify-between pb-2 border-b border-white/10 shrink-0">
-              <span className="text-xs font-semibold text-zinc-300">
-                Classifica Costruttori · {selectedTier}
-              </span>
-              <span className="text-[11px] text-zinc-400">
-                1° Promozione · 10° Retrocessione
-              </span>
-            </div>
-            <div className="flex-1 min-h-0 panel-scroll overflow-y-auto pt-1">
-              <table className="w-full text-xs text-left">
-                <thead className="text-zinc-400 border-b border-white/10">
-                  <tr>
-                    <th className="py-1.5 w-8">#</th>
-                    <th className="py-1.5">Scuderia</th>
-                    <th className="py-1.5">Zona</th>
-                    <th className="py-1.5 text-right">Punti</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {tierTeams.map((tm, idx) => {
-                    const isP = tm.id === career.playerTeamId;
-                    const promo = idx === 0 && selectedTier !== SeriesTier.WMC;
-                    const releg = idx === tierTeams.length - 1 && selectedTier !== SeriesTier.ERS;
-                    return (
-                      <tr key={tm.id} className={isP ? 'bg-orange-500/15' : ''}>
-                        <td className="py-2 font-mono-tabular text-zinc-400">{idx + 1}</td>
-                        <td className="py-2">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className="w-2.5 h-4 rounded-sm shrink-0"
-                              style={{ backgroundColor: tm.livery.primaryColor }}
-                            />
-                            <span className="font-semibold text-white">{tm.name}</span>
-                          </div>
-                        </td>
-                        <td className="py-2 text-[11px]">
-                          {promo ? (
-                            <span className="text-emerald-400 font-semibold">Promozione</span>
-                          ) : releg ? (
-                            <span className="text-rose-400 font-semibold">Retrocessione</span>
-                          ) : (
-                            <span className="text-zinc-500">Salvezza</span>
-                          )}
-                        </td>
-                        <td className="py-2 text-right font-mono-tabular font-bold text-white">
-                          {tm.seasonPoints}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+          <div className="flex-1 min-h-0 bg-zinc-950/90 border border-white/10 rounded-2xl overflow-hidden flex flex-col">
+            <div className="flex-1 min-h-0 panel-scroll overflow-y-auto px-3.5 pb-2">
+              {standingsTab === 'DRIVERS' ? (
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead className="sticky top-0 bg-zinc-950 z-10 text-[11px] uppercase tracking-wider text-zinc-400 border-b border-white/10">
+                    <tr>
+                      <th className="py-2.5 w-10">#</th>
+                      <th className="py-2.5 w-16">Naz.</th>
+                      <th className="py-2.5">Nome</th>
+                      <th className="py-2.5">Scuderia</th>
+                      <th className="py-2.5 text-center">Vittorie</th>
+                      <th className="py-2.5 text-center">Podi</th>
+                      <th className="py-2.5 text-center">Miglior Piazz.</th>
+                      <th className="py-2.5 text-center">Zona</th>
+                      <th className="py-2.5 text-right w-20">Punti</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {tierDrivers.map((d, idx) => {
+                      const tm = career.teams.find((t) => t.id === d.teamId);
+                      const isP = d.teamId === career.playerTeamId;
+                      const bestFinish =
+                        d.careerWins > 0
+                          ? '1°'
+                          : d.careerPodiums > 0
+                            ? '2°'
+                            : d.seasonPoints > 0
+                              ? `${Math.min(10, idx + 1)}°`
+                              : '—';
+                      const isTop = idx === 0;
+                      const isPodium = idx < 3;
+                      const isBottom = idx >= tierDrivers.length - 2;
+                      return (
+                        <tr
+                          key={d.id}
+                          className={isP ? 'bg-orange-500/15 hover:bg-orange-500/20' : 'hover:bg-white/[0.03]'}
+                        >
+                          <td className="py-2 font-mono-tabular font-bold text-zinc-300">
+                            {idx + 1}
+                          </td>
+                          <td className="py-2 font-mono-tabular text-zinc-400">{d.nationality}</td>
+                          <td className="py-2 font-bold text-white">{d.name}</td>
+                          <td className="py-2">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="w-2 h-3.5 rounded-xs shrink-0"
+                                style={{ backgroundColor: tm?.livery.primaryColor ?? '#52525b' }}
+                              />
+                              <span className="text-zinc-200 truncate max-w-[180px]">
+                                {tm?.name ?? 'Svincolato'}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-2 text-center font-mono-tabular text-amber-300 font-semibold">
+                            {d.careerWins}
+                          </td>
+                          <td className="py-2 text-center font-mono-tabular text-zinc-200">
+                            {d.careerPodiums}
+                          </td>
+                          <td className="py-2 text-center font-mono-tabular text-zinc-300">
+                            {bestFinish}
+                          </td>
+                          <td className="py-2 text-center text-[11px]">
+                            {isTop ? (
+                              <span className="text-amber-300 font-bold">Leader</span>
+                            ) : isPodium ? (
+                              <span className="text-emerald-400 font-semibold">Podio</span>
+                            ) : isBottom ? (
+                              <span className="text-rose-400/90">Coda</span>
+                            ) : (
+                              <span className="text-zinc-500">—</span>
+                            )}
+                          </td>
+                          <td className="py-2 text-right font-mono-tabular font-extrabold text-white text-sm">
+                            {d.seasonPoints}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead className="sticky top-0 bg-zinc-950 z-10 text-[11px] uppercase tracking-wider text-zinc-400 border-b border-white/10">
+                    <tr>
+                      <th className="py-2.5 w-10">#</th>
+                      <th className="py-2.5">Scuderia</th>
+                      <th className="py-2.5">Piloti</th>
+                      <th className="py-2.5 text-center">Vittorie</th>
+                      <th className="py-2.5 text-center">Podi</th>
+                      <th className="py-2.5 text-center">Miglior Piazz.</th>
+                      <th className="py-2.5 text-center">Zona</th>
+                      <th className="py-2.5 text-right w-20">Punti</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {tierTeams.map((tm, idx) => {
+                      const isP = tm.id === career.playerTeamId;
+                      const teamDrivers = career.drivers.filter(
+                        (d) => d.teamId === tm.id && (d.role === 'STARTER_1' || d.role === 'STARTER_2')
+                      );
+                      const wins = teamDrivers.reduce((s, d) => s + d.careerWins, 0);
+                      const podiums = teamDrivers.reduce((s, d) => s + d.careerPodiums, 0);
+                      const bestFinish =
+                        wins > 0
+                          ? '1°'
+                          : podiums > 0
+                            ? '2°'
+                            : tm.seasonPoints > 0
+                              ? `${Math.min(10, idx + 1)}°`
+                              : '—';
+                      const promo = idx === 0 && selectedTier !== SeriesTier.WMC;
+                      const releg = idx === tierTeams.length - 1 && selectedTier !== SeriesTier.ERS;
+                      return (
+                        <tr
+                          key={tm.id}
+                          className={isP ? 'bg-orange-500/15 hover:bg-orange-500/20' : 'hover:bg-white/[0.03]'}
+                        >
+                          <td className="py-2.5 font-mono-tabular font-bold text-zinc-300">
+                            {idx + 1}
+                          </td>
+                          <td className="py-2.5">
+                            <div className="flex items-center gap-2.5">
+                              <span
+                                className="w-2.5 h-5 rounded-sm shrink-0"
+                                style={{ backgroundColor: tm.livery.primaryColor }}
+                              />
+                              <span className="font-bold text-white text-sm">{tm.name}</span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 text-zinc-400 truncate max-w-[200px]">
+                            {teamDrivers.map((d) => d.shortName).join(' / ')}
+                          </td>
+                          <td className="py-2.5 text-center font-mono-tabular text-amber-300 font-semibold">
+                            {wins}
+                          </td>
+                          <td className="py-2.5 text-center font-mono-tabular text-zinc-200">
+                            {podiums}
+                          </td>
+                          <td className="py-2.5 text-center font-mono-tabular text-zinc-300">
+                            {bestFinish}
+                          </td>
+                          <td className="py-2.5 text-center text-[11px]">
+                            {promo ? (
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">
+                                Promozione
+                              </span>
+                            ) : releg ? (
+                              <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold">
+                                Retrocessione
+                              </span>
+                            ) : (
+                              <span className="text-zinc-500">Salvezza</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 text-right font-mono-tabular font-extrabold text-white text-sm">
+                            {tm.seasonPoints}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
             </div>
           </div>
         </div>

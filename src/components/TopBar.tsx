@@ -33,6 +33,7 @@ export default function TopBar({
   const team = getPlayerTeam(career);
   const circuit = getCurrentCircuit(career);
   const unreadCount = career.inbox.filter((m) => !m.read).length;
+  const pendingActionCount = career.inbox.filter((m) => Boolean(m.requiresAction) && !m.actionTaken).length;
   const nextRaceDay = getNextRaceDay(career);
   const daysRemaining = Math.max(0, nextRaceDay - career.day);
   const raceReady = isRaceWeekReady(career);
@@ -162,9 +163,13 @@ export default function TopBar({
         >
           <Mail className="w-3.5 h-3.5 text-zinc-300" />
           <span className="hidden sm:inline">Posta</span>
-          {unreadCount > 0 && (
-            <span className="px-1.5 py-0.2 rounded bg-rose-600 text-white text-[10px] font-mono-tabular font-bold">
-              {unreadCount}
+          {(pendingActionCount > 0 || unreadCount > 0) && (
+            <span
+              className={`px-1.5 py-0.2 rounded-full text-white text-[10px] font-mono-tabular font-extrabold ${
+                pendingActionCount > 0 ? 'bg-rose-600 ring-2 ring-rose-400/50 animate-pulse' : 'bg-rose-600'
+              }`}
+            >
+              {pendingActionCount > 0 ? pendingActionCount : unreadCount}
             </span>
           )}
         </button>
