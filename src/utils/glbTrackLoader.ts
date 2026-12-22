@@ -2,6 +2,20 @@ import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { GITHUB_RELEASE_API_URL, GlbTrackDefinition } from '../data/glbTracks';
+import verifiedSplinesData from '../data/glbTrackSplines.json';
+
+interface VerifiedSplineEntry {
+  scale: number;
+  roadMats: string[];
+  usedMat: string;
+  lengthM: number;
+  onAsphaltPct: number;
+  maxOffM: number;
+  points: [number, number, number][];
+}
+
+const VERIFIED_SPLINES = verifiedSplinesData as unknown as Record<string, VerifiedSplineEntry>;
+const SPLINE_STORAGE_PREFIX = 'mm_glb_spline_v3_';
 
 export type GraphicsQuality = 'HIGH' | 'MEDIUM' | 'LOW';
 
@@ -27,6 +41,7 @@ export interface GlbLoadStatus {
 export interface LoadedGlbTrack {
   root: THREE.Group;
   roadMeshes: THREE.Mesh[];
+  treeMeshes: THREE.Mesh[];
   curve: THREE.CatmullRomCurve3;
   splinePoints: [number, number, number][];
   trackLengthMeters: number;
@@ -369,10 +384,64 @@ function getMeshMaterialNames(mesh: THREE.Mesh): string[] {
   return mats.map((m) => (m && 'name' in m ? String(m.name || '') : ''));
 }
 
-function collectRoadMeshes(
+const TREE_NAME_PATTERN = /(tree|trees|foliage|leaf|leaves|bush|bushes|hedge|pine|pines|branch|palm|forest|shrub)/i;
+const ROAD_NAME_PATTERN = /(road|asphalt|apsh-shader|asph|track|tarmac|pista|groove)/i;
+
+/**
+ * Samples average RGB (0..1) of a textured material via a tiny 16x16 offscreen canvas.
+ * Falls back to material.color when no texture image is accessible.
+ */
+function sampleMaterialAvgRgb(mat: THREE.Material | null | undefined): [number, number, number] {
+  const std = mat as THREE.MeshStandardMaterial | null | undefined;
+  const col = std?.color;
+  const br = col ? col.r : 1;
+  const bg = col ? col.g : 1;
+  const bb = col ? col.b : 1;
+
+  const img = std?.map?.image as CanvasImageSource | { width?: number; height?: number } | undefined;
+  if (img && typeof document !== 'undefined') {
+    const w = (img as { width?: number }).width ?? 0;
+    const h = (img as { height?: number }).height ?? 0;
+    if (w > 0 && h > 0) {
+      try {
+        const cv = document.createElement('canvas');
+        cv.width = 16;
+        cv.height = 16;
+        const ctx = cv.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          ctx.drawImage(img as CanvasImageSource, 0, 0, 16, 16);
+          const data = ctx.getImageData(0, 0, 16, 16).data;
+          let sr = 0;
+          let sg = 0;
+          let sb = 0;
+          const n = 256;
+          for (let i = 0; i < data.length; i += 4) {
+            sr += data[i];
+            sg += data[i + 1];
+            sb += data[i + 2];
+          }
+          return [(sr / n / 255) * br, (sg / n / 255) * bg, (sb / n / 255) * bb];
+        }
+      } catch {
+        // Cross-origin or unsupported bitmap — fall through to base color
+      }
+    }
+  }
+  return [br, bg, bb];
+}
+
+function isDarkAsphaltColor(rgb: [number, number, number]): boolean {
+  const [r, g, b] = rgb;
+  // Strictly dark neutral gray/blue-black road color (rejects green grass/trees where g > r + 0.05)
+  const sat = Math.max(r, g, b) - Math.min(r, g, b);
+  return r < 0.38 && g < 0.38 && b < 0.38 && g <= r + 0.05 && sat < 0.12;
+}
+
+function collectRoadAndTreeMeshes(
   root: THREE.Object3D,
-  def: GlbTrackDefinition
-): { roadMeshes: THREE.Mesh[]; isStrictNamedRoad: boolean } {
+  def: GlbTrackDefinition,
+  verifiedRoadMats: string[] | null
+): { roadMeshes: THREE.Mesh[]; treeMeshes: THREE.Mesh[]; isStrictNamedRoad: boolean } {
   const allMeshes: THREE.Mesh[] = [];
   root.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
@@ -380,57 +449,75 @@ function collectRoadMeshes(
     }
   });
 
-  // Pass 1: Strict named asphalt/road material or mesh match (works on Imola, Silverstone, Spa, Zolder, Nürburgring, Motegi)
+  // Collect tree/foliage meshes so the P1/P2 camera can fade blocking crowns to opacity = 0.25
+  const treeMeshes: THREE.Mesh[] = [];
+  for (const mesh of allMeshes) {
+    const matNames = getMeshMaterialNames(mesh);
+    const combined = `${mesh.name} ${matNames.join(' ')}`;
+    if (TREE_NAME_PATTERN.test(combined)) {
+      treeMeshes.push(mesh);
+    }
+  }
+
+  // Pass 0: Exact verified asphalt + racing-groove material list (100% locked onto real road triangles)
+  if (verifiedRoadMats && verifiedRoadMats.length > 0) {
+    const matSet = new Set(verifiedRoadMats);
+    const verifiedMatches = allMeshes.filter((mesh) => {
+      const matNames = getMeshMaterialNames(mesh);
+      return matNames.some((mn) => matSet.has(mn));
+    });
+    if (verifiedMatches.length > 0) {
+      return { roadMeshes: verifiedMatches, treeMeshes, isStrictNamedRoad: true };
+    }
+  }
+
+  // Pass 1: Strict named asphalt/road material or mesh match (includes Monza "apsh-shader" & racing "groove")
   const strictMatches: THREE.Mesh[] = [];
   for (const mesh of allMeshes) {
     const matNames = getMeshMaterialNames(mesh);
     const combined = `${mesh.name} ${matNames.join(' ')}`;
     if (
-      def.preferredRoadMaterialPattern.test(combined) &&
-      !def.excludedRoadMaterialPattern.test(combined)
+      (def.preferredRoadMaterialPattern.test(combined) || ROAD_NAME_PATTERN.test(combined)) &&
+      !def.excludedRoadMaterialPattern.test(combined) &&
+      !TREE_NAME_PATTERN.test(combined) &&
+      !/(grass|grs|sand|roof|stand|gstand|building|wall|fence|water|lake)/i.test(combined)
     ) {
       strictMatches.push(mesh);
     }
   }
 
   if (strictMatches.length > 0) {
-    // Keep only meshes with meaningful horizontal extent (discard tiny patch/decal props)
     const filtered = strictMatches.filter((m) => {
       _tmpBox.setFromObject(m);
       _tmpBox.getSize(_tmpSize);
       return Math.max(_tmpSize.x, _tmpSize.z) > 120;
     });
-    if (filtered.length > 0) {
-      return { roadMeshes: filtered, isStrictNamedRoad: true };
-    }
-    return { roadMeshes: strictMatches, isStrictNamedRoad: true };
+    return {
+      roadMeshes: filtered.length > 0 ? filtered : strictMatches,
+      treeMeshes,
+      isStrictNamedRoad: true,
+    };
   }
 
-  // Pass 2: Broad keyword match on mesh/material names (including kerbs/curbs/track/spline)
-  const broadMatches = allMeshes.filter((mesh) => {
+  // Pass 2: Flat horizontal meshes with verified dark-grey/black road texture RGB (rejects grass/trees/stands)
+  const colorMatched: THREE.Mesh[] = [];
+  const flatCandidates: { mesh: THREE.Mesh; areaScore: number }[] = [];
+
+  for (const mesh of allMeshes) {
     const matNames = getMeshMaterialNames(mesh);
     const combined = `${mesh.name} ${matNames.join(' ')}`;
-    return /(road|track|asphalt|asph|tarmac|circuit|pista|spline|curb|kerb)/i.test(combined) &&
-      !/(pit|oval|paddock|garage|tree|wall|fence|roof|stand|building|light)/i.test(combined);
-  });
-
-  if (broadMatches.length > 0) {
-    return { roadMeshes: broadMatches, isStrictNamedRoad: true };
-  }
-
-  // Pass 3: Geometry heuristic for Sketchfab merged-material exports (Albert Park, Barcelona, Hungaroring)
-  // Find large flat horizontal meshes with mostly upward normals
-  const flatCandidates: { mesh: THREE.Mesh; span: number; areaScore: number }[] = [];
-  for (const mesh of allMeshes) {
+    if (TREE_NAME_PATTERN.test(combined) || /(grass|grs|sand|water|lake|gstand|building|roof)/i.test(combined)) {
+      continue;
+    }
     const pos = mesh.geometry?.getAttribute('position');
     if (!pos || pos.count < 80) continue;
     _tmpBox.setFromObject(mesh);
     _tmpBox.getSize(_tmpSize);
     const maxSpan = Math.max(_tmpSize.x, _tmpSize.z);
-    if (maxSpan < 400 || maxSpan > 12000) continue;
+    if (maxSpan < 300 || maxSpan > 12000) continue;
     if (_tmpSize.y / maxSpan > 0.14) continue;
 
-    // Sample upward normals if present
+    // Check upward normals
     const nrm = mesh.geometry.getAttribute('normal');
     let upRatio = 1;
     if (nrm && nrm.count > 0) {
@@ -445,22 +532,31 @@ function collectRoadMeshes(
       }
       upRatio = total > 0 ? upCount / total : 0;
     }
-    if (upRatio >= 0.45) {
-      flatCandidates.push({ mesh, span: maxSpan, areaScore: pos.count });
+    if (upRatio < 0.55) continue;
+
+    flatCandidates.push({ mesh, areaScore: pos.count });
+
+    const primaryMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    const rgb = sampleMaterialAvgRgb(primaryMat);
+    if (isDarkAsphaltColor(rgb)) {
+      colorMatched.push(mesh);
     }
   }
 
+  if (colorMatched.length > 0) {
+    return { roadMeshes: colorMatched, treeMeshes, isStrictNamedRoad: true };
+  }
+
   if (flatCandidates.length > 0) {
-    // Use top flat drivable meshes for downward raycasting
     flatCandidates.sort((a, b) => b.areaScore - a.areaScore);
     return {
       roadMeshes: flatCandidates.slice(0, 12).map((c) => c.mesh),
+      treeMeshes,
       isStrictNamedRoad: false,
     };
   }
 
-  // Absolute fallback: raycast against all meshes
-  return { roadMeshes: allMeshes, isStrictNamedRoad: false };
+  return { roadMeshes: allMeshes, treeMeshes, isStrictNamedRoad: false };
 }
 
 interface GridCell {
@@ -685,24 +781,62 @@ function extractClosedLoopFromRoadMeshes(
     return null;
   }
 
-  // Smooth the closed polyline (3 passes of Laplacian smoothing)
+  // Smooth the closed polyline with 2 passes of Chaikin corner-cutting (eliminates jumps & sharp kinks)
   let pts: [number, number, number][] = path.map((c) => [c.x, c.y, c.z]);
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < 2; pass++) {
     const nextPts: [number, number, number][] = [];
-    for (let i = 0; i < pts.length; i++) {
-      const prev = pts[(i - 1 + pts.length) % pts.length];
-      const curr = pts[i];
-      const next = pts[(i + 1) % pts.length];
+    const n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % n];
       nextPts.push([
-        prev[0] * 0.25 + curr[0] * 0.5 + next[0] * 0.25,
-        prev[1] * 0.25 + curr[1] * 0.5 + next[1] * 0.25,
-        prev[2] * 0.25 + curr[2] * 0.5 + next[2] * 0.25,
+        a[0] * 0.75 + b[0] * 0.25,
+        a[1] * 0.75 + b[1] * 0.25,
+        a[2] * 0.75 + b[2] * 0.25,
+      ]);
+      nextPts.push([
+        a[0] * 0.25 + b[0] * 0.75,
+        a[1] * 0.25 + b[1] * 0.75,
+        a[2] * 0.25 + b[2] * 0.75,
       ]);
     }
     pts = nextPts;
   }
 
   return pts;
+}
+
+interface CachedSplinePayload {
+  points: [number, number, number][];
+  roadMats: string[];
+  scale: number;
+}
+
+function readCachedSpline(key: string): CachedSplinePayload | null {
+  try {
+    const raw = localStorage.getItem(`${SPLINE_STORAGE_PREFIX}${key}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedSplinePayload>;
+    if (
+      Array.isArray(parsed.points) &&
+      parsed.points.length >= 32 &&
+      Array.isArray(parsed.roadMats) &&
+      typeof parsed.scale === 'number'
+    ) {
+      return parsed as CachedSplinePayload;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function writeCachedSpline(key: string, payload: CachedSplinePayload): void {
+  try {
+    localStorage.setItem(`${SPLINE_STORAGE_PREFIX}${key}`, JSON.stringify(payload));
+  } catch {
+    // Ignore QuotaExceededError on low-storage devices
+  }
 }
 
 /**
@@ -833,9 +967,31 @@ export async function loadAndPrepareGlbTrack(
   const root = gltf.scene;
   root.updateMatrixWorld(true);
 
-  const { roadMeshes, isStrictNamedRoad } = collectRoadMeshes(root, def);
+  const verified = VERIFIED_SPLINES[def.key] ?? null;
+  const cachedSpline = readCachedSpline(def.key);
 
-  // Center the whole circuit cleanly on the detected road bounding box (crucial for offset tracks like Nürburgring/Motegi!)
+  // Normalize millimeter-scale exports (e.g., Motegi authored in mm = ~980,000 units -> 0.001x)
+  let modelScale = verified?.scale ?? 1.0;
+  if (!verified) {
+    const probeBox = new THREE.Box3().setFromObject(root);
+    probeBox.getSize(_tmpSize);
+    if (Math.max(_tmpSize.x, _tmpSize.z) > 25000) {
+      modelScale = 0.001;
+    }
+  }
+  if (modelScale !== 1.0) {
+    root.scale.setScalar(modelScale);
+    root.updateMatrixWorld(true);
+  }
+
+  const preferredRoadMats = verified?.roadMats ?? cachedSpline?.roadMats ?? null;
+  const { roadMeshes, treeMeshes, isStrictNamedRoad } = collectRoadAndTreeMeshes(
+    root,
+    def,
+    preferredRoadMats
+  );
+
+  // Center the whole circuit cleanly on the detected road bounding box (zero offset drift!)
   const rawRoadBox = new THREE.Box3();
   if (roadMeshes.length > 0) {
     for (const rm of roadMeshes) {
@@ -872,7 +1028,6 @@ export async function loadAndPrepareGlbTrack(
     _raycaster.far = maxRoadY - minRoadY + 380;
     const hits = _raycaster.intersectObjects(rayTargets, true);
     if (hits.length > 0) {
-      // Pick the first hit that lies within realistic road elevation bounds
       for (let i = 0; i < hits.length; i++) {
         const y = hits[i].point.y;
         if (y >= minRoadY - 4 && y <= maxRoadY + 10) {
@@ -884,11 +1039,21 @@ export async function loadAndPrepareGlbTrack(
     return fallbackY;
   };
 
-  // Extract closed centerline loop directly from real road meshes (when named cleanly)
+  // Priority order for closed asphalt centerline:
+  // 1) localStorage cached centerline (already centered)
+  // 2) Pre-verified 100%-asphalt triangle-audited spline (glbTrackSplines.json, shifted to match root)
+  // 3) Live road-mesh Chaikin loop extraction
+  // 4) Outline fallback
   let rawLoop: [number, number, number][] | null = null;
   let usedAutoLoop = false;
 
-  if (isStrictNamedRoad) {
+  if (cachedSpline && Math.abs(cachedSpline.scale - modelScale) < 1e-6) {
+    rawLoop = cachedSpline.points;
+    usedAutoLoop = true;
+  } else if (verified && verified.points.length >= 32) {
+    rawLoop = verified.points.map(([x, y, z]) => [x + shiftX, y + shiftY, z + shiftZ]);
+    usedAutoLoop = true;
+  } else if (isStrictNamedRoad) {
     rawLoop = extractClosedLoopFromRoadMeshes(roadMeshes, roadBox);
     if (rawLoop) {
       usedAutoLoop = true;
@@ -900,7 +1065,7 @@ export async function loadAndPrepareGlbTrack(
     usedAutoLoop = false;
   }
 
-  // Build intermediate curve to resample evenly, then raycast-snap every sample onto real GLB asphalt!
+  // Resample evenly along CatmullRomCurve3 and raycast-snap every sample onto REAL asphalt at y_asfalto + 0.05!
   const roughCurve = new THREE.CatmullRomCurve3(
     rawLoop.map((p) => new THREE.Vector3(p[0], p[1], p[2])),
     true,
@@ -908,15 +1073,15 @@ export async function loadAndPrepareGlbTrack(
     0.5
   );
 
-  const sampleCount = 128;
+  const sampleCount = 160;
   const snappedPts: THREE.Vector3[] = [];
   for (let i = 0; i < sampleCount; i++) {
     const pt = roughCurve.getPointAt(i / sampleCount);
     const groundY = sampleGroundY(pt.x, pt.z, pt.y);
-    snappedPts.push(new THREE.Vector3(pt.x, groundY + 0.08, pt.z));
+    snappedPts.push(new THREE.Vector3(pt.x, groundY + 0.05, pt.z));
   }
 
-  // Tiny elevation smoothing pass so sudden single-ray kerb/bridge spikes never jitter cars
+  // Smooth elevation slightly so single-ray seam spikes never jitter cars
   const smoothedPts: THREE.Vector3[] = snappedPts.map((p, i) => {
     const prev = snappedPts[(i - 1 + sampleCount) % sampleCount];
     const next = snappedPts[(i + 1) % sampleCount];
@@ -925,8 +1090,23 @@ export async function loadAndPrepareGlbTrack(
 
   const finalCurve = new THREE.CatmullRomCurve3(smoothedPts, true, 'catmullrom', 0.45);
   const trackLengthMeters = finalCurve.getLength();
-
   const splinePoints: [number, number, number][] = smoothedPts.map((p) => [p.x, p.y, p.z]);
+
+  // Persist extracted centerline in localStorage per circuit so future loads are instant
+  if (usedAutoLoop && !cachedSpline) {
+    const matNamesUsed =
+      preferredRoadMats ??
+      Array.from(new Set(roadMeshes.flatMap((m) => getMeshMaterialNames(m)).filter(Boolean)));
+    writeCachedSpline(def.key, {
+      points: splinePoints.map(([x, y, z]) => [
+        Number(x.toFixed(2)),
+        Number(y.toFixed(2)),
+        Number(z.toFixed(2)),
+      ]),
+      roadMats: matNamesUsed,
+      scale: modelScale,
+    });
+  }
 
   optimizeGlbMaterials(root, quality, maxAnisotropy);
 
@@ -943,6 +1123,7 @@ export async function loadAndPrepareGlbTrack(
   return {
     root,
     roadMeshes,
+    treeMeshes,
     curve: finalCurve,
     splinePoints,
     trackLengthMeters,
