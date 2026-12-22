@@ -2,13 +2,15 @@ import { useState } from 'react';
 import { ArrowUpCircle, Building2, CheckCircle2, Clock } from 'lucide-react';
 import { CareerState, HQBuildingId } from '../../types/game';
 import { formatMoney, getPlayerTeam } from '../../utils/careerEngine';
+import FullscreenSectionShell from '../FullscreenSectionShell';
 
 interface HQSectionProps {
   career: CareerState;
   onUpgradeBuilding: (id: HQBuildingId) => void;
+  onClose: () => void;
 }
 
-export default function HQSection({ career, onUpgradeBuilding }: HQSectionProps) {
+export default function HQSection({ career, onUpgradeBuilding, onClose }: HQSectionProps) {
   const [selectedId, setSelectedId] = useState<HQBuildingId>('fabbrica');
   const team = getPlayerTeam(career);
   const selected = career.buildings.find((b) => b.id === selectedId) ?? career.buildings[0];
@@ -19,25 +21,22 @@ export default function HQSection({ career, onUpgradeBuilding }: HQSectionProps)
       : null;
 
   return (
-    <div className="w-full h-full flex flex-col gap-2.5 p-3 lg:p-4 overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div>
-          <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none">
-            Campus Sede HQ (Livelli 1–5)
-          </h1>
-          <p className="text-xs text-zinc-300 mt-1">
-            Seleziona uno dei 9 edifici del campus per visualizzare i bonus e avviare i potenziamenti.
-          </p>
-        </div>
-        <div className="text-xs font-mono-tabular bg-zinc-950/88 border border-white/10 rounded-xl px-3 py-1.5">
-          Manutenzione Totale:{' '}
-          <span className="text-rose-400 font-semibold">
+    <FullscreenSectionShell
+      title="Campus Sede HQ (Lv. 1–5)"
+      icon={Building2}
+      budget={team.budget}
+      backgroundImage="/images/hq-campus.webp"
+      onClose={onClose}
+      headerRightExtra={
+        <span className="text-[11px] font-mono-tabular text-zinc-300">
+          Manutenzione:{' '}
+          <strong className="text-rose-400">
             {formatMoney(career.buildings.reduce((s, b) => s + b.upkeepPerRace, 0))}/GP
-          </span>
-        </div>
-      </div>
-
-      <div className="flex-1 min-h-0 grid grid-cols-12 gap-3">
+          </strong>
+        </span>
+      }
+    >
+      <div className="flex-1 min-h-0 p-3 grid grid-cols-12 gap-3 overflow-hidden">
         {/* Clean 3x3 Grid Over Campus Background (Zero Overlaps) */}
         <div className="col-span-12 lg:col-span-8 relative rounded-2xl overflow-hidden border border-white/15 bg-zinc-950 flex flex-col min-h-0">
           <img
@@ -196,6 +195,6 @@ export default function HQSection({ career, onUpgradeBuilding }: HQSectionProps)
           </div>
         </div>
       </div>
-    </div>
+    </FullscreenSectionShell>
   );
 }

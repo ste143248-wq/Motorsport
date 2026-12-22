@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  CarFront,
   Check,
   Hammer,
   Lock,
@@ -12,6 +13,7 @@ import {
   Sparkles,
   Wrench,
 } from 'lucide-react';
+import FullscreenSectionShell from '../FullscreenSectionShell';
 import {
   CarPart,
   CareerState,
@@ -61,6 +63,7 @@ interface CarSectionProps {
   onAssignMechanics: (partId: string, target: 'PERFORMANCE' | 'RELIABILITY', delta: number) => void;
   onSetFactoryPriority: (priority: 0 | 25 | 50 | 75 | 100) => void;
   onEquipPart: (partId: string, slot: 1 | 2) => void;
+  onClose: () => void;
 }
 
 interface DesignElementOption {
@@ -584,6 +587,7 @@ export default function CarSection({
   onAssignMechanics,
   onSetFactoryPriority,
   onEquipPart,
+  onClose,
 }: CarSectionProps) {
   const team = getPlayerTeam(career);
   const { starter1, starter2 } = getPlayerDrivers(career);
@@ -743,48 +747,68 @@ export default function CarSection({
   const radar1 = getCarRadarStats(career, 1);
   const radar2 = getCarRadarStats(career, 2);
 
-  return (
-    <div className="w-full h-full flex flex-col gap-2.5 p-3 lg:p-4 overflow-hidden">
-      {/* Compact Top Sub-Header + MM PC Sub-tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <h1 className="font-display text-xl lg:text-2xl font-bold text-white leading-none whitespace-nowrap">
-            Monoposto & Sviluppo
-          </h1>
-          <span className="hidden sm:inline text-xs text-zinc-300 font-mono-tabular whitespace-nowrap">
-            Auto 1 ({starter1.shortName}): {getCarRatingForSlot(career, 1)} · Auto 2 ({starter2.shortName}):{' '}
-            {getCarRatingForSlot(career, 2)} · Mecc. {usedMechs}/{maxMechs}
-          </span>
-        </div>
+  const sectionTitle =
+    activeTab === 'DESIGN' && designScreenOpen
+      ? `Progetta ${getPartLabel(designPartType)}`
+      : 'Auto & Sviluppo';
 
-        <div className="flex items-center gap-1 p-1 bg-zinc-950/92 border border-white/10 rounded-xl overflow-x-auto no-scrollbar">
+  return (
+    <FullscreenSectionShell
+      title={sectionTitle}
+      icon={CarFront}
+      budget={team.budget}
+      backgroundImage={
+        activeTab === 'DESIGN' || activeTab === 'FACTORY'
+          ? '/images/factory-windtunnel.webp'
+          : '/images/garage-hq.webp'
+      }
+      onBack={
+        activeTab === 'DESIGN' && designScreenOpen
+          ? () => setDesignScreenOpen(false)
+          : undefined
+      }
+      onClose={onClose}
+      headerLeftExtra={
+        <div className="flex items-center gap-1 bg-zinc-900/90 border border-white/10 rounded-lg p-0.5">
           {[
-            { id: 'DESIGN' as const, label: 'Progetta Componenti', icon: Sparkles },
-            { id: 'FIT' as const, label: 'Monta Componenti', icon: Settings2 },
-            { id: 'FACTORY' as const, label: 'Migliora Componenti', icon: Hammer },
-            { id: 'SHOWROOM' as const, label: 'Editor Livrea 3D', icon: Palette },
+            { id: 'DESIGN' as const, label: 'Progetta', icon: Sparkles },
+            { id: 'FIT' as const, label: 'Monta', icon: Settings2 },
+            { id: 'FACTORY' as const, label: 'Migliora', icon: Hammer },
+            { id: 'SHOWROOM' as const, label: 'Livrea 3D', icon: Palette },
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
-                onClick={() => onChangeTab(tab.id)}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-                  active ? 'bg-orange-500 text-zinc-950 font-semibold' : 'text-zinc-300 hover:text-white'
+                onClick={() => {
+                  if (tab.id !== 'DESIGN') setDesignScreenOpen(false);
+                  onChangeTab(tab.id);
+                }}
+                className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-orange-500 text-zinc-950 font-semibold'
+                    : 'text-zinc-300 hover:text-white'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
-                {tab.label}
+                <Icon className="w-3 h-3" />
+                <span>{tab.label}</span>
               </button>
             );
           })}
         </div>
-      </div>
-
+      }
+      headerRightExtra={
+        <span className="text-[11px] text-zinc-300 font-mono-tabular whitespace-nowrap">
+          Auto 1: <strong className="text-white">{getCarRatingForSlot(career, 1)}</strong> · Auto 2:{' '}
+          <strong className="text-white">{getCarRatingForSlot(career, 2)}</strong> · Mecc.{' '}
+          <strong className="text-orange-400">{usedMechs}/{maxMechs}</strong>
+        </span>
+      }
+    >
       {/* TAB 1: PROGETTA COMPONENTI (Overview -> Dedicated 2-Area 5-Tier Part Design Screen) */}
       {activeTab === 'DESIGN' && !designScreenOpen && (
-        <div className="flex-1 min-h-0 overflow-y-auto panel-scroll pr-1 flex flex-col gap-3">
+        <div className="flex-1 min-h-0 overflow-y-auto panel-scroll p-3 flex flex-col gap-3">
           {/* Active Design Job Status Banner (if in progress) */}
           {career.activeDesignJob && (
             <div className="bg-zinc-950/90 border border-orange-500/50 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
@@ -912,9 +936,9 @@ export default function CarSection({
 
       {/* DEDICATED 2-AREA PART DESIGN SCREEN (1:1 Motorsport Manager PC) */}
       {activeTab === 'DESIGN' && designScreenOpen && (
-        <div className="flex-1 min-h-0 grid grid-cols-12 gap-3 overflow-hidden">
-          {/* LEFT AREA: 5-Tier Matrix & Chief Engineer Elements */}
-          <div className="col-span-12 lg:col-span-8 min-h-0 overflow-y-auto panel-scroll pr-1 space-y-2">
+        <div className="flex-1 min-h-0 grid grid-cols-12 gap-3 p-3 overflow-hidden">
+          {/* LEFT AREA (col-span-7): 5-Tier Matrix & Chief Engineer Elements */}
+          <div className="col-span-12 lg:col-span-7 min-h-0 overflow-y-auto panel-scroll pr-1 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-950/90 border border-white/10 rounded-xl px-3 py-2">
               <div className="flex items-center gap-2.5">
                 <PartTechnicalSvg type={designPartType} active />
@@ -1049,8 +1073,8 @@ export default function CarSection({
             })}
           </div>
 
-          {/* RIGHT AREA: Part Preview, 5 Slots, Risk Bar & Build Action */}
-          <div className="col-span-12 lg:col-span-4 bg-zinc-950/92 border border-white/10 rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 min-h-0 overflow-y-auto panel-scroll">
+          {/* RIGHT AREA (col-span-5): Part Preview, 5 Slots, Risk Bar & Build Action */}
+          <div className="col-span-12 lg:col-span-5 bg-zinc-950/92 border border-white/10 rounded-xl p-3 flex flex-col justify-between gap-2 min-h-0 overflow-y-auto panel-scroll">
             <div className="space-y-3">
               {/* Top Title + Back Button */}
               <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
@@ -1225,7 +1249,7 @@ export default function CarSection({
               </div>
             </div>
 
-            {/* Bottom Actions: Annulla + Costruisci componente ▶ */}
+                  {/* Bottom Actions: Annulla + COSTRUISCI COMPONENTE ▶ */}
             <div className="flex items-center gap-2 pt-1 shrink-0">
               <button
                 onClick={() => setDesignScreenOpen(false)}
@@ -1253,7 +1277,7 @@ export default function CarSection({
                   });
                   setDesignScreenOpen(false);
                 }}
-                className="flex-1 py-2.5 px-3 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                className="flex-1 py-2.5 px-3 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-display font-bold text-xs tracking-wide uppercase flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
               >
                 {career.activeDesignJob ? (
                   'Progetto Già Attivo'
@@ -1261,7 +1285,7 @@ export default function CarSection({
                   'Budget Insufficiente'
                 ) : (
                   <>
-                    <span>Costruisci componente</span>
+                    <span>COSTRUISCI COMPONENTE</span>
                     <Play className="w-3.5 h-3.5 fill-current" />
                   </>
                 )}
@@ -1273,9 +1297,9 @@ export default function CarSection({
 
       {/* TAB 2: MONTA COMPONENTI (Top-down 2-Car Schematics + Hexagonal Radar + Inventory) */}
       {activeTab === 'FIT' && (
-        <div className="flex-1 min-h-0 overflow-y-auto panel-scroll pr-1 grid grid-cols-12 gap-3">
+        <div className="flex-1 min-h-0 p-3 grid grid-cols-12 gap-3 overflow-hidden">
           {/* Left: Auto 1 & Auto 2 Top-Down Schematics with Flanking Part Slots */}
-          <div className="col-span-12 lg:col-span-7 grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="col-span-12 lg:col-span-7 grid grid-cols-1 md:grid-cols-2 gap-3 min-h-0 overflow-y-auto panel-scroll pr-1">
             {[
               { slot: 1 as const, drv: starter1 },
               { slot: 2 as const, drv: starter2 },
@@ -1373,9 +1397,9 @@ export default function CarSection({
                       })}
                     </div>
 
-                    {/* Top-Down Car SVG */}
+                    {/* Top-Down Car SVG scaled proportionally */}
                     <div className="col-span-4 flex items-center justify-center">
-                      <svg viewBox="0 0 90 180" className="w-20 h-40">
+                      <svg viewBox="0 0 90 180" className="w-24 h-48">
                         <path
                           d="M12 12 L78 12 L74 24 L16 24 Z"
                           fill={team.livery.secondaryColor}
@@ -1529,25 +1553,25 @@ export default function CarSection({
         </div>
       )}
 
-      {/* TAB 3: MIGLIORA COMPONENTI (MM PC Purple/Green Bars + Compact List + 5-Notch Priority Footer) */}
+      {/* TAB 3: MIGLIORA COMPONENTI (6-7 visible rows, Purple/Green Bars + h-11 Priority Footer) */}
       {activeTab === 'FACTORY' && (
-        <div className="flex-1 min-h-0 bg-zinc-950/88 border border-white/10 rounded-2xl p-3 flex flex-col gap-2 overflow-hidden">
-          {/* Ultra-Compact 1-Line Header freeing max vertical height */}
-          <div className="flex items-center justify-between gap-2 text-sm border-b border-white/10 pb-1.5 shrink-0">
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {/* Ultra-Compact Single-Line Info Bar */}
+          <div className="h-8 px-4 border-b border-white/10 bg-zinc-950/75 flex items-center justify-between gap-2 text-xs shrink-0">
             <div className="flex items-center gap-2 min-w-0 truncate">
-              <Wrench className="w-4 h-4 text-orange-400 shrink-0" />
-              <span className="font-bold text-white truncate">Migliora Componenti</span>
-              <span className="text-zinc-400 text-xs font-mono-tabular">
+              <Wrench className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+              <span className="font-semibold text-white">Assegnazione Meccanici Fabbrica</span>
+              <span className="text-zinc-400 font-mono-tabular">
                 · Meccanici liberi: <strong className="text-white">{maxMechs - usedMechs}</strong>/{maxMechs}
               </span>
             </div>
-            <span className="text-xs font-mono-tabular text-zinc-300 bg-zinc-900 px-2.5 py-0.5 rounded-md border border-white/10 shrink-0">
+            <span className="text-[11px] font-mono-tabular text-zinc-300 bg-zinc-900 px-2 py-0.5 rounded border border-white/10 shrink-0">
               Fabbrica Lv.{factoryLv}
             </span>
           </div>
 
-          {/* Scrollable Dense List: shows 5-6 component rows cleanly without clipping */}
-          <div className="flex-1 min-h-0 panel-scroll overflow-y-auto space-y-1.5 pr-1">
+          {/* Scrollable Dense List: 6-7 component rows clearly visible */}
+          <div className="flex-1 min-h-0 panel-scroll overflow-y-auto px-3 py-2 space-y-1.5">
             {career.parts.map((part: CarPart) => {
               const partEta = estimateFactoryPartDays(career, part);
               const isPerfActive = part.upgradeTarget === 'PERFORMANCE' && part.assignedMechanics > 0;
@@ -1675,8 +1699,8 @@ export default function CarSection({
             })}
           </div>
 
-          {/* Fixed Bottom Bar: Priorità Meccanici Fabbrica (5-Notch Purple <-> Green Slider + Exact ETA) */}
-          <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 shrink-0 bg-zinc-950/90 rounded-xl px-3 py-2">
+          {/* Fixed Bottom Bar (h-11): Priorità Meccanici Fabbrica (5-Notch Purple <-> Green Slider + Exact ETA) */}
+          <div className="h-11 px-4 border-t border-white/10 bg-zinc-950/95 flex items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-3 flex-1 min-w-[260px]">
               <span className="text-xs font-bold text-white whitespace-nowrap">
                 Priorità Meccanici Fabbrica
@@ -1726,7 +1750,7 @@ export default function CarSection({
               <span className="text-zinc-400">
                 Assegnati: <strong className="text-white">{usedMechs}/{maxMechs}</strong>
               </span>
-              <span className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-white/10 text-zinc-200">
+              <span className="px-2.5 py-0.5 rounded bg-zinc-900 border border-white/10 text-zinc-200">
                 {totalFactoryEtaDays > 0 ? (
                   <>
                     Giorni mancanti: <strong className="text-orange-400">{totalFactoryEtaDays}g</strong>
@@ -1742,7 +1766,7 @@ export default function CarSection({
 
       {/* TAB 4: EDITOR LIVREA 3D */}
       {activeTab === 'SHOWROOM' && (
-        <div className="flex-1 min-h-0 grid grid-cols-12 gap-3">
+        <div className="flex-1 min-h-0 p-3 grid grid-cols-12 gap-3 overflow-hidden">
           <div className="col-span-12 lg:col-span-8 bg-zinc-950/85 border border-white/10 rounded-2xl relative overflow-hidden flex flex-col min-h-[280px]">
             <div className="flex-1 min-h-0">
               <CarShowroom3D
@@ -1863,6 +1887,6 @@ export default function CarSection({
           </div>
         </div>
       )}
-    </div>
+    </FullscreenSectionShell>
   );
 }

@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Eye, Search, UserPlus, X } from 'lucide-react';
+import { Compass, Eye, Search, UserPlus, X } from 'lucide-react';
 import { CareerState, Driver, SeriesTier, StaffMember } from '../../types/game';
 import { formatMoney, getDriverOverall, getPlayerDrivers, getPlayerTeam } from '../../utils/careerEngine';
 import DriverAvatar from '../DriverAvatar';
+import FullscreenSectionShell from '../FullscreenSectionShell';
 
 interface ScoutingSectionProps {
   career: CareerState;
@@ -10,6 +11,7 @@ interface ScoutingSectionProps {
   onScoutStaff: (staffId: string) => void;
   onHireDriver: (driverId: string, replaceSlot: 1 | 2 | 3, salary: number, races: number, buyoutCost: number) => void;
   onHireStaff: (staffId: string, replaceStaffId: string, salary: number, races: number, buyoutCost: number) => void;
+  onClose: () => void;
 }
 
 export default function ScoutingSection({
@@ -18,6 +20,7 @@ export default function ScoutingSection({
   onScoutStaff,
   onHireDriver,
   onHireStaff,
+  onClose,
 }: ScoutingSectionProps) {
   const [tab, setTab] = useState<'DRIVERS' | 'STAFF'>('DRIVERS');
   const [query, setQuery] = useState('');
@@ -57,41 +60,41 @@ export default function ScoutingSection({
   }, [career.staff, career.playerTeamId, tierFilter, query]);
 
   return (
-    <div className="w-full h-full flex flex-col gap-3 p-4 lg:p-5 overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div>
-          <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none">
-            Scouting & Mercato Piloti / Staff
-          </h1>
-          <p className="text-xs text-zinc-300 mt-1">
-            Database completo di {career.drivers.length} piloti e {career.staff.length} tecnici su 3 campionati
-          </p>
+    <FullscreenSectionShell
+      title="Scouting & Mercato"
+      icon={Compass}
+      budget={playerTeam.budget}
+      backgroundImage="/images/paddock-hospitality.webp"
+      onClose={onClose}
+      headerLeftExtra={
+        <div className="flex items-center gap-1 bg-zinc-900/90 border border-white/10 rounded-lg p-0.5">
+          <button
+            onClick={() => setTab('DRIVERS')}
+            className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+              tab === 'DRIVERS' ? 'bg-rose-600 text-white font-semibold' : 'text-zinc-300 hover:text-white'
+            }`}
+          >
+            Piloti ({filteredDrivers.length})
+          </button>
+          <button
+            onClick={() => setTab('STAFF')}
+            className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+              tab === 'STAFF' ? 'bg-rose-600 text-white font-semibold' : 'text-zinc-300 hover:text-white'
+            }`}
+          >
+            Staff Tecnico ({filteredStaff.length})
+          </button>
         </div>
-
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 p-1 bg-zinc-950/90 border border-white/10 rounded-xl">
-            <button
-              onClick={() => setTab('DRIVERS')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-                tab === 'DRIVERS' ? 'bg-rose-600 text-white' : 'text-zinc-300'
-              }`}
-            >
-              Piloti ({filteredDrivers.length})
-            </button>
-            <button
-              onClick={() => setTab('STAFF')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-                tab === 'STAFF' ? 'bg-rose-600 text-white' : 'text-zinc-300'
-              }`}
-            >
-              Staff Tecnico ({filteredStaff.length})
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Filters Toolbar */}
-      <div className="flex items-center justify-between gap-3 shrink-0 bg-zinc-950/80 border border-white/10 rounded-xl px-3 py-2">
+      }
+      headerRightExtra={
+        <span className="text-[11px] text-zinc-400">
+          {career.drivers.length} piloti · {career.staff.length} tecnici
+        </span>
+      }
+    >
+      <div className="flex-1 min-h-0 p-3 flex flex-col gap-2.5 overflow-hidden">
+        {/* Filters Toolbar */}
+        <div className="flex items-center justify-between gap-3 shrink-0 bg-zinc-950/80 border border-white/10 rounded-xl px-3 py-2">
         <div className="relative flex-1 max-w-sm">
           <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
@@ -276,7 +279,7 @@ export default function ScoutingSection({
 
       {/* Hire Driver Modal */}
       {hireDriverTarget && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-zinc-950 border border-white/15 rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-2xl font-bold text-white">
@@ -359,7 +362,7 @@ export default function ScoutingSection({
 
       {/* Hire Staff Modal */}
       {hireStaffTarget && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-zinc-950 border border-white/15 rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-2xl font-bold text-white">
@@ -401,6 +404,7 @@ export default function ScoutingSection({
           </div>
         </div>
       )}
-    </div>
+      </div>
+    </FullscreenSectionShell>
   );
 }

@@ -17,12 +17,14 @@ import {
   getPlayerTeam,
 } from '../../utils/careerEngine';
 import DriverAvatar from '../DriverAvatar';
+import FullscreenSectionShell from '../FullscreenSectionShell';
 import { CarSubTab } from './CarSection';
 
 interface TeamSectionProps {
   career: CareerState;
   onNavigate: (section: NavSection) => void;
   onOpenCarTab: (tab: CarSubTab) => void;
+  onClose: () => void;
 }
 
 function renderStars(scoreOutOf5: number) {
@@ -49,6 +51,7 @@ export default function TeamSection({
   career,
   onNavigate,
   onOpenCarTab,
+  onClose,
 }: TeamSectionProps) {
   const team = getPlayerTeam(career);
   const { starter1, starter2, reserve } = getPlayerDrivers(career);
@@ -107,22 +110,22 @@ export default function TeamSection({
   ).toFixed(1);
 
   return (
-    <div className="w-full h-full flex flex-col gap-3 p-3.5 lg:p-5 overflow-hidden">
-      <div className="flex items-center justify-between shrink-0">
-        <div>
-          <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none">
-            Panoramica Team · {team.name}
-          </h1>
-          <p className="text-xs text-zinc-300 mt-1">
-            Struttura Scuderia, Staff Chiave, Obiettivo Presidente & Confronto Griglia {team.tier}
-          </p>
-        </div>
-      </div>
-
+    <FullscreenSectionShell
+      title={`Team · ${team.name}`}
+      icon={Shield}
+      budget={team.budget}
+      backgroundImage="/images/garage-hq.webp"
+      onClose={onClose}
+      headerRightExtra={
+        <span className="text-[11px] font-mono-tabular text-zinc-300">
+          Serie {team.tier} · Posizione <strong className="text-white">#{currentPos}</strong> ({team.seasonPoints} pt)
+        </span>
+      }
+    >
       {/* 3-Column MM PC Team Hub */}
-      <div className="flex-1 min-h-0 overflow-y-auto panel-scroll pr-1 grid grid-cols-12 gap-3">
+      <div className="flex-1 min-h-0 p-3 grid grid-cols-12 gap-3 overflow-hidden">
         {/* LEFT COLUMN: Team Identity, Car Stars & Livery */}
-        <div className="col-span-12 lg:col-span-4 flex flex-col gap-3">
+        <div className="col-span-12 lg:col-span-4 min-h-0 overflow-y-auto panel-scroll pr-1 flex flex-col gap-3">
           <div className="bg-zinc-950/88 border border-white/10 rounded-2xl p-4 space-y-4">
             <div className="flex items-center gap-3">
               <div
@@ -193,7 +196,7 @@ export default function TeamSection({
         </div>
 
         {/* CENTER COLUMN: Staff Chiave */}
-        <div className="col-span-12 lg:col-span-4 bg-zinc-950/88 border border-white/10 rounded-2xl p-4 flex flex-col gap-3">
+        <div className="col-span-12 lg:col-span-4 bg-zinc-950/88 border border-white/10 rounded-2xl p-4 flex flex-col gap-3 min-h-0 overflow-y-auto panel-scroll">
           <div className="flex items-center justify-between border-b border-white/10 pb-2">
             <h2 className="text-sm font-bold text-white flex items-center gap-1.5">
               <UserCheck className="w-4 h-4 text-orange-400" />
@@ -324,7 +327,7 @@ export default function TeamSection({
         </div>
 
         {/* RIGHT COLUMN: Chairman Happiness, Team Comparison Bars & HQ Card */}
-        <div className="col-span-12 lg:col-span-4 flex flex-col gap-3">
+        <div className="col-span-12 lg:col-span-4 min-h-0 overflow-y-auto panel-scroll pr-1 flex flex-col gap-3">
           {/* Chairman Happiness */}
           <div className="bg-zinc-950/88 border border-white/10 rounded-2xl p-4 space-y-2.5">
             <div className="flex items-center justify-between">
@@ -444,6 +447,6 @@ export default function TeamSection({
           </button>
         </div>
       </div>
-    </div>
+    </FullscreenSectionShell>
   );
 }

@@ -19,11 +19,13 @@ import {
   getPlayerTeam,
 } from '../../utils/careerEngine';
 import DriverAvatar from '../DriverAvatar';
+import FullscreenSectionShell from '../FullscreenSectionShell';
 
 interface PitCrewSectionProps {
   career: CareerState;
   onUpdatePitCrew: (patch: Partial<PitCrewConfig>) => void;
   onSwapPitCrewMember: (memberAId: string, memberBId: string) => void;
+  onClose: () => void;
 }
 
 const PIT_POSITIONS: Array<{
@@ -47,6 +49,7 @@ export default function PitCrewSection({
   career,
   onUpdatePitCrew,
   onSwapPitCrewMember,
+  onClose,
 }: PitCrewSectionProps) {
   const team = getPlayerTeam(career);
   const roster = getPitCrewRoster(career);
@@ -69,76 +72,52 @@ export default function PitCrewSection({
   };
 
   return (
-    <div className="w-full h-full flex flex-col gap-3 p-3.5 lg:p-5 overflow-hidden">
-      {/* Header + Summary Metrics */}
-      <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div>
-          <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none">
-            Squadra Meccanici Pit Crew
-          </h1>
-          <p className="text-xs text-zinc-300 mt-1">
-            Assegna gli 8 ruoli attorno alla piazzola box, gestisci la fatica e riduci i tempi di sosta.
-          </p>
+    <FullscreenSectionShell
+      title="Squadra Meccanici Pit Crew"
+      icon={Wrench}
+      budget={team.budget}
+      backgroundImage="/images/garage-hq.webp"
+      onClose={onClose}
+      headerRightExtra={
+        <div className="flex items-center gap-3 font-mono-tabular text-[11px]">
+          <span className="flex items-center gap-1 text-sky-300">
+            <Clock className="w-3.5 h-3.5" />
+            Sosta <strong className="text-white">{metrics.estStopTime}s</strong>
+          </span>
+          <span
+            className={`flex items-center gap-1 ${
+              metrics.estErrorPct >= 10 ? 'text-rose-400' : 'text-emerald-400'
+            }`}
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            Errore <strong>{metrics.estErrorPct}%</strong>
+          </span>
+          <span className="flex items-center gap-1 text-amber-400">
+            <Zap className="w-3.5 h-3.5" />
+            Stamina <strong>{metrics.avgStamina}%</strong>
+          </span>
         </div>
-
-        <div className="flex items-center gap-2.5">
-          <div className="bg-zinc-950/90 border border-white/10 rounded-xl px-3.5 py-1.5 flex items-center gap-2">
-            <Clock className="w-4 h-4 text-sky-400" />
-            <div>
-              <div className="text-[10px] text-zinc-400 leading-none">Sosta Stimata</div>
-              <div className="font-display text-xl font-bold text-white font-mono-tabular leading-tight">
-                {metrics.estStopTime}s
-              </div>
-            </div>
-          </div>
-          <div className="bg-zinc-950/90 border border-white/10 rounded-xl px-3.5 py-1.5 flex items-center gap-2">
-            <ShieldAlert
-              className={`w-4 h-4 ${
-                metrics.estErrorPct >= 10 ? 'text-rose-400' : 'text-emerald-400'
-              }`}
-            />
-            <div>
-              <div className="text-[10px] text-zinc-400 leading-none">Rischio Errore</div>
-              <div
-                className={`font-display text-xl font-bold font-mono-tabular leading-tight ${
-                  metrics.estErrorPct >= 10 ? 'text-rose-400' : 'text-emerald-400'
-                }`}
-              >
-                {metrics.estErrorPct}%
-              </div>
-            </div>
-          </div>
-          <div className="bg-zinc-950/90 border border-white/10 rounded-xl px-3.5 py-1.5 flex items-center gap-2">
-            <Zap className="w-4 h-4 text-amber-400" />
-            <div>
-              <div className="text-[10px] text-zinc-400 leading-none">Stamina Media</div>
-              <div className="font-display text-xl font-bold text-amber-400 font-mono-tabular leading-tight">
-                {metrics.avgStamina}%
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
+      }
+    >
       {/* Main Split View */}
-      <div className="flex-1 min-h-0 grid grid-cols-12 gap-3">
-        {/* Left/Center: Top-Down SVG Pit Box Schematic + Controls */}
-        <div className="col-span-12 lg:col-span-7 flex flex-col gap-3 min-h-0 overflow-y-auto panel-scroll pr-1">
-          <div className="bg-zinc-950/88 border border-white/10 rounded-2xl p-4 flex flex-col gap-3">
-            <div className="flex items-center justify-between">
+      <div className="flex-1 min-h-0 p-3 grid grid-cols-12 gap-3 overflow-hidden">
+        {/* Left/Center: Top-Down SVG Pit Box Schematic (Full Proportional Height) + Controls */}
+        <div className="col-span-12 lg:col-span-7 flex flex-col gap-2.5 min-h-0 overflow-hidden">
+          <div className="flex-1 min-h-0 bg-zinc-950/88 border border-white/10 rounded-2xl p-3 flex flex-col gap-2">
+            <div className="flex items-center justify-between shrink-0">
               <div className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
                 <Wrench className="w-3.5 h-3.5 text-orange-400" />
                 Piazzola Box · 8 Postazioni Operative
               </div>
-              <div className="text-[11px] text-zinc-400">
+              <div className="text-[11px] text-zinc-400 truncate max-w-[300px]">
                 {selectedMember
-                  ? `Selezionato: ${selectedMember.name} — clicca un altro meccanico per scambiare`
+                  ? `Selezionato: ${selectedMember.name} — clicca un altro meccanico`
                   : 'Clicca un ruolo o una riserva per sostituire'}
               </div>
             </div>
 
-            {/* Interactive Top-Down Pit Box Schematic */}
-            <div className="relative w-full h-[300px] sm:h-[320px] bg-zinc-900/80 border border-white/10 rounded-xl overflow-hidden">
+            {/* Interactive Top-Down Pit Box Schematic filling available height without clipping */}
+            <div className="relative flex-1 min-h-[240px] w-full bg-zinc-900/80 border border-white/10 rounded-xl overflow-hidden">
               {/* Asphalt pit lane lines */}
               <svg
                 viewBox="0 0 600 320"
@@ -264,7 +243,7 @@ export default function PitCrewSection({
           </div>
 
           {/* Strategy & Weekly Training Controls */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 shrink-0">
             <div className="bg-zinc-950/88 border border-white/10 rounded-2xl p-3.5 space-y-2">
               <div className="text-xs font-semibold text-zinc-200">Approccio in Gara</div>
               <div className="grid grid-cols-3 gap-1.5">
@@ -405,6 +384,6 @@ export default function PitCrewSection({
           </div>
         </div>
       </div>
-    </div>
+    </FullscreenSectionShell>
   );
 }

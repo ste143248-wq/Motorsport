@@ -8,17 +8,20 @@ import {
   getPlayerTeam,
 } from '../../utils/careerEngine';
 import DriverAvatar from '../DriverAvatar';
+import FullscreenSectionShell from '../FullscreenSectionShell';
 
 interface InboxSectionProps {
   career: CareerState;
   onMarkRead: (id: string) => void;
   onNavigate: (section: NavSection) => void;
+  onClose: () => void;
 }
 
 export default function InboxSection({
   career,
   onMarkRead,
   onNavigate,
+  onClose,
 }: InboxSectionProps) {
   const [selectedId, setSelectedId] = useState<string>(career.inbox[0]?.id ?? '');
   const selectedMail =
@@ -34,34 +37,27 @@ export default function InboxSection({
   };
 
   return (
-    <div className="w-full h-full flex flex-col gap-3 p-4 lg:p-5 overflow-hidden">
-      {/* Header Row */}
-      <div className="flex items-center justify-between shrink-0">
-        <div>
-          <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none">
-            Centro Messaggi & Briefing GP
-          </h1>
-          <p className="text-xs text-zinc-300 mt-1">
-            Giorno {career.day} · Stagione {career.season} · Fiducia Presidente {team.chairmanConfidence}%
-          </p>
-        </div>
-
-        {career.lastRaceSummary && (
-          <div className="hidden md:flex items-center gap-4 bg-zinc-900/80 border border-white/10 rounded-xl px-3.5 py-2 text-xs">
-            <div>
-              <span className="text-zinc-400">Ultimo GP: </span>
-              <span className="text-white font-semibold">{career.lastRaceSummary.circuitName}</span>
-            </div>
-            <span className="text-zinc-600">|</span>
-            <div className="font-mono-tabular text-zinc-200">
-              {career.lastRaceSummary.p1Name} · {career.lastRaceSummary.p2Name}
-            </div>
-          </div>
-        )}
-      </div>
-
+    <FullscreenSectionShell
+      title="Posta & Briefing GP"
+      icon={Mail}
+      budget={team.budget}
+      backgroundImage="/images/paddock-hospitality.webp"
+      onClose={onClose}
+      headerLeftExtra={
+        <span className="text-[11px] text-zinc-400 font-mono-tabular whitespace-nowrap">
+          G{career.day} · S{career.season} · Fiducia {team.chairmanConfidence}%
+        </span>
+      }
+      headerRightExtra={
+        career.lastRaceSummary ? (
+          <span className="text-[11px] text-zinc-300 font-mono-tabular whitespace-nowrap">
+            Ultimo GP: <strong className="text-white">{career.lastRaceSummary.circuitName}</strong>
+          </span>
+        ) : undefined
+      }
+    >
       {/* Main 3-Column Landscape Grid */}
-      <div className="flex-1 min-h-0 grid grid-cols-12 gap-3">
+      <div className="flex-1 min-h-0 p-3 grid grid-cols-12 gap-3 overflow-hidden">
         {/* Email List */}
         <div className="col-span-4 bg-zinc-950/80 border border-white/10 rounded-xl p-2.5 flex flex-col min-h-0">
           <div className="text-xs font-semibold text-zinc-300 px-2 pb-2 border-b border-white/10 shrink-0">
@@ -253,6 +249,6 @@ export default function InboxSection({
           </div>
         </div>
       </div>
-    </div>
+    </FullscreenSectionShell>
   );
 }

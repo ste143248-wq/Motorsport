@@ -598,157 +598,174 @@ export default function App() {
       />
       <div className="absolute inset-0 bg-zinc-950/60 pointer-events-none" />
 
-      {/* Top Compact Bar (1:1 Motorsport Manager PC) */}
-      <TopBar
-        career={career}
-        activeSection={activeSection}
-        onSelectSection={setActiveSection}
-        onReturnToMenu={() => setCareer(null)}
-      />
-
-      {/* Full-Width Central Content Viewport */}
-      <main className="relative z-10 flex-1 min-h-0 w-full overflow-hidden">
-        {activeSection === NavSection.HOME && (
-          <HomeSection
+      {/* Top Compact Bar + Bottom Dock visible EXCLUSIVELY on Home (Hub principale) */}
+      {activeSection === NavSection.HOME && (
+        <>
+          <TopBar
             career={career}
-            onNavigate={setActiveSection}
-            onOpenCarTab={openCarWithTab}
+            activeSection={activeSection}
+            onSelectSection={setActiveSection}
+            onReturnToMenu={() => setCareer(null)}
           />
-        )}
 
-        {activeSection === NavSection.INBOX && (
-          <InboxSection
+          <main className="relative z-10 flex-1 min-h-0 w-full overflow-hidden">
+            <HomeSection
+              career={career}
+              onNavigate={setActiveSection}
+              onOpenCarTab={openCarWithTab}
+            />
+          </main>
+
+          {contractBlockNotice && (
+            <div className="relative z-20 mx-4 mt-2 px-4 py-2 rounded-xl bg-rose-950/95 border border-rose-500/60 text-rose-100 text-xs flex items-center justify-between gap-3 shrink-0">
+              <span>{contractBlockNotice}</span>
+              <button
+                onClick={() => setContractBlockNotice(null)}
+                className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+              >
+                OK
+              </button>
+            </div>
+          )}
+
+          <BottomDock
             career={career}
-            onMarkRead={handleMarkMailRead}
-            onNavigate={setActiveSection}
+            activeSection={activeSection}
+            onSelectSection={setActiveSection}
+            onAdvanceWeek={() => setCareer((prev) => (prev ? advanceCareerDays(prev, 7) : prev))}
+            onLaunchRaceWeekend={() => {
+              const expired = getExpiredPersonnel(career);
+              if (expired.drivers.length > 0) {
+                setActiveSection(NavSection.DRIVERS);
+                setContractBlockNotice(
+                  `Impossibile avviare il GP: contratto scaduto per ${expired.drivers.map((d) => d.name).join(', ')}. Rinnova o promuovi il Terzo Pilota.`
+                );
+                return;
+              }
+              if (expired.staff.length > 0) {
+                setActiveSection(NavSection.STAFF);
+                setContractBlockNotice(
+                  `Impossibile avviare il GP: contratto scaduto per ${expired.staff.map((s) => s.name).join(', ')}. Rinnova o ingaggia un sostituto.`
+                );
+                return;
+              }
+              setContractBlockNotice(null);
+              setRaceModalOpen(true);
+            }}
           />
-        )}
-
-        {activeSection === NavSection.CAR && (
-          <CarSection
-            career={career}
-            activeTab={carSubTab}
-            onChangeTab={setCarSubTab}
-            onUpdateLivery={handleUpdateLivery}
-            onStartDesign={handleStartDesign}
-            onAssignMechanics={handleAssignMechanics}
-            onSetFactoryPriority={handleSetFactoryPriority}
-            onEquipPart={handleEquipPart}
-          />
-        )}
-
-        {activeSection === NavSection.HQ && (
-          <HQSection career={career} onUpgradeBuilding={handleUpgradeBuilding} />
-        )}
-
-        {activeSection === NavSection.TEAM && (
-          <TeamSection
-            career={career}
-            onNavigate={setActiveSection}
-            onOpenCarTab={openCarWithTab}
-          />
-        )}
-
-        {activeSection === NavSection.DRIVERS && (
-          <DriversSection
-            career={career}
-            onSwapWithReserve={handleSwapWithReserve}
-            onRenewContract={handleRenewContract}
-          />
-        )}
-
-        {activeSection === NavSection.STAFF && (
-          <StaffSection
-            career={career}
-            onNavigate={setActiveSection}
-            onRenewStaff={handleRenewStaffContract}
-          />
-        )}
-
-        {activeSection === NavSection.PITCREW && (
-          <PitCrewSection
-            career={career}
-            onUpdatePitCrew={handleUpdatePitCrew}
-            onSwapPitCrewMember={handleSwapPitCrewMember}
-          />
-        )}
-
-        {activeSection === NavSection.SCOUTING && (
-          <ScoutingSection
-            career={career}
-            onScoutDriver={handleScoutDriver}
-            onScoutStaff={handleScoutStaff}
-            onHireDriver={handleHireDriver}
-            onHireStaff={handleHireStaff}
-          />
-        )}
-
-        {(activeSection === NavSection.FINANCE || activeSection === NavSection.SPONSORS) && (
-          <FinanceSection
-            career={career}
-            viewMode={activeSection === NavSection.SPONSORS ? 'SPONSORS' : 'FINANCE'}
-            onSelectTargetPos={handleSelectTargetPos}
-            onSignSponsor={handleSignSponsor}
-          />
-        )}
-
-        {(activeSection === NavSection.STANDINGS ||
-          activeSection === NavSection.CALENDAR ||
-          activeSection === NavSection.GMA ||
-          activeSection === NavSection.CHAMPIONSHIP) && (
-          <ChampionshipSection
-            career={career}
-            initialTab={
-              activeSection === NavSection.CALENDAR
-                ? 'CALENDAR'
-                : activeSection === NavSection.GMA
-                  ? 'GMA'
-                  : 'STANDINGS'
-            }
-            onVoteGma={handleVoteGma}
-          />
-        )}
-      </main>
-
-      {/* Full-Width Central Content Viewport */}
-      {contractBlockNotice && (
-        <div className="relative z-20 mx-4 mt-2 px-4 py-2 rounded-xl bg-rose-950/95 border border-rose-500/60 text-rose-100 text-xs flex items-center justify-between gap-3 shrink-0">
-          <span>{contractBlockNotice}</span>
-          <button
-            onClick={() => setContractBlockNotice(null)}
-            className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
-          >
-            OK
-          </button>
-        </div>
+        </>
       )}
 
-      {/* Fixed Bottom Navigation Dock + Orange CONTINUA / VAI AL GP CTA */}
-      <BottomDock
-        career={career}
-        activeSection={activeSection}
-        onSelectSection={setActiveSection}
-        onAdvanceWeek={() => setCareer((prev) => (prev ? advanceCareerDays(prev, 7) : prev))}
-        onLaunchRaceWeekend={() => {
-          const expired = getExpiredPersonnel(career);
-          if (expired.drivers.length > 0) {
-            setActiveSection(NavSection.DRIVERS);
-            setContractBlockNotice(
-              `Impossibile avviare il GP: contratto scaduto per ${expired.drivers.map((d) => d.name).join(', ')}. Rinnova o promuovi il Terzo Pilota.`
-            );
-            return;
+      {/* Full-Screen Dedicated Section Windows (fixed inset-0 z-50) */}
+      {activeSection === NavSection.INBOX && (
+        <InboxSection
+          career={career}
+          onMarkRead={handleMarkMailRead}
+          onNavigate={setActiveSection}
+          onClose={() => setActiveSection(NavSection.HOME)}
+        />
+      )}
+
+      {activeSection === NavSection.CAR && (
+        <CarSection
+          career={career}
+          activeTab={carSubTab}
+          onChangeTab={setCarSubTab}
+          onUpdateLivery={handleUpdateLivery}
+          onStartDesign={handleStartDesign}
+          onAssignMechanics={handleAssignMechanics}
+          onSetFactoryPriority={handleSetFactoryPriority}
+          onEquipPart={handleEquipPart}
+          onClose={() => setActiveSection(NavSection.HOME)}
+        />
+      )}
+
+      {activeSection === NavSection.HQ && (
+        <HQSection
+          career={career}
+          onUpgradeBuilding={handleUpgradeBuilding}
+          onClose={() => setActiveSection(NavSection.HOME)}
+        />
+      )}
+
+      {activeSection === NavSection.TEAM && (
+        <TeamSection
+          career={career}
+          onNavigate={setActiveSection}
+          onOpenCarTab={openCarWithTab}
+          onClose={() => setActiveSection(NavSection.HOME)}
+        />
+      )}
+
+      {activeSection === NavSection.DRIVERS && (
+        <DriversSection
+          career={career}
+          onSwapWithReserve={handleSwapWithReserve}
+          onRenewContract={handleRenewContract}
+          onClose={() => setActiveSection(NavSection.HOME)}
+          notice={contractBlockNotice}
+          onDismissNotice={() => setContractBlockNotice(null)}
+        />
+      )}
+
+      {activeSection === NavSection.STAFF && (
+        <StaffSection
+          career={career}
+          onNavigate={setActiveSection}
+          onRenewStaff={handleRenewStaffContract}
+          onClose={() => setActiveSection(NavSection.HOME)}
+          notice={contractBlockNotice}
+          onDismissNotice={() => setContractBlockNotice(null)}
+        />
+      )}
+
+      {activeSection === NavSection.PITCREW && (
+        <PitCrewSection
+          career={career}
+          onUpdatePitCrew={handleUpdatePitCrew}
+          onSwapPitCrewMember={handleSwapPitCrewMember}
+          onClose={() => setActiveSection(NavSection.HOME)}
+        />
+      )}
+
+      {activeSection === NavSection.SCOUTING && (
+        <ScoutingSection
+          career={career}
+          onScoutDriver={handleScoutDriver}
+          onScoutStaff={handleScoutStaff}
+          onHireDriver={handleHireDriver}
+          onHireStaff={handleHireStaff}
+          onClose={() => setActiveSection(NavSection.HOME)}
+        />
+      )}
+
+      {(activeSection === NavSection.FINANCE || activeSection === NavSection.SPONSORS) && (
+        <FinanceSection
+          career={career}
+          viewMode={activeSection === NavSection.SPONSORS ? 'SPONSORS' : 'FINANCE'}
+          onSelectTargetPos={handleSelectTargetPos}
+          onSignSponsor={handleSignSponsor}
+          onClose={() => setActiveSection(NavSection.HOME)}
+        />
+      )}
+
+      {(activeSection === NavSection.STANDINGS ||
+        activeSection === NavSection.CALENDAR ||
+        activeSection === NavSection.GMA ||
+        activeSection === NavSection.CHAMPIONSHIP) && (
+        <ChampionshipSection
+          career={career}
+          initialTab={
+            activeSection === NavSection.CALENDAR
+              ? 'CALENDAR'
+              : activeSection === NavSection.GMA
+                ? 'GMA'
+                : 'STANDINGS'
           }
-          if (expired.staff.length > 0) {
-            setActiveSection(NavSection.STAFF);
-            setContractBlockNotice(
-              `Impossibile avviare il GP: contratto scaduto per ${expired.staff.map((s) => s.name).join(', ')}. Rinnova o ingaggia un sostituto.`
-            );
-            return;
-          }
-          setContractBlockNotice(null);
-          setRaceModalOpen(true);
-        }}
-      />
+          onVoteGma={handleVoteGma}
+          onClose={() => setActiveSection(NavSection.HOME)}
+        />
+      )}
 
       {/* Complete Race Weekend & 3D Broadcast Modal */}
       {raceModalOpen && (

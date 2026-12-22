@@ -2,14 +2,25 @@ import { Compass, FileSignature, UserCheck, Wrench } from 'lucide-react';
 import { CareerState, NavSection } from '../../types/game';
 import { calculatePitStopMetrics, formatMoney, getPlayerDrivers, getPlayerTeam } from '../../utils/careerEngine';
 import DriverAvatar from '../DriverAvatar';
+import FullscreenSectionShell from '../FullscreenSectionShell';
 
 interface StaffSectionProps {
   career: CareerState;
   onNavigate: (section: NavSection) => void;
   onRenewStaff?: (staffId: string, newSalary: number, newRaces: number, bonusCost: number) => void;
+  onClose: () => void;
+  notice?: string | null;
+  onDismissNotice?: () => void;
 }
 
-export default function StaffSection({ career, onNavigate, onRenewStaff }: StaffSectionProps) {
+export default function StaffSection({
+  career,
+  onNavigate,
+  onRenewStaff,
+  onClose,
+  notice,
+  onDismissNotice,
+}: StaffSectionProps) {
   const team = getPlayerTeam(career);
   const { starter1, starter2 } = getPlayerDrivers(career);
   const teamStaff = career.staff.filter((s) => s.teamId === career.playerTeamId);
@@ -18,36 +29,46 @@ export default function StaffSection({ career, onNavigate, onRenewStaff }: Staff
   const pitMetrics = calculatePitStopMetrics(career);
 
   return (
-    <div className="w-full h-full flex flex-col gap-3 p-3.5 lg:p-5 overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div>
-          <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none">
-            Staff Tecnico & Ingegneri di Pista
-          </h1>
-          <p className="text-xs text-zinc-300 mt-1">
-            Direzione tecnica del reparto progettazione e ingegneria di pista per le due monoposto.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
+    <FullscreenSectionShell
+      title="Staff Tecnico & Ingegneri"
+      icon={UserCheck}
+      budget={team.budget}
+      backgroundImage="/images/garage-hq.webp"
+      onClose={onClose}
+      headerLeftExtra={
+        <div className="flex items-center gap-1.5">
           <button
             onClick={() => onNavigate(NavSection.PITCREW)}
-            className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-xs font-medium text-zinc-200 flex items-center gap-1.5 cursor-pointer"
+            className="px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-[11px] font-medium text-zinc-200 flex items-center gap-1 cursor-pointer"
           >
-            <Wrench className="w-3.5 h-3.5 text-orange-400" />
-            Vai a Pit Crew ({pitMetrics.estStopTime}s)
+            <Wrench className="w-3 h-3 text-orange-400" />
+            Pit Crew ({pitMetrics.estStopTime}s)
           </button>
           <button
             onClick={() => onNavigate(NavSection.SCOUTING)}
-            className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-zinc-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            className="px-2.5 py-1 rounded bg-orange-500 hover:bg-orange-400 text-zinc-950 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
           >
-            <Compass className="w-3.5 h-3.5" />
+            <Compass className="w-3 h-3" />
             Mercato Tecnici
           </button>
         </div>
-      </div>
+      }
+    >
+      {notice && (
+        <div className="mx-3 mt-2 px-3 py-1.5 rounded-lg bg-rose-950/90 border border-rose-500/60 text-rose-100 text-xs flex items-center justify-between gap-2 shrink-0">
+          <span>{notice}</span>
+          {onDismissNotice && (
+            <button
+              onClick={onDismissNotice}
+              className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+            >
+              OK
+            </button>
+          )}
+        </div>
+      )}
 
-      <div className="flex-1 min-h-0 overflow-y-auto panel-scroll pr-1 space-y-3">
+      <div className="flex-1 min-h-0 overflow-y-auto panel-scroll p-3 space-y-3">
         {chief && (
           <div className="bg-zinc-950/88 border border-white/10 rounded-2xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -203,6 +224,6 @@ export default function StaffSection({ career, onNavigate, onRenewStaff }: Staff
           })}
         </div>
       </div>
-    </div>
+    </FullscreenSectionShell>
   );
 }

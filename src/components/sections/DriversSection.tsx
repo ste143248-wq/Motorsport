@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
-import { ArrowUpDown, Award, Check, FileSignature, Trophy } from 'lucide-react';
+import { ArrowUpDown, Award, Check, FileSignature, Trophy, Users } from 'lucide-react';
 import { CareerState, Driver } from '../../types/game';
 import { formatMoney, getDriverOverall, getPlayerDrivers, getPlayerTeam } from '../../utils/careerEngine';
 import DriverAvatar from '../DriverAvatar';
+import FullscreenSectionShell from '../FullscreenSectionShell';
 
 interface DriversSectionProps {
   career: CareerState;
   onSwapWithReserve: (starterSlot: 1 | 2) => void;
   onRenewContract: (driverId: string, newSalary: number, newRaces: number, bonusCost: number) => void;
+  onClose: () => void;
+  notice?: string | null;
+  onDismissNotice?: () => void;
 }
 
 const ATTR_LABELS: Array<{ key: keyof Driver['attributes']; label: string }> = [
@@ -26,6 +30,9 @@ export default function DriversSection({
   career,
   onSwapWithReserve,
   onRenewContract,
+  onClose,
+  notice,
+  onDismissNotice,
 }: DriversSectionProps) {
   const team = getPlayerTeam(career);
   const { starter1, starter2, reserve } = getPlayerDrivers(career);
@@ -50,26 +57,41 @@ export default function DriversSection({
   const bonusCost = Math.round(offerSalary * 0.6);
 
   return (
-    <div className="w-full h-full flex flex-col gap-3 p-3.5 lg:p-5 overflow-hidden">
-      <div className="flex items-center justify-between shrink-0">
-        <div>
-          <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none">
-            Piloti & Negoziazione Contratti
-          </h1>
-          <p className="text-xs text-zinc-300 mt-1">
-            Pilota 1, Pilota 2 & Terzo Pilota affiancati · 9 Attributi Tecnici (1–20) e Rinnovo Diretto
-          </p>
-        </div>
-        {signedNotice && (
-          <div className="px-3 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-xs text-emerald-300 flex items-center gap-1.5">
-            <Check className="w-3.5 h-3.5" />
+    <FullscreenSectionShell
+      title="Piloti & Contratti"
+      icon={Users}
+      budget={team.budget}
+      backgroundImage="/images/garage-hq.webp"
+      onClose={onClose}
+      headerRightExtra={
+        signedNotice ? (
+          <div className="px-2.5 py-0.5 rounded bg-emerald-600/20 border border-emerald-500/40 text-[11px] text-emerald-300 flex items-center gap-1">
+            <Check className="w-3 h-3" />
             {signedNotice}
           </div>
-        )}
-      </div>
+        ) : (
+          <span className="text-[11px] text-zinc-400">
+            Pilota 1, Pilota 2 & Terzo Pilota · 9 Attributi Tecnici
+          </span>
+        )
+      }
+    >
+      {notice && (
+        <div className="mx-3 mt-2 px-3 py-1.5 rounded-lg bg-rose-950/90 border border-rose-500/60 text-rose-100 text-xs flex items-center justify-between gap-2 shrink-0">
+          <span>{notice}</span>
+          {onDismissNotice && (
+            <button
+              onClick={onDismissNotice}
+              className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+            >
+              OK
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Main Split: 3 Side-by-Side Driver Cards (8 cols) + Right Negotiation Panel (4 cols) */}
-      <div className="flex-1 min-h-0 grid grid-cols-12 gap-3">
+      <div className="flex-1 min-h-0 p-3 grid grid-cols-12 gap-3 overflow-hidden">
         {/* 3 Side-by-Side Driver Cards */}
         <div className="col-span-12 lg:col-span-8 min-h-0 overflow-y-auto panel-scroll pr-1 grid grid-cols-1 md:grid-cols-3 gap-2.5">
           {teamDrivers.map((d) => {
@@ -326,6 +348,6 @@ export default function DriversSection({
           )}
         </div>
       </div>
-    </div>
+    </FullscreenSectionShell>
   );
 }

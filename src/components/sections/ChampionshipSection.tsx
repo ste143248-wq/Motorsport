@@ -2,17 +2,20 @@ import { useEffect, useState } from 'react';
 import { Calendar, Check, Scale, Trophy, X } from 'lucide-react';
 import { CareerState, SeriesTier } from '../../types/game';
 import { getPlayerTeam } from '../../utils/careerEngine';
+import FullscreenSectionShell from '../FullscreenSectionShell';
 
 interface ChampionshipSectionProps {
   career: CareerState;
   initialTab?: 'STANDINGS' | 'CALENDAR' | 'GMA';
   onVoteGma: (ruleId: string, vote: 'FOR' | 'AGAINST' | 'ABSTAIN') => void;
+  onClose: () => void;
 }
 
 export default function ChampionshipSection({
   career,
   initialTab = 'STANDINGS',
   onVoteGma,
+  onClose,
 }: ChampionshipSectionProps) {
   const playerTeam = getPlayerTeam(career);
   const [selectedTier, setSelectedTier] = useState<SeriesTier>(playerTeam.tier);
@@ -36,41 +39,43 @@ export default function ChampionshipSection({
 
   const calendarCircuitIds = career.calendars[selectedTier];
 
-  return (
-    <div className="w-full h-full flex flex-col gap-3 p-3.5 lg:p-5 overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div>
-          <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none">
-            {subTab === 'STANDINGS'
-              ? 'Classifiche Campionati'
-              : subTab === 'CALENDAR'
-                ? 'Calendario Gran Premi'
-                : 'Assemblea Regolamenti GMA'}
-          </h1>
-          <p className="text-xs text-zinc-300 mt-1">
-            Promozioni e Retrocessioni attive · Punti Voto GMA disponibili: {playerTeam.gmaVotePoints}
-          </p>
-        </div>
+  const headerTitle =
+    subTab === 'STANDINGS'
+      ? 'Classifiche Campionati'
+      : subTab === 'CALENDAR'
+        ? 'Calendario Gran Premi'
+        : 'Assemblea GMA';
 
+  const headerIcon =
+    subTab === 'CALENDAR' ? Calendar : subTab === 'GMA' ? Scale : Trophy;
+
+  return (
+    <FullscreenSectionShell
+      title={headerTitle}
+      icon={headerIcon}
+      budget={playerTeam.budget}
+      backgroundImage="/images/menu-bg.webp"
+      onClose={onClose}
+      headerLeftExtra={
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 p-1 bg-zinc-950/92 border border-white/10 rounded-xl">
+          <div className="flex items-center gap-1 bg-zinc-900/90 border border-white/10 rounded-lg p-0.5">
             {([
               { id: 'STANDINGS', label: 'Classifiche', icon: Trophy },
               { id: 'CALENDAR', label: 'Calendario', icon: Calendar },
-              { id: 'GMA', label: 'Votazioni GMA', icon: Scale },
+              { id: 'GMA', label: 'GMA', icon: Scale },
             ] as const).map((t) => {
               const Icon = t.icon;
               return (
                 <button
                   key={t.id}
                   onClick={() => setSubTab(t.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                  className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
                     subTab === t.id
                       ? 'bg-orange-500 text-zinc-950 font-semibold'
                       : 'text-zinc-300 hover:text-white'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className="w-3 h-3" />
                   {t.label}
                 </button>
               );
@@ -78,13 +83,13 @@ export default function ChampionshipSection({
           </div>
 
           {subTab !== 'GMA' && (
-            <div className="flex items-center gap-1 p-1 bg-zinc-950/92 border border-white/10 rounded-xl">
+            <div className="flex items-center gap-0.5 bg-zinc-900/90 border border-white/10 rounded-lg p-0.5">
               {([SeriesTier.WMC, SeriesTier.APSC, SeriesTier.ERS] as SeriesTier[]).map((tier) => (
                 <button
                   key={tier}
                   onClick={() => setSelectedTier(tier)}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                    selectedTier === tier ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-white'
+                  className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                    selectedTier === tier ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-white'
                   }`}
                 >
                   {tier}
@@ -93,8 +98,14 @@ export default function ChampionshipSection({
             </div>
           )}
         </div>
-      </div>
-
+      }
+      headerRightExtra={
+        <span className="text-[11px] text-zinc-300 font-mono-tabular whitespace-nowrap">
+          Voti GMA: <strong className="text-orange-400">{playerTeam.gmaVotePoints}</strong>
+        </span>
+      }
+    >
+      <div className="flex-1 min-h-0 p-3 flex flex-col overflow-hidden">
       {/* STANDINGS */}
       {subTab === 'STANDINGS' && (
         <div className="flex-1 min-h-0 grid grid-cols-12 gap-3">
@@ -321,6 +332,7 @@ export default function ChampionshipSection({
           </div>
         </div>
       )}
-    </div>
+      </div>
+    </FullscreenSectionShell>
   );
 }
