@@ -569,18 +569,14 @@ const _targetQuat = new THREE.Quaternion();
 const _sampleFront = new THREE.Vector3();
 const _sampleRear = new THREE.Vector3();
 
-// Precomputed broadcast camera offsets from angle & distance specs
-const P_CAM_DIST = 13.5;
-const P_CAM_HEIGHT = 5.4;
-const P_CAM_ANGLE_RAD = (52 * Math.PI) / 180;
-const P_CAM_OFFSET_X = Math.cos(P_CAM_ANGLE_RAD) * P_CAM_DIST;
-const P_CAM_OFFSET_Z = Math.sin(P_CAM_ANGLE_RAD) * P_CAM_DIST;
+// Calibrated broadcast camera constants (tangent-relative rear 3/4 angles)
+const P_CAM_DIST = 11.5;
+const P_CAM_HEIGHT = 4.4;
+const P_CAM_ANGLE_RAD = (35 * Math.PI) / 180;
 
-const MEDIA_CAM_DIST = 28.0;
-const MEDIA_CAM_HEIGHT = 16.5;
-const MEDIA_CAM_ANGLE_RAD = (48 * Math.PI) / 180;
-const MEDIA_CAM_OFFSET_X = Math.cos(MEDIA_CAM_ANGLE_RAD) * MEDIA_CAM_DIST;
-const MEDIA_CAM_OFFSET_Z = Math.sin(MEDIA_CAM_ANGLE_RAD) * MEDIA_CAM_DIST;
+const MEDIA_CAM_DIST = 22.0;
+const MEDIA_CAM_HEIGHT = 12.5;
+const MEDIA_CAM_ANGLE_RAD = (42 * Math.PI) / 180;
 
 export default function RaceCircuit3D({
   circuit,
@@ -1545,9 +1541,9 @@ export default function RaceCircuit3D({
           baseFogDensity = Math.min(pal.fog, 0.00038);
           scene.fog = new THREE.FogExp2(fogCol, baseFogDensity);
 
-          // Scale cars realistically inside 12-15m real-world asphalt tracks
-          carHandles.forEach((h) => h.group.scale.setScalar(1.32));
-          scHandle.group.scale.setScalar(1.38);
+          // Proportionally wider track for side-by-side overtakes (0.68x car scale inside real .glb circuits)
+          carHandles.forEach((h) => h.group.scale.setScalar(0.68));
+          scHandle.group.scale.setScalar(0.72);
 
           // Fit overview camera nicely around real road bounding box
           const bSize = new THREE.Vector3();
@@ -1692,6 +1688,7 @@ export default function RaceCircuit3D({
       let activePitPlayerCar: RaceCarTelemetry | null = null;
       let p1Car: RaceCarTelemetry | null = null;
       let p2Car: RaceCarTelemetry | null = null;
+      const carTangents = new Map<string, THREE.Vector3>();
 
       cars.forEach((car, idx) => {
         const handle = carHandles.get(car.driverId);
@@ -1717,25 +1714,36 @@ export default function RaceCircuit3D({
         }
 
         if (car.inPitLane) {
+          const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
+          const stallOffset = car.isPlayer
+            ? car.playerSlot === 1
+              ? 0.54
+              : 0.48
+            : 0.24 + ((gridSlot % 18) / 18) * 0.52;
+          const entryProgress =
+            car.trackProgress >= 0.85
+              ? (car.trackProgress - 0.88) / 0.12
+              : (car.trackProgress + 0.12) / 0.12;
+          const exitProgress = car.trackProgress >= 0.5 ? 0 : car.trackProgress / 0.08;
+          const pNorm =
+            car.pitPhase === 'ENTERING'
+              ? THREE.MathUtils.clamp(0.04 + entryProgress * (stallOffset - 0.04), 0.04, stallOffset)
+              : car.pitPhase === 'EXITING'
+                ? THREE.MathUtils.clamp(stallOffset + exitProgress * (0.96 - stallOffset), stallOffset, 0.96)
+                : stallOffset;
+          const pitT = Math.min(0.96, Math.max(0.04, pNorm));
+
           if (activeGlb) {
-            const pNorm =
-              car.pitPhase === 'ENTERING' ? 0.94 : car.pitPhase === 'STOPPED' ? 0.98 : 0.02;
-            activeCurve.getPoint(pNorm, _pt);
-            activeCurve.getTangent(pNorm, _tan).normalize();
-            _side.crossVectors(_up, _tan).normalize();
-            _carPos.copy(_pt).addScaledVector(_side, 10.5);
-            _sampleFront.copy(_carPos).addScaledVector(_tan, 2.2);
-            _sampleRear.copy(_carPos).addScaledVector(_tan, -2.2);
-            const hC = activeGlb.sampleGroundYNear(_carPos.x, _pt.y, _carPos.z, _pt.y);
-            const hF = activeGlb.sampleGroundYNear(_sampleFront.x, _pt.y, _sampleFront.z, hC);
-            const hR = activeGlb.sampleGroundYNear(_sampleRear.x, _pt.y, _sampleRear.z, hC);
+            activeGlb.pitCurve.getPoint(pitT, _pt);
+            activeGlb.pitCurve.getTangent(pitT, _tan).normalize();
+            _carPos.set(_pt.x, _pt.y, _pt.z);
+            _sampleFront.copy(_carPos).addScaledVector(_tan, 1.8);
+            _sampleRear.copy(_carPos).addScaledVector(_tan, -1.8);
+            const hC = activeGlb.samplePitGroundYNear(_carPos.x, _pt.y, _carPos.z, _pt.y);
+            const hF = activeGlb.samplePitGroundYNear(_sampleFront.x, _pt.y, _sampleFront.z, hC);
+            const hR = activeGlb.samplePitGroundYNear(_sampleRear.x, _pt.y, _sampleRear.z, hC);
             _carPos.y = Math.max(hC, hF, hR) + 0.34;
           } else {
-            const pNorm =
-              car.pitPhase === 'ENTERING' ? 0.22 : car.pitPhase === 'STOPPED' ? 0.5 : 0.78;
-            const jitter =
-              car.pitPhase === 'STOPPED' ? (car.isPlayer ? 0 : ((idx % 4) - 1.5) * 0.14) : 0;
-            const pitT = Math.min(0.96, Math.max(0.04, pNorm + jitter));
             pitCurve.getPoint(pitT, _pt);
             pitCurve.getTangent(pitT, _tan).normalize();
             _carPos.set(_pt.x, Y_CARS, _pt.z);
@@ -1749,11 +1757,11 @@ export default function RaceCircuit3D({
           _tan.add(_nextTan).normalize();
           _side.crossVectors(_up, _tan).normalize();
 
-          // Staggered 2-file grid launch; center racing line during session with smooth overtake lane (-0.58 / +0.58)
+          // Staggered 2-file grid launch (±0.65); center racing line during session with smooth overtake lane
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
           let targetLateral = 0;
           if (curSession === 'RACE' && (!raceStarted || (car.lap === 1 && car.trackProgress < 0.045))) {
-            targetLateral = gridSlot % 2 === 0 ? -0.58 : 0.58;
+            targetLateral = gridSlot % 2 === 0 ? -0.65 : 0.65;
           } else {
             const carAbs = car.lap + car.trackProgress;
             const aheadCar = idx > 0 ? cars[idx - 1] : null;
@@ -1773,7 +1781,7 @@ export default function RaceCircuit3D({
                 laneState = { lane: chosenLane, untilMs: now + 1200 };
                 overtakeLaneMap.set(car.driverId, laneState);
               }
-              targetLateral = laneState.lane * 0.58;
+              targetLateral = laneState.lane * 0.65;
             }
           }
 
@@ -1810,6 +1818,7 @@ export default function RaceCircuit3D({
         }
 
         handle.group.position.copy(_carPos);
+        carTangents.set(car.driverId, _tan.clone());
         _lookTarget.copy(_carPos).add(_tan);
         _lookMat.lookAt(_lookTarget, _carPos, _up);
         _targetQuat.setFromRotationMatrix(_lookMat);
@@ -1870,27 +1879,47 @@ export default function RaceCircuit3D({
         waterMat.roughness = 0.1 + Math.sin(now * 0.0012) * 0.025;
       }
 
-      // 4 Calibrated Broadcast Cameras: P1 / P2 (FOV 38°, d=13.5, h=5.4, 52°), MEDIA (FOV 42°, d=28, h=16.5, 48°), OVERVIEW (FOV 45°, h=85, z+55, fog=0.0005), PIT_ZOOM
+      // 4 Calibrated Broadcast Cameras anchored to exact followed car position + real tangent (car ALWAYS dead-center!)
       const effectiveMode: BroadcastCameraMode =
         curSession === 'RACE' && activePitPlayerCar
           ? 'PIT_ZOOM'
           : cameraModeRef.current;
       let followedObj: THREE.Object3D | null = null;
+      let followedDriverId: string | null = null;
       let targetFov = 38;
+
+      const setFollowCamFromTangent = (
+        obj: THREE.Object3D,
+        drvId: string,
+        dist: number,
+        height: number,
+        angleRad: number
+      ) => {
+        const tan = carTangents.get(drvId) ?? _tan;
+        const backX = -tan.x;
+        const backZ = -tan.z;
+        const lenXZ = Math.hypot(backX, backZ) || 1;
+        const nx = backX / lenXZ;
+        const nz = backZ / lenXZ;
+        const cosA = Math.cos(angleRad);
+        const sinA = Math.sin(angleRad);
+        const offX = (nx * cosA - nz * sinA) * dist;
+        const offZ = (nx * sinA + nz * cosA) * dist;
+        _desiredCamPos.set(obj.position.x + offX, obj.position.y + height, obj.position.z + offZ);
+        _lookTarget.set(obj.position.x, obj.position.y + 0.8, obj.position.z);
+      };
 
       if (effectiveMode === 'PIT_ZOOM') {
         targetFov = 38;
-        const pitTarget = activePitPlayerCar
-          ? carHandles.get((activePitPlayerCar as RaceCarTelemetry).driverId)?.group ?? null
-          : (activeFollowSlotRef.current === 2 && p2Car
-              ? carHandles.get((p2Car as RaceCarTelemetry).driverId)?.group ?? null
-              : p1Car
-                ? carHandles.get((p1Car as RaceCarTelemetry).driverId)?.group ?? null
-                : null);
-        if (pitTarget) {
-          followedObj = pitTarget;
-          _desiredCamPos.copy(pitTarget.position).add(new THREE.Vector3(10, 8.5, 11));
-          _lookTarget.copy(pitTarget.position).add(new THREE.Vector3(0, 0.9, 0));
+        const pitCar =
+          (activePitPlayerCar as RaceCarTelemetry | null) ??
+          (activeFollowSlotRef.current === 2 ? p2Car : p1Car);
+        if (pitCar) {
+          followedDriverId = (pitCar as RaceCarTelemetry).driverId;
+          followedObj = carHandles.get(followedDriverId)?.group ?? null;
+        }
+        if (followedObj && followedDriverId) {
+          setFollowCamFromTangent(followedObj, followedDriverId, 11.0, 5.2, (48 * Math.PI) / 180);
         } else {
           _desiredCamPos.set(22, 16, 22);
           _lookTarget.set(0, 1, 0);
@@ -1898,46 +1927,46 @@ export default function RaceCircuit3D({
       } else if (effectiveMode === 'MEDIA') {
         targetFov = 42;
         const mediaTargetCar = activeFollowSlotRef.current === 2 ? p2Car : p1Car;
-        followedObj = mediaTargetCar
-          ? carHandles.get((mediaTargetCar as RaceCarTelemetry).driverId)?.group ?? null
-          : null;
-        if (followedObj) {
-          _desiredCamPos
-            .copy(followedObj.position)
-            .add(new THREE.Vector3(MEDIA_CAM_OFFSET_X, MEDIA_CAM_HEIGHT, MEDIA_CAM_OFFSET_Z));
-          _lookTarget.copy(followedObj.position).add(new THREE.Vector3(0, 0.8, 0));
+        if (mediaTargetCar) {
+          followedDriverId = (mediaTargetCar as RaceCarTelemetry).driverId;
+          followedObj = carHandles.get(followedDriverId)?.group ?? null;
+        }
+        if (followedObj && followedDriverId) {
+          setFollowCamFromTangent(
+            followedObj,
+            followedDriverId,
+            MEDIA_CAM_DIST,
+            MEDIA_CAM_HEIGHT,
+            MEDIA_CAM_ANGLE_RAD
+          );
         }
       } else if (effectiveMode === 'P1' && p1Car) {
         targetFov = 38;
-        followedObj = carHandles.get((p1Car as RaceCarTelemetry).driverId)?.group ?? null;
-        if (followedObj) {
-          _desiredCamPos
-            .copy(followedObj.position)
-            .add(new THREE.Vector3(P_CAM_OFFSET_X, P_CAM_HEIGHT, P_CAM_OFFSET_Z));
-          _lookTarget.copy(followedObj.position).add(new THREE.Vector3(0, 0.8, 0));
+        followedDriverId = (p1Car as RaceCarTelemetry).driverId;
+        followedObj = carHandles.get(followedDriverId)?.group ?? null;
+        if (followedObj && followedDriverId) {
+          setFollowCamFromTangent(followedObj, followedDriverId, P_CAM_DIST, P_CAM_HEIGHT, P_CAM_ANGLE_RAD);
         }
       } else if (effectiveMode === 'P2' && p2Car) {
         targetFov = 38;
-        followedObj = carHandles.get((p2Car as RaceCarTelemetry).driverId)?.group ?? null;
-        if (followedObj) {
-          _desiredCamPos
-            .copy(followedObj.position)
-            .add(new THREE.Vector3(P_CAM_OFFSET_X, P_CAM_HEIGHT, P_CAM_OFFSET_Z));
-          _lookTarget.copy(followedObj.position).add(new THREE.Vector3(0, 0.8, 0));
+        followedDriverId = (p2Car as RaceCarTelemetry).driverId;
+        followedObj = carHandles.get(followedDriverId)?.group ?? null;
+        if (followedObj && followedDriverId) {
+          setFollowCamFromTangent(followedObj, followedDriverId, P_CAM_DIST, P_CAM_HEIGHT, P_CAM_ANGLE_RAD);
         }
       } else {
         targetFov = 45;
         overviewAngle += frameDelta * 0.03;
         _desiredCamPos.set(
-          overviewCenterX + Math.sin(overviewAngle) * 18,
-          overviewBaseY + 85,
-          overviewCenterZ + 55 + Math.cos(overviewAngle) * 12
+          overviewCenterX + Math.sin(overviewAngle) * 16,
+          overviewBaseY + 75,
+          overviewCenterZ + 45 + Math.cos(overviewAngle) * 10
         );
         _lookTarget.set(overviewCenterX, overviewBaseY, overviewCenterZ);
       }
 
       if (scene.fog instanceof THREE.FogExp2) {
-        const desiredFog = effectiveMode === 'OVERVIEW' ? 0.0005 : baseFogDensity;
+        const desiredFog = effectiveMode === 'OVERVIEW' ? 0.0004 : baseFogDensity;
         if (Math.abs(scene.fog.density - desiredFog) > 0.00001) {
           scene.fog.density = desiredFog;
         }
@@ -1947,11 +1976,16 @@ export default function RaceCircuit3D({
         camera.updateProjectionMatrix();
       }
 
-      // Smooth camera dampening (1 - exp(-6 * delta))
-      const dampAlpha = isSoftwareGl ? 0.35 : 1 - Math.exp(-6.0 * frameDelta);
+      // Smooth camera position follow; lock lookAt directly onto targetCarMesh.position (+0.8 Y) so car stays dead-center!
+      const dampAlpha = isSoftwareGl ? 0.35 : 1 - Math.exp(-7.5 * frameDelta);
       camera.position.lerp(_desiredCamPos, dampAlpha);
-      _currentLook.lerp(_lookTarget, dampAlpha);
-      camera.lookAt(_currentLook);
+      if (followedObj) {
+        camera.lookAt(followedObj.position.x, followedObj.position.y + 0.8, followedObj.position.z);
+        _currentLook.copy(_lookTarget);
+      } else {
+        _currentLook.lerp(_lookTarget, dampAlpha);
+        camera.lookAt(_currentLook);
+      }
 
       // Per-frame tree occlusion raycast: fade blocking crowns to opacity = 0.25 and restore to 1.0 immediately once clear
       if (activeGlb && activeGlb.treeMeshes.length > 0 && followedObj) {

@@ -49,8 +49,11 @@ export interface GlbLoadStatus {
 export interface LoadedGlbTrack {
   root: THREE.Group;
   roadMeshes: THREE.Mesh[];
+  pitMeshes: THREE.Mesh[];
   treeMeshes: THREE.Mesh[];
   curve: THREE.CatmullRomCurve3;
+  pitCurve: THREE.CatmullRomCurve3;
+  usedRealPitLane: boolean;
   splinePoints: [number, number, number][];
   trackLengthMeters: number;
   roadBox: THREE.Box3;
@@ -61,6 +64,7 @@ export interface LoadedGlbTrack {
   direction: 'CW' | 'CCW';
   sampleGroundY: (x: number, z: number, fallbackY: number) => number;
   sampleGroundYNear: (x: number, refY: number, z: number, fallbackY: number) => number;
+  samplePitGroundYNear: (x: number, refY: number, z: number, fallbackY: number) => number;
   dispose: () => void;
 }
 
@@ -696,6 +700,205 @@ export async function loadAndPrepareGlbTrack(
   const trackLengthMeters = finalCurve.getLength();
   const splinePoints: [number, number, number][] = smoothedPts.map((p) => [p.x, p.y, p.z]);
 
+  // Separate scan for upward-facing real pit lane road meshes (normal.y > 0.85, excluding walls/roofs/buildings)
+  const PIT_INCLUDE_RE = /(^|[^a-z])(pit|pitlane|pit_lane|pitroad|pit_road|box)([^a-z]|$)/i;
+  const PIT_EXCLUDE_RE =
+    /(wall|muro|barrier|barriera|fence|rete|roof|tetto|building|edificio|garage|canopy|tent|light|lamp|tree|cone|sign|board|rail|pillar|post|person|crew|car|prop|curb|kerb|sand|gravel|grass|stand|tribune|tower|bridge|gantry|arch)/i;
+
+  const pitMeshes: THREE.Mesh[] = [];
+  const pitHitNormalMat = new THREE.Matrix3();
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const fNorm = new THREE.Vector3();
+  const samplePt = new THREE.Vector3();
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const matNames = getMeshMaterialNames(obj).join(' ');
+    const parentName = obj.parent?.name ?? '';
+    const grandName = obj.parent?.parent?.name ?? '';
+    const haystack = `${obj.name} ${parentName} ${grandName} ${matNames}`;
+    if (!PIT_INCLUDE_RE.test(haystack) || PIT_EXCLUDE_RE.test(haystack)) return;
+
+    const geom = obj.geometry;
+    const posAttr = geom?.getAttribute('position');
+    if (!posAttr || posAttr.count < 3) return;
+
+    const indexAttr = geom.getIndex();
+    const triCount = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(posAttr.count / 3);
+    if (triCount <= 0) return;
+
+    const stride = Math.max(1, Math.floor(triCount / 80));
+    let tested = 0;
+    let upward = 0;
+    pitHitNormalMat.getNormalMatrix(obj.matrixWorld);
+    for (let t = 0; t < triCount && tested < 80; t += stride) {
+      const i0 = indexAttr ? indexAttr.getX(t * 3) : t * 3;
+      const i1 = indexAttr ? indexAttr.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = indexAttr ? indexAttr.getX(t * 3 + 2) : t * 3 + 2;
+      vA.fromBufferAttribute(posAttr, i0).applyMatrix4(obj.matrixWorld);
+      vB.fromBufferAttribute(posAttr, i1).applyMatrix4(obj.matrixWorld);
+      vC.fromBufferAttribute(posAttr, i2).applyMatrix4(obj.matrixWorld);
+      e1.subVectors(vB, vA);
+      e2.subVectors(vC, vA);
+      fNorm.crossVectors(e1, e2);
+      if (fNorm.lengthSq() < 1e-6) continue;
+      fNorm.normalize();
+      tested++;
+      if (fNorm.y > 0.85) upward++;
+    }
+    if (tested > 0 && upward / tested >= 0.45) {
+      pitMeshes.push(obj);
+    }
+  });
+
+  const pitRayTargets = pitMeshes.length > 0 ? [...pitMeshes, ...roadMeshes] : rayTargets;
+  const isPitWalkableHit = (hit: THREE.Intersection): boolean => {
+    if (!hit.face) return true;
+    _hitNormalMat.getNormalMatrix(hit.object.matrixWorld);
+    _tmpNormal.copy(hit.face.normal).applyMatrix3(_hitNormalMat).normalize();
+    return _tmpNormal.y > 0.85;
+  };
+  const samplePitGroundYNear = (x: number, refY: number, z: number, fallbackY: number): number => {
+    _rayOrigin.set(x, refY + 2.5, z);
+    _raycaster.set(_rayOrigin, _down);
+    _raycaster.near = 0.1;
+    _raycaster.far = 6.0;
+    const hits = _raycaster.intersectObjects(pitRayTargets, true);
+    for (let i = 0; i < hits.length; i++) {
+      if (isPitWalkableHit(hits[i])) {
+        return hits[i].point.y;
+      }
+    }
+    return fallbackY;
+  };
+
+  // Build real pitCurve from detected upward pit meshes, or fallback parallel inner straight (u = 0.93 -> 0.05)
+  const startPt = finalCurve.getPoint(0);
+  const startTan = finalCurve.getTangent(0).setY(0).normalize();
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const rightVec = new THREE.Vector3().crossVectors(upVec, startTan).normalize();
+
+  let pitPoints: THREE.Vector3[] = [];
+  let usedRealPitLane = false;
+
+  if (pitMeshes.length > 0) {
+    const collected: { along: number; pt: THREE.Vector3 }[] = [];
+    for (const pm of pitMeshes) {
+      const geom = pm.geometry;
+      const posAttr = geom.getAttribute('position');
+      if (!posAttr) continue;
+      const indexAttr = geom.getIndex();
+      const triCount = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(posAttr.count / 3);
+      const stride = Math.max(1, Math.floor(triCount / 220));
+      for (let t = 0; t < triCount; t += stride) {
+        const i0 = indexAttr ? indexAttr.getX(t * 3) : t * 3;
+        const i1 = indexAttr ? indexAttr.getX(t * 3 + 1) : t * 3 + 1;
+        const i2 = indexAttr ? indexAttr.getX(t * 3 + 2) : t * 3 + 2;
+        vA.fromBufferAttribute(posAttr, i0).applyMatrix4(pm.matrixWorld);
+        vB.fromBufferAttribute(posAttr, i1).applyMatrix4(pm.matrixWorld);
+        vC.fromBufferAttribute(posAttr, i2).applyMatrix4(pm.matrixWorld);
+        e1.subVectors(vB, vA);
+        e2.subVectors(vC, vA);
+        fNorm.crossVectors(e1, e2);
+        if (fNorm.lengthSq() < 1e-6) continue;
+        fNorm.normalize();
+        if (fNorm.y <= 0.85) continue;
+
+        samplePt.copy(vA).add(vB).add(vC).multiplyScalar(1 / 3);
+        const relX = samplePt.x - startPt.x;
+        const relZ = samplePt.z - startPt.z;
+        const along = relX * startTan.x + relZ * startTan.z;
+        const lateral = Math.abs(relX * rightVec.x + relZ * rightVec.z);
+        // Restrict strictly to the pit straight corridor around S/F
+        if (along >= -260 && along <= 260 && lateral >= 4 && lateral <= 60) {
+          collected.push({ along, pt: samplePt.clone() });
+        }
+      }
+    }
+
+    if (collected.length >= 8) {
+      collected.sort((a, b) => a.along - b.along);
+      const minAlong = collected[0].along;
+      const maxAlong = collected[collected.length - 1].along;
+      const span = maxAlong - minAlong;
+      if (span >= 45) {
+        const binCount = 12;
+        const binPts: THREE.Vector3[] = [];
+        for (let b = 0; b < binCount; b++) {
+          const lo = minAlong + (b / binCount) * span;
+          const hi = minAlong + ((b + 1) / binCount) * span;
+          const members = collected.filter((c) => c.along >= lo && (b === binCount - 1 ? c.along <= hi : c.along < hi));
+          if (members.length === 0) continue;
+          const avg = new THREE.Vector3();
+          members.forEach((m) => avg.add(m.pt));
+          avg.divideScalar(members.length);
+          avg.y = samplePitGroundYNear(avg.x, avg.y, avg.z, avg.y);
+          binPts.push(avg);
+        }
+        if (binPts.length >= 4) {
+          pitPoints = binPts;
+          usedRealPitLane = true;
+        }
+      }
+    }
+  }
+
+  // Automatic fallback parallel inner lane along main straight u = 0.93 -> 0.05
+  if (pitPoints.length < 4) {
+    const roadCenter = new THREE.Vector3();
+    roadBox.getCenter(roadCenter);
+    const toCenter = new THREE.Vector3().subVectors(roadCenter, startPt).setY(0);
+    const inwardSign = toCenter.dot(rightVec) >= 0 ? 1 : -1;
+
+    // Pick the safer inner offset where upward asphalt hits exist (never out in grass behind fences)
+    const candidateOffsets = [6.5, 9.0, 5.2];
+    let bestOffset = inwardSign * 6.0;
+    let bestHits = -1;
+    for (const sign of [inwardSign, -inwardSign]) {
+      for (const mag of candidateOffsets) {
+        let hitsFound = 0;
+        for (const uTest of [0.95, 0.98, 0.0, 0.02]) {
+          const pT = finalCurve.getPoint(uTest);
+          const tT = finalCurve.getTangent(uTest).setY(0).normalize();
+          const sT = new THREE.Vector3().crossVectors(upVec, tT).normalize();
+          const tx = pT.x + sT.x * sign * mag;
+          const tz = pT.z + sT.z * sign * mag;
+          const hy = sampleGroundYNear(tx, pT.y, tz, -99999);
+          if (hy > -9999 && Math.abs(hy - pT.y) < 1.8) hitsFound++;
+        }
+        if (hitsFound > bestHits) {
+          bestHits = hitsFound;
+          bestOffset = sign * mag;
+        }
+      }
+    }
+
+    const totalFallbackPts = 14;
+    for (let i = 0; i < totalFallbackPts; i++) {
+      const f = i / (totalFallbackPts - 1);
+      // Span smoothly from u = 0.93 -> 1.00/0.00 -> 0.05
+      const rawU = (0.93 + f * 0.12) % 1;
+      const pT = finalCurve.getPoint(rawU);
+      const tT = finalCurve.getTangent(rawU).setY(0).normalize();
+      const sT = new THREE.Vector3().crossVectors(upVec, tT).normalize();
+      // Taper cleanly in/out at both ends of the pit lane
+      const taper = Math.sin(Math.min(1, Math.max(0, f)) * Math.PI);
+      const lat = bestOffset * (0.25 + 0.75 * taper);
+      const px = pT.x + sT.x * lat;
+      const pz = pT.z + sT.z * lat;
+      const py = sampleGroundYNear(px, pT.y, pz, pT.y);
+      pitPoints.push(new THREE.Vector3(px, py, pz));
+    }
+  }
+
+  const pitCurve = new THREE.CatmullRomCurve3(pitPoints, false, 'catmullrom', 0.4);
+  pitCurve.arcLengthDivisions = 800;
+  pitCurve.updateArcLengths();
+
   optimizeGlbMaterials(root, quality, maxAnisotropy);
 
   onStatus({
@@ -711,8 +914,11 @@ export async function loadAndPrepareGlbTrack(
   return {
     root,
     roadMeshes,
+    pitMeshes,
     treeMeshes,
     curve: finalCurve,
+    pitCurve,
+    usedRealPitLane,
     splinePoints,
     trackLengthMeters,
     roadBox,
@@ -723,6 +929,7 @@ export async function loadAndPrepareGlbTrack(
     direction,
     sampleGroundY,
     sampleGroundYNear,
+    samplePitGroundYNear,
     dispose: () => disposeObjectTree(root),
   };
 }

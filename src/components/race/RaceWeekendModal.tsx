@@ -242,13 +242,15 @@ export default function RaceWeekendModal({
   if (!carsInitializedRef.current) {
     carsInitializedRef.current = true;
     const baseCars = createInitialRaceCars(career, weekend, qualiCompound);
-    // Spread cars smoothly around the circuit for immediate live Practice lapping
-    carsRef.current = baseCars.map((c, idx) => ({
+    // Start Practice 3D & Qualifying 3D with cars parked inside the real pit stalls
+    carsRef.current = baseCars.map((c) => ({
       ...c,
-      trackProgress: (idx * 0.048) % 1,
+      inPitLane: true,
+      pitPhase: 'STOPPED',
+      trackProgress: 0,
       smoothLateral: 0,
       currentSpeed: 0,
-      speedKmh: 220,
+      speedKmh: 0,
       lap: 1,
     }));
   }
@@ -265,6 +267,8 @@ export default function RaceWeekendModal({
   const [cameraMode, setCameraMode] = useState<BroadcastCameraMode>('P1');
   const [activeFollowSlot, setActiveFollowSlot] = useState<1 | 2>(1);
   const [isCircuitReady, setIsCircuitReady] = useState(false);
+  const [sessionChoice, setSessionChoice] = useState<'PRACTICE' | 'QUALIFYING' | null>('PRACTICE');
+  const [setupModalSlot, setSetupModalSlot] = useState<1 | 2 | null>(null);
   const [currentWeather, setCurrentWeather] = useState<WeatherCondition>(weekend.forecast[0]);
   const [safetyCarLaps, setSafetyCarLaps] = useState(0);
   const [leaderLap, setLeaderLap] = useState(1);
@@ -435,12 +439,15 @@ export default function RaceWeekendModal({
 
   const resetCarsForTrackSession = (compound: TireCompound) => {
     const baseCars = createInitialRaceCars(career, weekend, compound);
-    carsRef.current = baseCars.map((c, idx) => ({
+    // Start Practice 3D & Qualifying 3D with cars stationary in the garage stalls
+    carsRef.current = baseCars.map((c) => ({
       ...c,
-      trackProgress: (idx * 0.048) % 1,
+      inPitLane: true,
+      pitPhase: 'STOPPED',
+      trackProgress: 0,
       smoothLateral: 0,
       currentSpeed: 0,
-      speedKmh: 220,
+      speedKmh: 0,
       lap: 1,
     }));
     setHudTick((t) => t + 1);
@@ -452,15 +459,42 @@ export default function RaceWeekendModal({
     resetCarsForTrackSession(qualiCompound);
     setP1Panel(null);
     setP2Panel(null);
+    setSetupModalSlot(null);
     setRaceSpeed(1);
     setPhase('QUALIFYING');
+    setSessionChoice('QUALIFYING');
   };
 
   const enterPractice = () => {
+    resetCarsForTrackSession(qualiCompound);
     setP1Panel(null);
     setP2Panel(null);
+    setSetupModalSlot(null);
     setRaceSpeed(1);
     setPhase('PRACTICE');
+    setSessionChoice('PRACTICE');
+  };
+
+  const sendCarOutFromBox = (slot: 1 | 2) => {
+    updatePlayerCar(slot, (c) => ({
+      ...c,
+      inPitLane: true,
+      pitPhase: 'EXITING',
+      trackProgress: 0.01,
+      currentSpeed: 12,
+      speedKmh: 80,
+    }));
+  };
+
+  const callCarToBoxImmediate = (slot: 1 | 2) => {
+    updatePlayerCar(slot, (c) => ({
+      ...c,
+      inPitLane: true,
+      pitPhase: 'STOPPED',
+      trackProgress: 0,
+      currentSpeed: 0,
+      speedKmh: 0,
+    }));
   };
 
   const startRace3D = () => {
@@ -481,6 +515,8 @@ export default function RaceWeekendModal({
     setActiveFollowSlot(1);
     setP1Panel(null);
     setP2Panel(null);
+    setSetupModalSlot(null);
+    setSessionChoice(null);
     setStartLights({ lit: 0, started: false });
     setPhase('RACE_3D');
   };
@@ -621,21 +657,14 @@ export default function RaceWeekendModal({
     const toggle = (tab: Exclude<DriverPanelTab, null>) =>
       setOpenPanel(openPanel === tab ? null : tab);
     const slotSetup = slot === 1 ? weekend.driver1Setup : weekend.driver2Setup;
-    const slotIdeal = slot === 1 ? weekend.driver1Ideal : weekend.driver2Ideal;
     const slotFeeling = slot === 1 ? weekend.driver1Knowledge : weekend.driver2Knowledge;
-    const slotFeedback = slot === 1 ? weekend.driver1FeedbackText : weekend.driver2FeedbackText;
     const slotSmiley = getSetupSmiley(slotFeeling);
-    const aeroPct = getParamFeelingPct(slotSetup.downforce, slotIdeal.downforce);
-    const suspPct = getParamFeelingPct(slotSetup.suspension, slotIdeal.suspension);
-    const gearPct = getParamFeelingPct(slotSetup.gearRatio, slotIdeal.gearRatio);
-    const aeroSmiley = getSetupSmiley(aeroPct);
-    const suspSmiley = getSetupSmiley(suspPct);
-    const gearSmiley = getSetupSmiley(gearPct);
+    void slotSetup;
 
     return (
       <div className="relative w-full max-w-[295px]">
         {/* Expandable Popup Panel anchored cleanly ABOVE card (zero overlap!) */}
-        {openPanel && (
+        {openPanel && openPanel !== 'SETUP' && (
           <div
             className={`absolute bottom-full mb-1.5 ${
               alignRight ? 'right-0' : 'left-0'
@@ -649,9 +678,7 @@ export default function RaceWeekendModal({
                   ? 'Box / Pit Stop'
                   : openPanel === 'CONDITION'
                     ? 'Condizione Monoposto'
-                    : openPanel === 'SETUP'
-                      ? 'Assetto Prove Libere'
-                      : 'Strategia Gara'}
+                    : 'Strategia Gara'}
               </span>
               <button
                 onClick={() => setOpenPanel(null)}
@@ -660,144 +687,6 @@ export default function RaceWeekendModal({
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
-
-            {openPanel === 'SETUP' && (
-              <div className="space-y-2.5 text-[10px]">
-                {/* Overall Feeling + Colored Smiley */}
-                <div className={`rounded-lg border px-2.5 py-1.5 flex items-center justify-between ${slotSmiley.badgeClass}`}>
-                  <div className="flex items-center gap-2">
-                    <SmileyIcon icon={slotSmiley.icon} className="w-5 h-5 shrink-0" />
-                    <div>
-                      <div className="font-bold text-[11px] leading-tight">{slotSmiley.label}</div>
-                      <div className="text-[9px] opacity-80 leading-tight">
-                        {slot === 1 ? starter1.name : starter2.name}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="font-display text-xl font-black font-mono-tabular leading-none">
-                    {slotFeeling}%
-                  </div>
-                </div>
-
-                {/* 3 Setup Sliders with Individual Colored Smileys */}
-                {(
-                  [
-                    {
-                      field: 'downforce' as const,
-                      label: 'Aerodinamica',
-                      left: 'Velocità',
-                      right: 'Curva',
-                      val: slotSetup.downforce,
-                      pct: aeroPct,
-                      sm: aeroSmiley,
-                    },
-                    {
-                      field: 'suspension' as const,
-                      label: 'Sospensioni',
-                      left: 'Morbide',
-                      right: 'Rigide',
-                      val: slotSetup.suspension,
-                      pct: suspPct,
-                      sm: suspSmiley,
-                    },
-                    {
-                      field: 'gearRatio' as const,
-                      label: 'Rapporti Cambio',
-                      left: 'Accel.',
-                      right: 'Allungo',
-                      val: slotSetup.gearRatio,
-                      pct: gearPct,
-                      sm: gearSmiley,
-                    },
-                  ] as const
-                ).map((row) => (
-                  <div key={row.field} className="space-y-0.5">
-                    <div className="flex items-center justify-between text-zinc-200">
-                      <span className="font-semibold flex items-center gap-1.5">
-                        <SmileyIcon icon={row.sm.icon} className={`w-3.5 h-3.5 ${row.sm.textClass}`} />
-                        {row.label}
-                      </span>
-                      <span className={`font-mono-tabular font-bold ${row.sm.textClass}`}>
-                        {row.val}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={5}
-                      max={95}
-                      value={row.val}
-                      onChange={(e) => updateSetupSlider(slot, row.field, Number(e.target.value))}
-                      className="w-full accent-rose-500 h-1.5"
-                    />
-                    <div className="flex justify-between text-[8px] text-zinc-500">
-                      <span>{row.left}</span>
-                      <span>{row.right}</span>
-                    </div>
-                  </div>
-                ))}
-
-                {/* 6-Smiley Scale Legend */}
-                <div className="flex items-center justify-between px-1 py-1 rounded bg-zinc-900/90 border border-white/5 text-[8px]">
-                  <span className="flex items-center gap-0.5 text-pink-400">
-                    <Frown className="w-2.5 h-2.5" /> &lt;45
-                  </span>
-                  <span className="flex items-center gap-0.5 text-amber-300">
-                    <Meh className="w-2.5 h-2.5" /> 45-64
-                  </span>
-                  <span className="flex items-center gap-0.5 text-lime-300">
-                    <Smile className="w-2.5 h-2.5" /> 65-79
-                  </span>
-                  <span className="flex items-center gap-0.5 text-emerald-400">
-                    <Smile className="w-2.5 h-2.5" /> 80-92
-                  </span>
-                  <span className="flex items-center gap-0.5 text-violet-300 font-bold">
-                    <Laugh className="w-2.5 h-2.5" /> 93+
-                  </span>
-                </div>
-
-                {/* Pilot Feedback */}
-                <div className="bg-zinc-900/85 border border-white/10 rounded-lg px-2 py-1.5 text-[9px] text-zinc-300 leading-snug">
-                  <span className="text-zinc-400 font-semibold">Pilota: </span>
-                  {slotFeedback}
-                </div>
-
-                {/* Pit Call / Release Controls */}
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() =>
-                      updatePlayerCar(slot, (c) => ({
-                        ...c,
-                        inPitLane: !c.inPitLane,
-                        pitPhase: !c.inPitLane ? 'STOPPED' : 'NONE',
-                        currentSpeed: !c.inPitLane ? 0 : c.currentSpeed,
-                        speedKmh: !c.inPitLane ? 0 : 180,
-                      }))
-                    }
-                    className={`flex-1 py-1.5 rounded-lg font-bold border cursor-pointer ${
-                      car.inPitLane
-                        ? 'bg-zinc-800 border-amber-500/60 text-amber-300'
-                        : 'bg-zinc-900 border-white/15 text-zinc-200 hover:bg-zinc-800'
-                    }`}
-                  >
-                    {car.inPitLane ? 'Nei Box' : 'Chiama ai BOX'}
-                  </button>
-                  <button
-                    onClick={() => {
-                      runPracticeStint();
-                      updatePlayerCar(slot, (c) => ({
-                        ...c,
-                        inPitLane: false,
-                        pitPhase: 'NONE',
-                        speedKmh: Math.max(160, c.speedKmh),
-                      }));
-                    }}
-                    className="flex-1 py-1.5 rounded-lg font-bold bg-rose-600 hover:bg-rose-500 text-white cursor-pointer"
-                  >
-                    {car.inPitLane ? 'Manda in Pista' : 'Testa Assetto'}
-                  </button>
-                </div>
-              </div>
-            )}
 
             {openPanel === 'BOX' && (
               <div className="space-y-2.5">
@@ -1115,12 +1004,16 @@ export default function RaceWeekendModal({
 
           {/* 3 Compact MM PC Expand Buttons (Setup in Practice, or Box/Condizione/Strategia in Race/Quali) */}
           <div className="flex items-center gap-1">
-            {phase === 'PRACTICE' ? (
+            {phase === 'PRACTICE' || phase === 'QUALIFYING' ? (
               <>
                 <button
-                  onClick={() => toggle('SETUP')}
+                  onClick={() => {
+                    setActiveFollowSlot(slot);
+                    setOpenPanel(null);
+                    setSetupModalSlot(slot);
+                  }}
                   className={`flex-1 min-w-0 px-1.5 py-1 rounded-md text-[10px] font-bold cursor-pointer border whitespace-nowrap flex items-center justify-center gap-1 ${
-                    openPanel === 'SETUP'
+                    setupModalSlot === slot
                       ? 'bg-violet-600 border-violet-400 text-white'
                       : slotSmiley.badgeClass
                   }`}
@@ -1129,22 +1022,20 @@ export default function RaceWeekendModal({
                   <span>Assetto {slotFeeling}%</span>
                 </button>
                 <button
-                  onClick={() =>
-                    updatePlayerCar(slot, (c) => ({
-                      ...c,
-                      inPitLane: !c.inPitLane,
-                      pitPhase: !c.inPitLane ? 'STOPPED' : 'NONE',
-                      currentSpeed: !c.inPitLane ? 0 : c.currentSpeed,
-                      speedKmh: !c.inPitLane ? 0 : 180,
-                    }))
-                  }
+                  onClick={() => {
+                    if (car.inPitLane && car.pitPhase === 'STOPPED') {
+                      sendCarOutFromBox(slot);
+                    } else {
+                      callCarToBoxImmediate(slot);
+                    }
+                  }}
                   className={`px-2.5 py-1 rounded-md text-[10px] font-bold cursor-pointer border whitespace-nowrap ${
-                    car.inPitLane
-                      ? 'bg-amber-600/35 border-amber-500 text-amber-200'
+                    car.inPitLane && car.pitPhase === 'STOPPED'
+                      ? 'bg-emerald-600/35 border-emerald-500 text-emerald-200'
                       : 'bg-zinc-900 border-white/10 text-zinc-200 hover:bg-zinc-800'
                   }`}
                 >
-                  {car.inPitLane ? 'Esci Box' : 'BOX'}
+                  {car.inPitLane && car.pitPhase === 'STOPPED' ? 'Esci Box' : 'BOX'}
                 </button>
               </>
             ) : (
@@ -1780,6 +1671,332 @@ export default function RaceWeekendModal({
           {renderDriverCard(2, p2Car, p2Panel, setP2Panel, true)}
         </div>
       </div>
+
+      {/* PRE-SESSION CHOICE MODAL (Practice & Qualifying: ENTRA IN PISTA 3D vs SIMULA SESSIONE) */}
+      {sessionChoice && (
+        <div className="fixed inset-0 z-50 bg-slate-950/92 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-[#0d1118] border border-white/15 shadow-2xl p-6 flex flex-col gap-5 text-center">
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-[0.2em] text-rose-400">
+              <span>{sessionChoice === 'PRACTICE' ? '1. Prove Libere' : '2. Qualifiche Ufficiali'}</span>
+              <button
+                onClick={onAbortToHQ}
+                className="text-zinc-400 hover:text-white tracking-normal normal-case font-semibold cursor-pointer"
+              >
+                Torna in Sede
+              </button>
+            </div>
+
+            <div>
+              <h2 className="font-display text-3xl font-black text-white leading-tight">
+                {circuit.name}
+              </h2>
+              <div className="text-xs text-zinc-400 mt-1 flex items-center justify-center gap-2">
+                <span>{circuit.country}</span>
+                <span>·</span>
+                <span>{circuit.laps} Giri</span>
+                <span>·</span>
+                <span>{weatherLabel(currentWeather)}</span>
+              </div>
+            </div>
+
+            <svg
+              viewBox={`0 0 ${minimapData.size} ${minimapData.size}`}
+              className="w-36 h-28 mx-auto rounded-xl bg-zinc-950/90 border border-white/10 p-2"
+            >
+              <path
+                d={minimapData.pathD}
+                fill="none"
+                stroke="#3f3f46"
+                strokeWidth={6}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+              />
+              <path
+                d={minimapData.pathD}
+                fill="none"
+                stroke="#f43f5e"
+                strokeWidth={2.2}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+              />
+              <circle cx={minimapData.sfPt.x} cy={minimapData.sfPt.y} r={3.5} fill="#ffffff" />
+            </svg>
+
+            <div className="text-xs text-zinc-300">
+              {sessionChoice === 'PRACTICE'
+                ? 'Scegli se entrare subito ai box in 3D per regolare gli assetti oppure simulare le Prove Libere.'
+                : 'Scegli se scendere in pista ai box in 3D oppure simulare subito la griglia di partenza.'}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                onClick={() => {
+                  resetCarsForTrackSession(qualiCompound);
+                  setRaceSpeed(1);
+                  setCameraMode('P1');
+                  setActiveFollowSlot(1);
+                  setSessionChoice(null);
+                }}
+                className="py-3.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-display font-black text-sm tracking-wide cursor-pointer flex items-center justify-center gap-2 shadow-lg"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                ENTRA IN PISTA (3D)
+              </button>
+              <button
+                onClick={() => {
+                  if (sessionChoice === 'PRACTICE') {
+                    simulatePractice();
+                    runQualifying();
+                    resetCarsForTrackSession(qualiCompound);
+                    setPhase('QUALIFYING');
+                    setSessionChoice('QUALIFYING');
+                  } else {
+                    runQualifying();
+                    setSessionChoice(null);
+                  }
+                }}
+                className="py-3.5 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-display font-black text-sm tracking-wide cursor-pointer flex items-center justify-center gap-2 shadow-lg"
+              >
+                <Sparkles className="w-4 h-4" />
+                SIMULA SESSIONE
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* FULLSCREEN ASSETTO MODAL (fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md) */}
+      {setupModalSlot !== null &&
+        (() => {
+          const activeSlot = setupModalSlot;
+          const activeDriver = activeSlot === 1 ? starter1 : starter2;
+          const activeCar = activeSlot === 1 ? p1Car : p2Car;
+          const setup = activeSlot === 1 ? weekend.driver1Setup : weekend.driver2Setup;
+          const ideal = activeSlot === 1 ? weekend.driver1Ideal : weekend.driver2Ideal;
+          const feeling = activeSlot === 1 ? weekend.driver1Knowledge : weekend.driver2Knowledge;
+          const feedback = activeSlot === 1 ? weekend.driver1FeedbackText : weekend.driver2FeedbackText;
+          const overallSmiley = getSetupSmiley(feeling);
+          const aeroPct = getParamFeelingPct(setup.downforce, ideal.downforce);
+          const suspPct = getParamFeelingPct(setup.suspension, ideal.suspension);
+          const gearPct = getParamFeelingPct(setup.gearRatio, ideal.gearRatio);
+          const aeroSm = getSetupSmiley(aeroPct);
+          const suspSm = getSetupSmiley(suspPct);
+          const gearSm = getSetupSmiley(gearPct);
+          const inBoxNow = Boolean(activeCar?.inPitLane && activeCar.pitPhase === 'STOPPED');
+
+          return (
+            <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex flex-col p-4 sm:p-6 overflow-y-auto">
+              <div className="w-full max-w-3xl mx-auto flex-1 flex flex-col justify-between gap-4">
+                {/* Header: Title + Pilota 1 / Pilota 2 Quick Selector + Red Close Button */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-widest text-rose-400">
+                      Box & Telemetria Assetto · {circuit.name}
+                    </div>
+                    <h2 className="font-display text-2xl font-black text-white leading-tight">
+                      {activeDriver.name}
+                    </h2>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="bg-zinc-900 border border-white/15 rounded-xl p-1 flex items-center gap-1">
+                      <button
+                        onClick={() => {
+                          setSetupModalSlot(1);
+                          setActiveFollowSlot(1);
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                          activeSlot === 1
+                            ? 'bg-orange-500 text-zinc-950'
+                            : 'text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        Pilota 1 · {starter1.shortName}
+                      </button>
+                      <button
+                        onClick={() => {
+                          setSetupModalSlot(2);
+                          setActiveFollowSlot(2);
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                          activeSlot === 2
+                            ? 'bg-sky-500 text-zinc-950'
+                            : 'text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        Pilota 2 · {starter2.shortName}
+                      </button>
+                    </div>
+
+                    <button
+                      onClick={() => setSetupModalSlot(null)}
+                      aria-label="Chiudi pannello assetto"
+                      className="w-10 h-10 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-lg flex items-center justify-center cursor-pointer shadow-lg shrink-0"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+
+                {/* Overall Feeling Card */}
+                <div
+                  className={`rounded-2xl border px-5 py-3.5 flex items-center justify-between gap-4 ${overallSmiley.badgeClass}`}
+                >
+                  <div className="flex items-center gap-3">
+                    <SmileyIcon icon={overallSmiley.icon} className="w-10 h-10 shrink-0" />
+                    <div>
+                      <div className="font-display text-xl font-black leading-tight">
+                        {overallSmiley.label}
+                      </div>
+                      <div className="text-xs opacity-85">
+                        Feeling complessivo monoposto · Target ottimale 93–100%
+                      </div>
+                    </div>
+                  </div>
+                  <div className="font-display text-4xl font-black font-mono-tabular leading-none">
+                    {feeling}%
+                  </div>
+                </div>
+
+                {/* 3 Full-Width Sliders (Zero Clipping) */}
+                <div className="space-y-4 bg-zinc-900/75 border border-white/10 rounded-2xl p-4 sm:p-5">
+                  {(
+                    [
+                      {
+                        field: 'downforce' as const,
+                        label: 'Aerodinamica',
+                        left: 'Velocità massima',
+                        right: 'Carico in curva',
+                        val: setup.downforce,
+                        sm: aeroSm,
+                      },
+                      {
+                        field: 'suspension' as const,
+                        label: 'Sospensioni',
+                        left: 'Morbide (cordoli)',
+                        right: 'Rigide (reattive)',
+                        val: setup.suspension,
+                        sm: suspSm,
+                      },
+                      {
+                        field: 'gearRatio' as const,
+                        label: 'Rapporti Cambio',
+                        left: 'Accelerazione',
+                        right: 'Allungo massimo',
+                        val: setup.gearRatio,
+                        sm: gearSm,
+                      },
+                    ] as const
+                  ).map((row) => (
+                    <div key={row.field} className="space-y-1.5">
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="font-bold text-white flex items-center gap-2">
+                          <SmileyIcon icon={row.sm.icon} className={`w-5 h-5 ${row.sm.textClass}`} />
+                          <span>{row.label}</span>
+                          <span className={`text-[11px] font-semibold ${row.sm.textClass}`}>
+                            ({row.sm.label})
+                          </span>
+                        </span>
+                        <span className={`font-mono-tabular font-black text-base ${row.sm.textClass}`}>
+                          {row.val}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={95}
+                        value={row.val}
+                        onChange={(e) => updateSetupSlider(activeSlot, row.field, Number(e.target.value))}
+                        className="w-full accent-rose-500 h-2.5 cursor-pointer"
+                      />
+                      <div className="flex justify-between text-[11px] text-zinc-400">
+                        <span>{row.left}</span>
+                        <span>{row.right}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* 5-Smiley Color Legend */}
+                <div className="grid grid-cols-5 gap-2 text-center text-[11px]">
+                  <div className="rounded-xl bg-pink-950/60 border border-pink-500/40 text-pink-300 py-2 px-1 flex flex-col items-center gap-0.5">
+                    <Frown className="w-4 h-4" />
+                    <span className="font-bold">&lt;45%</span>
+                    <span className="text-[10px] opacity-85">Rosa</span>
+                  </div>
+                  <div className="rounded-xl bg-amber-950/60 border border-amber-500/40 text-amber-300 py-2 px-1 flex flex-col items-center gap-0.5">
+                    <Meh className="w-4 h-4" />
+                    <span className="font-bold">45-64%</span>
+                    <span className="text-[10px] opacity-85">Gialla</span>
+                  </div>
+                  <div className="rounded-xl bg-lime-950/60 border border-lime-500/40 text-lime-300 py-2 px-1 flex flex-col items-center gap-0.5">
+                    <Smile className="w-4 h-4" />
+                    <span className="font-bold">65-79%</span>
+                    <span className="text-[10px] opacity-85">Verde Chiara</span>
+                  </div>
+                  <div className="rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 py-2 px-1 flex flex-col items-center gap-0.5">
+                    <Smile className="w-4 h-4" />
+                    <span className="font-bold">80-92%</span>
+                    <span className="text-[10px] opacity-85">Verde Scura</span>
+                  </div>
+                  <div className="rounded-xl bg-violet-950/75 border border-violet-400/60 text-violet-200 py-2 px-1 flex flex-col items-center gap-0.5">
+                    <Laugh className="w-4 h-4" />
+                    <span className="font-bold">93+%</span>
+                    <span className="text-[10px] opacity-90">Viola</span>
+                  </div>
+                </div>
+
+                {/* Pilot Textual Feedback */}
+                <div className="bg-zinc-900/90 border border-white/10 rounded-2xl px-4 py-3 text-sm text-zinc-200">
+                  <span className="text-zinc-400 font-bold">Feedback Pilota: </span>
+                  {feedback}
+                </div>
+
+                {/* Footer Actions */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/10">
+                  <button
+                    onClick={() => {
+                      if (inBoxNow) {
+                        sendCarOutFromBox(activeSlot);
+                      } else {
+                        callCarToBoxImmediate(activeSlot);
+                      }
+                    }}
+                    className={`px-4 py-2.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                      inBoxNow
+                        ? 'bg-zinc-800 border-amber-500/60 text-amber-300'
+                        : 'bg-zinc-900 border-white/15 text-zinc-200 hover:bg-zinc-800'
+                    }`}
+                  >
+                    {inBoxNow ? 'Stato: Fermo ai Box' : 'Richiama ai Box'}
+                  </button>
+
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      onClick={() => runPracticeStint()}
+                      className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-white/15 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Aggiorna Feedback
+                    </button>
+                    <button
+                      onClick={() => {
+                        runPracticeStint();
+                        sendCarOutFromBox(activeSlot);
+                        setActiveFollowSlot(activeSlot);
+                        setCameraMode(activeSlot === 1 ? 'P1' : 'P2');
+                        setSetupModalSlot(null);
+                      }}
+                      className="px-6 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-display font-black text-sm tracking-wide cursor-pointer flex items-center gap-2 shadow-lg"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      MANDA IN PISTA
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
     </div>
   );
 }
