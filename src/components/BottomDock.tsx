@@ -9,6 +9,7 @@ import {
   Home,
   Mail,
   Shield,
+  Target,
   Trophy,
   UserCheck,
   Users,
@@ -28,6 +29,7 @@ interface BottomDockProps {
   onSelectSection: (section: NavSection) => void;
   onAdvanceWeek: () => void;
   onLaunchRaceWeekend: () => void;
+  onOpenSeasonObjectiveModal?: () => void;
 }
 
 const DOCK_TABS: Array<{
@@ -56,11 +58,13 @@ export default function BottomDock({
   onSelectSection,
   onAdvanceWeek,
   onLaunchRaceWeekend,
+  onOpenSeasonObjectiveModal,
 }: BottomDockProps) {
   const unreadCount = career.inbox.filter((m) => !m.read).length;
   const pendingActionCount = getPendingActionMails(career).length;
   const freeSponsorSlots = getFreeSponsorSlotsCount(career);
   const raceReady = isRaceWeekReady(career);
+  const needsSeasonBudget = career.seasonBudgetClaimed === false;
 
   return (
     <nav className="relative z-30 h-12 w-full bg-zinc-950/95 border-t border-white/10 flex items-stretch justify-between shrink-0 select-none">
@@ -115,7 +119,19 @@ export default function BottomDock({
 
       {/* Pinned Prominent Primary CTA Button */}
       <div className="shrink-0 flex items-stretch border-l border-white/10">
-        {pendingActionCount > 0 ? (
+        {needsSeasonBudget ? (
+          <button
+            onClick={() =>
+              onOpenSeasonObjectiveModal
+                ? onOpenSeasonObjectiveModal()
+                : onSelectSection(NavSection.INBOX)
+            }
+            className="px-4 sm:px-5 bg-amber-400 hover:bg-amber-300 text-zinc-950 font-display text-xs sm:text-sm font-extrabold tracking-wide flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+          >
+            <Target className="w-4 h-4 shrink-0" />
+            <span>SCEGLI OBIETTIVO STAGIONALE</span>
+          </button>
+        ) : pendingActionCount > 0 ? (
           <button
             onClick={() => onSelectSection(NavSection.INBOX)}
             className="px-4 sm:px-5 bg-rose-600 hover:bg-rose-500 text-white font-display text-sm sm:text-base font-bold tracking-wide flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap"

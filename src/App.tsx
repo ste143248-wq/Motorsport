@@ -3,6 +3,7 @@ import { RotateCw } from 'lucide-react';
 import BottomDock from './components/BottomDock';
 import MainMenu from './components/MainMenu';
 import PreSeasonSetupScreen from './components/PreSeasonSetupScreen';
+import SeasonObjectiveModal from './components/SeasonObjectiveModal';
 import TopBar from './components/TopBar';
 import RaceWeekendModal from './components/race/RaceWeekendModal';
 import CarSection, { CarSubTab, StartDesignPayload } from './components/sections/CarSection';
@@ -59,6 +60,7 @@ export default function App() {
   const [carSubTab, setCarSubTab] = useState<CarSubTab>('DESIGN');
   const [raceModalOpen, setRaceModalOpen] = useState(false);
   const [contractBlockNotice, setContractBlockNotice] = useState<string | null>(null);
+  const [seasonObjectiveModalOpen, setSeasonObjectiveModalOpen] = useState(false);
 
   // Auto-save active career to localStorage
   useEffect(() => {
@@ -67,6 +69,13 @@ export default function App() {
       setSavedCareer(career);
     }
   }, [career]);
+
+  // Automatically open Chairman Season Budget selector at the start of every season when unclaimed
+  useEffect(() => {
+    if (career && career.seasonBudgetClaimed === false && !career.pendingPreSeasonSetup) {
+      setSeasonObjectiveModalOpen(true);
+    }
+  }, [career?.season, career?.seasonBudgetClaimed, career?.pendingPreSeasonSetup]);
 
   const handleStartNewCareer = (payload: {
     teamId: string;
@@ -789,14 +798,23 @@ export default function App() {
             career={career}
             activeSection={activeSection}
             onSelectSection={setActiveSection}
+            onOpenSeasonObjectiveModal={() => setSeasonObjectiveModalOpen(true)}
             onAdvanceWeek={() =>
               setCareer((prev) => {
                 if (!prev) return prev;
+                if (prev.seasonBudgetClaimed === false) {
+                  setSeasonObjectiveModalOpen(true);
+                  return prev;
+                }
                 if (getPendingActionMails(prev).length > 0) return prev;
                 return advanceCareerDays(prev, 7);
               })
             }
             onLaunchRaceWeekend={() => {
+              if (career.seasonBudgetClaimed === false) {
+                setSeasonObjectiveModalOpen(true);
+                return;
+              }
               if (getPendingActionMails(career).length > 0) {
                 setActiveSection(NavSection.INBOX);
                 return;
@@ -820,6 +838,22 @@ export default function App() {
               setRaceModalOpen(true);
             }}
           />
+
+          {seasonObjectiveModalOpen && career.seasonBudgetClaimed === false && (
+            <SeasonObjectiveModal
+              career={career}
+              onConfirm={(targetPos) => {
+                const mailId =
+                  career.inbox.find((m) => m.actionKind === 'SEASON_OBJECTIVE')?.id ??
+                  `mail_obj_s${career.season}`;
+                setCareer((prev) =>
+                  prev ? confirmSeasonObjective(prev, mailId, targetPos) : prev
+                );
+                setSeasonObjectiveModalOpen(false);
+              }}
+              onClose={() => setSeasonObjectiveModalOpen(false)}
+            />
+          )}
         </>
       )}
 

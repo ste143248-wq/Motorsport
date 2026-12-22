@@ -222,7 +222,11 @@ export function loadCareer(): CareerState | null {
     if (migrated.seasonObjectiveConfirmed === undefined) {
       const hasStarted = migrated.currentRoundIndex > 0 || migrated.day > 1;
       if (hasStarted) {
-        migrated = { ...migrated, seasonObjectiveConfirmed: true };
+        migrated = {
+          ...migrated,
+          seasonObjectiveConfirmed: true,
+          seasonBudgetClaimed: migrated.seasonBudgetClaimed ?? true,
+        };
       } else {
         const hasObjectiveMail = migrated.inbox.some((m) => m.actionKind === 'SEASON_OBJECTIVE');
         const playerTeam = getPlayerTeam(migrated);
@@ -235,7 +239,7 @@ export function loadCareer(): CareerState | null {
                 role: 'Proprietà',
                 category: 'PRESIDENTE' as const,
                 subject: `Obiettivo Stagionale & Mandato · ${playerTeam.name}`,
-                body: `Il consiglio ti chiede di confermare l'obiettivo costruttori per la Stagione ${migrated.season} in ${playerTeam.tier}. Una volta confermato, riceverai subito il relativo bonus di inizio stagione sul budget.`,
+                body: `Il consiglio ti chiede di confermare l'obiettivo costruttori per la Stagione ${migrated.season} in ${playerTeam.tier}. Una volta confermato, riceverai subito il relativo Budget Stagionale Presidente sul saldo della scuderia.`,
                 day: migrated.day,
                 read: false,
                 requiresAction: true,
@@ -247,9 +251,56 @@ export function loadCareer(): CareerState | null {
         migrated = {
           ...migrated,
           seasonObjectiveConfirmed: false,
+          seasonBudgetClaimed: false,
           inbox: nextInbox,
         };
       }
+    } else if (migrated.seasonBudgetClaimed === undefined) {
+      migrated = {
+        ...migrated,
+        seasonBudgetClaimed: Boolean(migrated.seasonObjectiveConfirmed),
+      };
+    }
+    // Backfill explicit upfrontBonus & objectiveType/objectiveLabel on existing saved sponsors
+    const playerTier = getPlayerTeam(migrated).tier;
+    const freshPool = createSponsorPoolForTier(playerTier);
+    const poolById = new Map(freshPool.map((o) => [o.id, o]));
+    let sponsorPatched = false;
+    const nextAvailSponsors = migrated.availableSponsors.map((o) => {
+      const ref = poolById.get(o.id);
+      if (ref && (o.objectiveLabel === undefined || o.upfrontBonus === undefined)) {
+        sponsorPatched = true;
+        return {
+          ...o,
+          upfrontBonus: o.upfrontBonus ?? ref.upfrontBonus ?? 0,
+          objectiveType: o.objectiveType ?? ref.objectiveType,
+          objectiveLabel: o.objectiveLabel ?? ref.objectiveLabel,
+        };
+      }
+      return o;
+    });
+    const nextActiveSponsors = migrated.sponsors.map((sp) => {
+      const ref = poolById.get(sp.offer.id);
+      if (ref && (sp.offer.objectiveLabel === undefined || sp.offer.upfrontBonus === undefined)) {
+        sponsorPatched = true;
+        return {
+          ...sp,
+          offer: {
+            ...sp.offer,
+            upfrontBonus: sp.offer.upfrontBonus ?? ref.upfrontBonus ?? 0,
+            objectiveType: sp.offer.objectiveType ?? ref.objectiveType,
+            objectiveLabel: sp.offer.objectiveLabel ?? ref.objectiveLabel,
+          },
+        };
+      }
+      return sp;
+    });
+    if (sponsorPatched) {
+      migrated = {
+        ...migrated,
+        availableSponsors: nextAvailSponsors,
+        sponsors: nextActiveSponsors,
+      };
     }
     const existingIds = new Set(migrated.drivers.map((d) => d.id));
     const missingScouts = createExtraScoutDrivers().filter((d) => !existingIds.has(d.id));
@@ -975,6 +1026,10 @@ export function applyPostRaceResults(
   // Award points to Player Tier
   let p1Pos = 20;
   let p2Pos = 20;
+  let p1DriverId = '';
+  let p2DriverId = '';
+  let p1Retired = false;
+  let p2Retired = false;
   let p1Name = 'Pilota 1';
   let p2Name = 'Pilota 2';
 
@@ -1000,9 +1055,13 @@ export function applyPostRaceResults(
     }
     if (car.isPlayer && car.playerSlot === 1) {
       p1Pos = pos;
+      p1DriverId = car.driverId;
+      p1Retired = Boolean(car.retired);
       p1Name = car.driverName;
     } else if (car.isPlayer && car.playerSlot === 2) {
       p2Pos = pos;
+      p2DriverId = car.driverId;
+      p2Retired = Boolean(car.retired);
       p2Name = car.driverName;
     }
   });
@@ -1076,14 +1135,31 @@ export function applyPostRaceResults(
   // Finances settlement (1:1 scaled per category: Fixed Sponsors, Bonus Target Sponsors, Tour Box, GP Prize + GMA TV Rights)
   const playerEcon = getTierEconomyScale(playerTeam.tier);
   const bestPlayerPos = Math.min(p1Pos, p2Pos);
+  const gridOrder = next.activeRaceWeekend?.gridOrder ?? [];
+  const p1QualiPos = p1DriverId ? gridOrder.indexOf(p1DriverId) + 1 : 20;
+  const p2QualiPos = p2DriverId ? gridOrder.indexOf(p2DriverId) + 1 : 20;
+  const validQualis = [p1QualiPos, p2QualiPos].filter((p) => p > 0);
+  const bestQualiPos = validQualis.length > 0 ? Math.min(...validQualis) : bestPlayerPos;
+  const bothInPoints = !p1Retired && !p2Retired && p1Pos <= 10 && p2Pos <= 10;
+
   let sponsorFixedIncome = 0;
   let sponsorBonusIncome = 0;
 
   next.sponsors = next.sponsors
     .map((sp) => {
       sponsorFixedIncome += sp.offer.fixedPerRace;
-      if (sp.offer.kind === 'BONUS' && sp.offer.targetPosition !== null && bestPlayerPos <= sp.offer.targetPosition) {
-        sponsorBonusIncome += sp.offer.bonusAmount;
+      if (sp.offer.kind === 'BONUS') {
+        const objType = sp.offer.objectiveType ?? 'RACE_POS';
+        const targetPos = sp.offer.targetPosition ?? 10;
+        const met =
+          objType === 'BOTH_POINTS'
+            ? bothInPoints
+            : objType === 'QUALI_POS'
+              ? bestQualiPos <= targetPos
+              : bestPlayerPos <= targetPos;
+        if (met) {
+          sponsorBonusIncome += sp.offer.bonusAmount;
+        }
       }
       return { ...sp, racesRemaining: sp.racesRemaining - 1 };
     })
@@ -1611,6 +1687,7 @@ export function applyPreSeasonSetup(
 
   next.pendingPreSeasonSetup = false;
   next.seasonObjectiveConfirmed = false;
+  next.seasonBudgetClaimed = false;
   next.chassis = profile;
   next.seasonLedger = freshLedger;
   next.lastRaceLedger = null;
@@ -1663,37 +1740,46 @@ export interface SeasonObjectiveOption {
   bonusGrant: number;
 }
 
-export function getSeasonObjectiveOptions(tier: SeriesTier): SeasonObjectiveOption[] {
-  const base = getTierEconomyScale(tier).chairmanBudgets[0];
-  const r50k = (v: number) => Math.round(v / 50_000) * 50_000;
+export function getSponsorObjectiveText(offer: SponsorOffer): string {
+  if (offer.kind === 'FIXED') return 'Garantito ogni GP';
+  if (offer.objectiveLabel) return offer.objectiveLabel;
+  if (offer.objectiveType === 'BOTH_POINTS') return 'Entrambe le auto a punti';
+  if (offer.objectiveType === 'QUALI_POS') return `Qualifica Top ${offer.targetPosition ?? 10}`;
+  const pos = offer.targetPosition ?? 10;
+  if (pos === 1) return 'Vittoria (1° Posto)';
+  if (pos === 3) return 'Podio Top 3';
+  return `${pos}° o meglio in Gara`;
+}
+
+export function getSeasonObjectiveOptions(_tier: SeriesTier): SeasonObjectiveOption[] {
   return [
     {
       targetPos: 9,
-      label: 'Salvezza (Top 9)',
+      label: 'Salvezza (9° Costruttori o meglio)',
       shortLabel: 'Top 9',
-      description: 'Obiettivo prudente per proteggere la categoria e costruire il progetto.',
-      bonusGrant: r50k(base * 0.05),
+      description: 'Obiettivo prudente per proteggere la categoria e consolidare le finanze.',
+      bonusGrant: 2_500_000,
     },
     {
       targetPos: 6,
-      label: 'Metà Classifica (Top 6)',
+      label: 'Metà Classifica (6° Costruttori o meglio)',
       shortLabel: 'Top 6',
-      description: 'Traguardo equilibrato con ottimo margine di crescita economica.',
-      bonusGrant: r50k(base * 0.1),
+      description: 'Traguardo equilibrato con un solido stanziamento iniziale dal Presidente.',
+      bonusGrant: 4_000_000,
     },
     {
       targetPos: 3,
-      label: 'Podio (Top 3)',
+      label: 'Podio Costruttori (3° o meglio)',
       shortLabel: 'Top 3',
-      description: 'Ambizione da vertice con bonus immediato sostanzioso dal Presidente.',
-      bonusGrant: r50k(base * 0.18),
+      description: 'Ambizione da vertice con forte anticipo di cassa per lo sviluppo.',
+      bonusGrant: 6_000_000,
     },
     {
       targetPos: 1,
-      label: 'Titolo (1°)',
+      label: 'Titolo Mondiale (1° Costruttori)',
       shortLabel: '1° Posto',
-      description: 'Piena fiducia della proprietà per puntare direttamente al campionato.',
-      bonusGrant: r50k(base * 0.26),
+      description: 'Massima fiducia della proprietà per puntare direttamente al titolo.',
+      bonusGrant: 8_500_000,
     },
   ];
 }
@@ -1711,7 +1797,7 @@ export function confirmSeasonObjective(
   mailId: string,
   targetPos: number
 ): CareerState {
-  if (state.seasonObjectiveConfirmed) return state;
+  if (state.seasonBudgetClaimed || state.seasonObjectiveConfirmed) return state;
   const playerTeam = getPlayerTeam(state);
   const options = getSeasonObjectiveOptions(playerTeam.tier);
   const chosen = options.find((o) => o.targetPos === targetPos) ?? options[1];
@@ -1720,6 +1806,7 @@ export function confirmSeasonObjective(
   return {
     ...state,
     seasonObjectiveConfirmed: true,
+    seasonBudgetClaimed: true,
     teams: state.teams.map((t) =>
       t.id === state.playerTeamId
         ? {
@@ -1743,7 +1830,7 @@ export function confirmSeasonObjective(
             read: true,
             actionTaken: true,
             resolvedChoiceLabel: `${chosen.label} · +${formatMoney(chosen.bonusGrant)}`,
-            body: `${m.body}\n\nObiettivo confermato: ${chosen.label}. Il Presidente ha accreditato immediatamente +${formatMoney(chosen.bonusGrant)} sul budget della scuderia.`,
+            body: `${m.body}\n\nObiettivo confermato: ${chosen.label}. Il Presidente ha accreditato immediatamente +${formatMoney(chosen.bonusGrant)} sul saldo della scuderia (Budget Stagionale Presidente).`,
           }
         : m
     ),

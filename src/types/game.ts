@@ -204,6 +204,8 @@ export interface SponsorOffer {
   upfrontBonus?: number;
   bonusAmount: number;
   targetPosition: number | null; // e.g., <= 10, <= 5, <= 3, 1
+  objectiveType?: 'RACE_POS' | 'QUALI_POS' | 'BOTH_POINTS';
+  objectiveLabel?: string;
   racesDuration: number;
   minHospitalityLevel: number;
   minMarketability?: number;
@@ -401,6 +403,7 @@ export interface CareerState {
   currentRoundIndex: number; // index into current tier's calendar
   pendingPreSeasonSetup?: boolean;
   seasonObjectiveConfirmed?: boolean;
+  seasonBudgetClaimed?: boolean;
   playerTeamId: string;
   teams: Team[];
   drivers: Driver[];

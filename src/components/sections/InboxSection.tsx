@@ -59,7 +59,8 @@ export default function InboxSection({
     Boolean(selectedMail) &&
     selectedMail!.actionKind === 'SEASON_OBJECTIVE' &&
     !selectedMail!.actionTaken &&
-    !career.seasonObjectiveConfirmed;
+    !career.seasonObjectiveConfirmed &&
+    !career.seasonBudgetClaimed;
 
   return (
     <FullscreenSectionShell

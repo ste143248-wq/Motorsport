@@ -7,6 +7,7 @@ import {
   formatMoney,
   getPlayerTeam,
   getSeasonLedger,
+  getSponsorObjectiveText,
   getTeamCommercialAppeal,
 } from '../../utils/careerEngine';
 import FullscreenSectionShell from '../FullscreenSectionShell';
@@ -80,7 +81,7 @@ export default function FinanceSection({
 
   const incomeRows = [
     {
-      label: 'Budget Presidente',
+      label: 'Budget Stagionale Presidente',
       perGp: 0,
       season: seasonLedger.income.chairmanBudget,
     },
@@ -198,27 +199,36 @@ export default function FinanceSection({
         </div>
 
         {sp ? (
-          <div className="flex items-baseline justify-between gap-2 min-w-0">
-            <div className="text-xs font-bold text-white truncate">{sp.offer.name}</div>
-            <div className="text-[11px] font-mono-tabular shrink-0 flex items-center gap-1.5">
-              {sp.offer.kind === 'FIXED' ? (
-                <span className="text-emerald-400 font-semibold">
-                  +{formatMoney(sp.offer.fixedPerRace)}/GP
-                </span>
-              ) : (
-                <>
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex items-baseline justify-between gap-2 min-w-0">
+              <div className="text-xs font-bold text-white truncate">{sp.offer.name}</div>
+              <div className="text-[11px] font-mono-tabular shrink-0">
+                {sp.offer.kind === 'FIXED' ? (
+                  <span className="text-emerald-400 font-semibold">
+                    +{formatMoney(sp.offer.fixedPerRace)}/GP
+                  </span>
+                ) : (
                   <span className="text-amber-300 font-semibold">
                     +{formatMoney(sp.offer.bonusAmount)}/GP
                   </span>
-                  <span className="text-[10px] font-sans text-amber-200/80 hidden xl:inline">
-                    Top {sp.offer.targetPosition}
-                  </span>
-                </>
-              )}
+                )}
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-1.5 text-[10px] leading-tight">
+              <span className="text-sky-300 font-mono-tabular shrink-0">
+                Firma: {(sp.offer.upfrontBonus ?? 0) > 0 ? `+${formatMoney(sp.offer.upfrontBonus!)}` : '€0'}
+              </span>
+              <span
+                className={`truncate ${
+                  sp.offer.kind === 'FIXED' ? 'text-zinc-400' : 'text-amber-200 font-semibold'
+                }`}
+              >
+                {getSponsorObjectiveText(sp.offer)}
+              </span>
             </div>
           </div>
         ) : (
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300 leading-tight">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300 leading-tight py-1">
             <Sparkles className="w-3 h-3 shrink-0" />
             <span>Vuoto · Negozia</span>
           </div>
@@ -361,7 +371,7 @@ export default function FinanceSection({
 
                         <div className="bg-zinc-950/80 border border-white/10 rounded-lg px-2 py-1.5 space-y-1 font-mono-tabular">
                           <div className="flex items-center justify-between text-[11px]">
-                            <span className="text-zinc-400 font-sans">Compenso</span>
+                            <span className="text-zinc-400 font-sans">Premio / GP</span>
                             {offer.kind === 'FIXED' ? (
                               <span className="text-emerald-400 font-bold">
                                 +{formatMoney(offer.fixedPerRace)}/GP
@@ -372,24 +382,28 @@ export default function FinanceSection({
                               </span>
                             )}
                           </div>
-                          {(offer.upfrontBonus ?? 0) > 0 && (
-                            <div className="flex items-center justify-between text-[10px]">
-                              <span className="text-zinc-400 font-sans">Firma</span>
-                              <span className="text-sky-300 font-semibold">
-                                +{formatMoney(offer.upfrontBonus!)}
-                              </span>
-                            </div>
-                          )}
-                          <div className="flex items-center justify-between text-[10px] pt-0.5 border-t border-white/5">
-                            <span className="text-zinc-400 font-sans">Obiettivo</span>
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="text-zinc-400 font-sans">Bonus Firma</span>
                             <span
-                              className={`font-sans font-semibold truncate ml-1 ${
+                              className={
+                                (offer.upfrontBonus ?? 0) > 0
+                                  ? 'text-sky-300 font-bold'
+                                  : 'text-zinc-400'
+                              }
+                            >
+                              {(offer.upfrontBonus ?? 0) > 0
+                                ? `+${formatMoney(offer.upfrontBonus!)}`
+                                : '€0'}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] pt-0.5 border-t border-white/5 gap-1">
+                            <span className="text-zinc-400 font-sans shrink-0">Obiettivo</span>
+                            <span
+                              className={`font-sans font-semibold truncate text-right ${
                                 offer.kind === 'FIXED' ? 'text-sky-300' : 'text-amber-300'
                               }`}
                             >
-                              {offer.kind === 'FIXED'
-                                ? 'Garantito'
-                                : `Top ${offer.targetPosition} Gara`}
+                              {getSponsorObjectiveText(offer)}
                             </span>
                           </div>
                         </div>

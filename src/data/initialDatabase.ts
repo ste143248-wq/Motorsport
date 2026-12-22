@@ -1220,6 +1220,7 @@ export function createNewCareer(
     currentRoundIndex: 0,
     pendingPreSeasonSetup: false,
     seasonObjectiveConfirmed: false,
+    seasonBudgetClaimed: false,
     playerTeamId: playerTeam.id,
     teams,
     drivers,
