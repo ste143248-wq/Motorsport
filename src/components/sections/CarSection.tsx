@@ -137,6 +137,14 @@ const TIER_BANDS: TierBandMeta[] = [
   },
 ];
 
+const GRADE_DISPLAY_LABELS: Record<1 | 2 | 3 | 4 | 5, string> = {
+  1: 'Normale',
+  2: 'Buono',
+  3: 'Ottimo',
+  4: 'Epico',
+  5: 'Leggendario',
+};
+
 const PATTERNS: Array<{ id: LiveryPattern; label: string }> = [
   { id: LiveryPattern.STRIPES, label: 'Strisce Racing' },
   { id: LiveryPattern.DIAGONAL, label: 'Bicolore Diagonale' },
@@ -647,41 +655,71 @@ export default function CarSection({
     [designPartType, chiefLastName, chiefSkill, chiefRel, tierDesignMult]
   );
 
-  // Determine which HQ building matches the selected component
-  const partBuildingInfo = useMemo(() => {
-    if (designPartType === PartType.ALETTONE_ANT || designPartType === PartType.ALETTONE_POST) {
+  // Determine which HQ building matches any component category
+  const getPartBuildingInfo = (pt: PartType) => {
+    if (pt === PartType.ALETTONE_ANT || pt === PartType.ALETTONE_POST) {
       return { name: 'Galleria del Vento', lv: windTunnelLv, bonus: (windTunnelLv - 1) * 10 };
     }
-    if (designPartType === PartType.MOTORE || designPartType === PartType.CAMBIO) {
+    if (pt === PartType.MOTORE || pt === PartType.CAMBIO) {
       return { name: 'Centro Telemetria', lv: telemetryLv, bonus: (telemetryLv - 1) * 10 };
     }
     return { name: 'Pista Test', lv: testTrackLv, bonus: (testTrackLv - 1) * 9 };
-  }, [designPartType, windTunnelLv, telemetryLv, testTrackLv]);
+  };
 
-  // Real HQ & Chief Engineer unlock rules per tier
-  const getTierUnlockStatus = (tier: 1 | 2 | 3 | 4 | 5): { unlocked: boolean; reason: string } => {
+  const partBuildingInfo = useMemo(
+    () => getPartBuildingInfo(designPartType),
+    [designPartType, windTunnelLv, telemetryLv, testTrackLv]
+  );
+
+  // Highest completed & produced specLevel for a category in the current season (career.parts resets each season)
+  const getHighestCompletedTierForPart = (pt: PartType): 1 | 2 | 3 | 4 | 5 => {
+    const maxLv = Math.max(
+      1,
+      ...career.parts.filter((p) => p.type === pt).map((p) => p.specLevel)
+    );
+    return Math.min(5, Math.max(1, maxLv)) as 1 | 2 | 3 | 4 | 5;
+  };
+
+  // Real HQ + Chief Engineer + strict sequential progression rules per tier & category
+  const getTierUnlockStatusForPart = (
+    pt: PartType,
+    tier: 1 | 2 | 3 | 4 | 5
+  ): { unlocked: boolean; reason: string; lockKind?: 'HQ' | 'SEQUENCE' } => {
     if (tier === 1) return { unlocked: true, reason: 'Centro Design Lv.1' };
     if (tier === 2) return { unlocked: true, reason: 'Centro Design Lv.1' };
+
+    const bInfo = getPartBuildingInfo(pt);
+    let hqUnlocked = true;
+    let hqReason = '';
     if (tier === 3) {
-      const ok = designCenterLv >= 2 || partBuildingInfo.lv >= 2;
+      hqUnlocked = designCenterLv >= 2 || bInfo.lv >= 2;
+      hqReason = `Richiede Centro Design Lv.2 o ${bInfo.name} Lv.2`;
+    } else if (tier === 4) {
+      hqUnlocked = designCenterLv >= 3 && factoryLv >= 2;
+      hqReason = 'Richiede Centro Design Lv.3 e Fabbrica Lv.2';
+    } else {
+      hqUnlocked = designCenterLv >= 4 || (simulatorLv >= 3 && chiefSkill >= 14);
+      hqReason = 'Richiede Centro Design Lv.4 o Simulatore Lv.3 + Ing. Capo 14';
+    }
+
+    if (!hqUnlocked) {
+      return { unlocked: false, reason: hqReason, lockKind: 'HQ' };
+    }
+
+    const prevTier = (tier - 1) as 1 | 2 | 3 | 4;
+    if (getHighestCompletedTierForPart(pt) < prevTier) {
       return {
-        unlocked: ok,
-        reason: `Richiede Centro Design Lv.2 o ${partBuildingInfo.name} Lv.2`,
+        unlocked: false,
+        reason: `Richiede prima il completamento di un componente ${GRADE_DISPLAY_LABELS[prevTier]}`,
+        lockKind: 'SEQUENCE',
       };
     }
-    if (tier === 4) {
-      const ok = designCenterLv >= 3 && factoryLv >= 2;
-      return {
-        unlocked: ok,
-        reason: 'Richiede Centro Design Lv.3 e Fabbrica Lv.2',
-      };
-    }
-    const ok = designCenterLv >= 4 || (simulatorLv >= 3 && chiefSkill >= 14);
-    return {
-      unlocked: ok,
-      reason: 'Richiede Centro Design Lv.4 o Simulatore Lv.3 + Ing. Capo 14',
-    };
+
+    return { unlocked: true, reason: 'Sbloccato' };
   };
+
+  const getTierUnlockStatus = (tier: 1 | 2 | 3 | 4 | 5) =>
+    getTierUnlockStatusForPart(designPartType, tier);
 
   // Compute aggregated stats for selected elements in the 5-Tier Part Design Screen
   const chosenElements = useMemo(() => {
@@ -689,12 +727,24 @@ export default function CarSection({
     ([1, 2, 3, 4, 5] as const).forEach((tier) => {
       const id = selectedSlots[tier];
       if (!id) return;
-      if (!getTierUnlockStatus(tier).unlocked) return;
+      if (!getTierUnlockStatusForPart(designPartType, tier).unlocked) return;
       const found = tierElementsMap[tier].find((el) => el.id === id);
       if (found) list.push(found);
     });
     return list;
-  }, [selectedSlots, tierElementsMap, designCenterLv, factoryLv, partBuildingInfo.lv, simulatorLv, chiefSkill]);
+  }, [
+    selectedSlots,
+    tierElementsMap,
+    designPartType,
+    career.parts,
+    designCenterLv,
+    factoryLv,
+    windTunnelLv,
+    telemetryLv,
+    testTrackLv,
+    simulatorLv,
+    chiefSkill,
+  ]);
 
   const bestExistingForDesign = Math.max(
     ...career.parts.filter((p) => p.type === designPartType).map((p) => p.performance),
@@ -923,6 +973,13 @@ export default function CarSection({
                 .sort((a, b) => b.performance - a.performance)[0];
               const { tierAvg, tierMax } = getPartBenchmark(pt);
               const spec = PART_DESIGN_SPECS[pt];
+              const highestUnlockedTier = ([5, 4, 3, 2, 1] as const).find(
+                (t) => getTierUnlockStatusForPart(pt, t).unlocked
+              ) ?? 2;
+              const nextSequenceLock = ([3, 4, 5] as const)
+                .map((t) => ({ tier: t, status: getTierUnlockStatusForPart(pt, t) }))
+                .find((entry) => !entry.status.unlocked && entry.status.lockKind === 'SEQUENCE');
+              const highestUnlockedBand = TIER_BANDS.find((b) => b.tier === highestUnlockedTier);
               return (
                 <button
                   key={pt}
@@ -954,9 +1011,26 @@ export default function CarSection({
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between text-[11px] font-mono-tabular text-zinc-400 pt-2 border-t border-white/10">
-                    <span>Media Griglia: {tierAvg}</span>
-                    <span>Leader: {tierMax}</span>
+                  <div className="flex flex-col gap-1.5 pt-2 border-t border-white/10">
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <span className="text-zinc-400">
+                        Sviluppo max:{' '}
+                        <strong className={highestUnlockedBand?.colorText ?? 'text-cyan-400'}>
+                          {GRADE_DISPLAY_LABELS[highestUnlockedTier]}
+                        </strong>
+                      </span>
+                      <span className="font-mono-tabular text-zinc-400 shrink-0">
+                        Media {tierAvg} · Leader {tierMax}
+                      </span>
+                    </div>
+                    {nextSequenceLock && (
+                      <div className="flex items-center gap-1.5 text-[10px] text-amber-300/90 leading-tight">
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span>
+                          {GRADE_DISPLAY_LABELS[nextSequenceLock.tier]}: {nextSequenceLock.status.reason}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </button>
               );
@@ -1010,7 +1084,9 @@ export default function CarSection({
                   className={`rounded-lg border py-1.5 px-2 transition-colors flex items-stretch gap-2 ${
                     unlock.unlocked
                       ? 'bg-zinc-950/90 border-white/10'
-                      : 'bg-zinc-950/55 border-white/5 opacity-75'
+                      : unlock.lockKind === 'SEQUENCE'
+                        ? 'bg-zinc-950/65 border-amber-500/25 opacity-85'
+                        : 'bg-zinc-950/55 border-white/5 opacity-75'
                   }`}
                 >
                   {/* Colored Grade Label on the Left */}
@@ -1081,9 +1157,15 @@ export default function CarSection({
                       })}
                     </div>
                   ) : (
-                    <div className="flex-1 min-w-0 flex items-center gap-1.5 px-2.5 py-1 rounded bg-zinc-900/60 border border-white/5 text-[11px] leading-tight text-zinc-400">
+                    <div
+                      className={`flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 rounded border text-[11px] leading-snug ${
+                        unlock.lockKind === 'SEQUENCE'
+                          ? 'bg-amber-950/35 border-amber-500/30 text-amber-200'
+                          : 'bg-zinc-900/60 border-white/5 text-zinc-400'
+                      }`}
+                    >
                       <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span className="truncate">{unlock.reason}</span>
+                      <span>{unlock.reason}</span>
                     </div>
                   )}
                 </div>
@@ -1260,9 +1342,11 @@ export default function CarSection({
                   disabled={
                     Boolean(career.activeDesignJob) ||
                     chosenElements.length === 0 ||
-                    team.budget < designAggregates.totalCost
+                    team.budget < designAggregates.totalCost ||
+                    !getTierUnlockStatus(designAggregates.highestTier).unlocked
                   }
                   onClick={() => {
+                    if (!getTierUnlockStatus(designAggregates.highestTier).unlocked) return;
                     onStartDesign({
                       type: designPartType,
                       specLevel: designAggregates.highestTier,
@@ -1280,6 +1364,8 @@ export default function CarSection({
                 >
                   {career.activeDesignJob ? (
                     'Progetto Già Attivo'
+                  ) : !getTierUnlockStatus(designAggregates.highestTier).unlocked ? (
+                    'Livello Bloccato'
                   ) : team.budget < designAggregates.totalCost ? (
                     'Budget Insufficiente'
                   ) : (
