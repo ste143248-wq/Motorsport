@@ -95,9 +95,10 @@ export function createInitialRaceCars(
       playerSlot: slot,
       position: pos,
       lap: 1,
-      trackProgress: 0.992 - idx * 0.0048,
-      speedKmh: 225,
-      totalTimeSec: idx * 0.22,
+      trackProgress: -0.005 - idx * 0.0042,
+      smoothLateral: idx % 2 === 0 ? -0.58 : 0.58,
+      speedKmh: 0,
+      totalTimeSec: 0,
       lastLapSec: 0,
       bestLapSec: 0,
       compound: comp,
@@ -121,7 +122,129 @@ export function createInitialRaceCars(
   });
 }
 
-export const BASE_LAP_SECONDS = 78.0;
+export const BASE_LAP_SECONDS = 45.0;
+export const FUEL_LITERS_PER_LAP = 2.15;
+
+export function getTireCompoundWearBase(
+  compound: TireCompound,
+  isWetTrack: boolean
+): number {
+  switch (compound) {
+    case TireCompound.SOFT:
+      return 1.48;
+    case TireCompound.MEDIUM:
+      return 0.95;
+    case TireCompound.HARD:
+      return 0.66;
+    case TireCompound.INTERMEDIATE:
+      return isWetTrack ? 0.92 : 1.65;
+    case TireCompound.WET:
+      return isWetTrack ? 0.78 : 2.1;
+  }
+}
+
+export function getPaceWearMult(paceMode: RaceCarTelemetry['paceMode']): number {
+  if (paceMode === 'ATTACCO') return 1.42;
+  if (paceMode === 'SPINGI') return 1.2;
+  if (paceMode === 'CONSERVATIVO') return 0.72;
+  return 1.0;
+}
+
+export function getEngineFuelMult(engineMode: RaceCarTelemetry['engineMode']): number {
+  if (engineMode === 'SORPASSO') return 1.22;
+  if (engineMode === 'RISPARMIO') return 0.8;
+  return 1.0;
+}
+
+export function estimateFuelTelemetry(
+  car: RaceCarTelemetry,
+  career: CareerState,
+  totalRaceLaps: number
+): {
+  fuelLiters: number;
+  estimatedLaps: number;
+  lapsRemaining: number;
+  deltaLaps: number;
+  status: 'OK' | 'WARN' | 'CRITICAL';
+  barPct: number;
+} {
+  const chassis = getChassisProfile(career);
+  const chassisFuelMult = car.isPlayer
+    ? Math.max(0.8, 1 - (chassis.fuelEfficiency - 3) * 0.07)
+    : 1.0;
+  const burnPerLap = getEngineFuelMult(car.engineMode) * chassisFuelMult;
+  const fuelLiters = Math.max(0, car.fuelLaps * FUEL_LITERS_PER_LAP);
+  const estimatedLaps = Math.max(0, car.fuelLaps / Math.max(0.1, burnPerLap));
+  const lapsRemaining = Math.max(
+    0,
+    totalRaceLaps - (car.lap - 1) - Math.max(0, car.trackProgress)
+  );
+  const deltaLaps = estimatedLaps - lapsRemaining;
+  const status: 'OK' | 'WARN' | 'CRITICAL' =
+    deltaLaps < 0 ? 'CRITICAL' : deltaLaps < 1.0 ? 'WARN' : 'OK';
+  const refCapacity = Math.max(1, Math.min(totalRaceLaps + 1.5, Math.max(lapsRemaining + 2, totalRaceLaps * 0.55)));
+  const barPct = Math.max(0, Math.min(100, (estimatedLaps / refCapacity) * 100));
+  return { fuelLiters, estimatedLaps, lapsRemaining, deltaLaps, status, barPct };
+}
+
+export function estimateTireLifeTelemetry(
+  car: RaceCarTelemetry,
+  career: CareerState,
+  activeWeather: WeatherCondition
+): {
+  wearPct: number;
+  avgRemainingLaps: number;
+  minLaps: number;
+  maxLaps: number;
+  rangeLabel: string;
+  status: 'OK' | 'WARN' | 'CRITICAL';
+} {
+  const circuit = getCurrentCircuit(career);
+  const chassis = getChassisProfile(career);
+  const isWetTrack =
+    activeWeather === WeatherCondition.LIGHT_RAIN ||
+    activeWeather === WeatherCondition.HEAVY_RAIN;
+  const chassisWearMult = car.isPlayer
+    ? Math.max(0.78, 1 - (chassis.tyreWear - 3) * 0.08)
+    : 1.0;
+  const tempWearMult = car.tireTemp > 102 ? 1.18 : car.tireTemp < 65 ? 1.08 : 1.0;
+  const wearPerLap =
+    6.5 *
+    getTireCompoundWearBase(car.compound, isWetTrack) *
+    getPaceWearMult(car.paceMode) *
+    (circuit.keyStats.usuraGomme * 0.3) *
+    chassisWearMult *
+    tempWearMult;
+
+  const wearPct = Math.max(0, Math.min(100, Math.round(car.tireWear)));
+  const usablePct = Math.max(0, car.tireWear - 20);
+  const avgRemainingLaps = usablePct / Math.max(0.5, wearPerLap);
+
+  const rawMin = avgRemainingLaps * 0.88;
+  const rawMax = avgRemainingLaps * 1.12;
+  let minLaps: number;
+  let maxLaps: number;
+  let rangeLabel: string;
+
+  if (car.tireWear <= 20 || avgRemainingLaps < 0.2) {
+    minLaps = 0;
+    maxLaps = 0;
+    rangeLabel = '0 giri';
+  } else if (avgRemainingLaps < 2.5) {
+    minLaps = Math.max(0, Number(rawMin.toFixed(1)));
+    maxLaps = Math.max(minLaps, Number(rawMax.toFixed(1)));
+    rangeLabel = `~${minLaps.toFixed(1)}-${maxLaps.toFixed(1)}g`;
+  } else {
+    minLaps = Math.max(1, Math.floor(rawMin));
+    maxLaps = Math.max(minLaps + 1, Math.ceil(rawMax));
+    rangeLabel = `~${minLaps}-${maxLaps} giri`;
+  }
+
+  const status: 'OK' | 'WARN' | 'CRITICAL' =
+    avgRemainingLaps < 1.5 ? 'CRITICAL' : avgRemainingLaps < 3.0 ? 'WARN' : 'OK';
+
+  return { wearPct, avgRemainingLaps, minLaps, maxLaps, rangeLabel, status };
+}
 
 export function stepRaceSimulationTick(
   cars: RaceCarTelemetry[],
@@ -147,7 +270,7 @@ export function stepRaceSimulationTick(
 
   const topCar = cars.find((c) => !c.retired) ?? cars[0];
   const progressRatio = topCar
-    ? Math.min(0.99, (topCar.lap - 1 + topCar.trackProgress) / circuit.laps)
+    ? Math.max(0, Math.min(0.99, (topCar.lap - 1 + topCar.trackProgress) / circuit.laps))
     : 0;
   const forecastIdx = Math.min(3, Math.floor(progressRatio * 4));
   const activeWeather = forecast[forecastIdx] ?? forecast[0];
@@ -314,32 +437,31 @@ export function stepRaceSimulationTick(
     const cornerMult = getCornerBrakeFactor
       ? Math.max(0.45, Math.min(1.12, getCornerBrakeFactor(car.trackProgress)))
       : 1.0;
-    const deltaProg = (dt / baseLapDuration) * speedFactor * cornerMult;
+    // Progressive standing-start acceleration ramp over the first 2.5 seconds after lights out
+    const launchT = Math.max(0, Math.min(1, simCtx.raceTimeSec / 2.5));
+    const launchRamp = simCtx.raceTimeSec < 2.5 ? launchT * (2 - launchT) : 1.0;
+    const deltaProg = (dt / baseLapDuration) * speedFactor * cornerMult * launchRamp;
     const prevProg = car.trackProgress;
     car.trackProgress += deltaProg;
     car.totalTimeSec += (dt / baseLapDuration) * (baseRealLap / Math.max(0.5, speedFactor));
     car.speedKmh = Math.round(
       Math.max(
-        75,
-        Math.min(342, 302 * speedFactor * (cornerMult / 1.06) + Math.sin(nowMs * 0.003 + car.position) * 8)
+        0,
+        Math.min(
+          342,
+          (302 * speedFactor * (cornerMult / 1.06) + Math.sin(nowMs * 0.003 + car.position) * 8) *
+            launchRamp
+        )
       )
     );
 
     // Tire wear & temp & fuel burn
+    const tempWearMult = car.tireTemp > 102 ? 1.18 : car.tireTemp < 65 ? 1.08 : 1.0;
     const wearRate =
-      (car.compound === TireCompound.SOFT
-        ? 1.48
-        : car.compound === TireCompound.MEDIUM
-          ? 0.95
-          : 0.66) *
-      (car.paceMode === 'ATTACCO'
-        ? 1.42
-        : car.paceMode === 'SPINGI'
-          ? 1.2
-          : car.paceMode === 'CONSERVATIVO'
-            ? 0.72
-            : 1.0) *
-      (circuit.keyStats.usuraGomme * 0.3);
+      getTireCompoundWearBase(car.compound, isWetTrack) *
+      getPaceWearMult(car.paceMode) *
+      (circuit.keyStats.usuraGomme * 0.3) *
+      tempWearMult;
 
     const chassisWearMult = car.isPlayer
       ? Math.max(0.78, 1 - (chassis.tyreWear - 3) * 0.08)
@@ -364,10 +486,7 @@ export function stepRaceSimulationTick(
     }
     car.fuelLaps = Math.max(
       0,
-      car.fuelLaps -
-        deltaProg *
-          (car.engineMode === 'SORPASSO' ? 1.22 : car.engineMode === 'RISPARMIO' ? 0.8 : 1.0) *
-          chassisFuelMult
+      car.fuelLaps - deltaProg * getEngineFuelMult(car.engineMode) * chassisFuelMult
     );
 
     // Immediate Out-of-Fuel DNF

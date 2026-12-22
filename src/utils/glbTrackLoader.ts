@@ -582,7 +582,7 @@ export async function loadAndPrepareGlbTrack(
     if (!hit.face) return true;
     _hitNormalMat.getNormalMatrix(hit.object.matrixWorld);
     _tmpNormal.copy(hit.face.normal).applyMatrix3(_hitNormalMat).normalize();
-    return Math.abs(_tmpNormal.y) > 0.7;
+    return _tmpNormal.y > 0.7;
   };
 
   // Full-column vertical raycaster (used during initial spline snapping onto real asphalt)
@@ -691,6 +691,8 @@ export async function loadAndPrepareGlbTrack(
   }
 
   const finalCurve = new THREE.CatmullRomCurve3(smoothedPts, true, 'catmullrom', 0.45);
+  finalCurve.arcLengthDivisions = 4000;
+  finalCurve.updateArcLengths();
   const trackLengthMeters = finalCurve.getLength();
   const splinePoints: [number, number, number][] = smoothedPts.map((p) => [p.x, p.y, p.z]);
 

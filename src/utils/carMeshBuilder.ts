@@ -442,7 +442,6 @@ export function buildFormulaCar(
       new THREE.Vector3(x, 0.84, -1.94),
     ]);
     const pGeo = trackGeo(new THREE.TubeGeometry(pylonCurve, 10, 0.022, 6, false));
-    pGeo.scale(0.65, 1, 1.8);
     group.add(new THREE.Mesh(pGeo, carbonMaterial));
   });
 

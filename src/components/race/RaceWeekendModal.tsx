@@ -41,7 +41,10 @@ import {
   simulateQualifyingGrid,
 } from '../../utils/careerEngine';
 import {
+  BASE_LAP_SECONDS,
   createInitialRaceCars,
+  estimateFuelTelemetry,
+  estimateTireLifeTelemetry,
   RaceSimulationContext,
 } from '../../utils/raceSimulation';
 import { getTireCompoundColor } from '../../utils/liveryTexture';
@@ -183,6 +186,10 @@ export default function RaceWeekendModal({
   const [finalResults, setFinalResults] = useState<RaceCarTelemetry[]>([]);
   const [p1Panel, setP1Panel] = useState<DriverPanelTab>(null);
   const [p2Panel, setP2Panel] = useState<DriverPanelTab>(null);
+  const [startLights, setStartLights] = useState<{ lit: number; started: boolean }>({
+    lit: 0,
+    started: false,
+  });
 
   // Real GLB track mapping, local Cache API download progress, and device RAM quality selector
   const glbTrack = useMemo(
@@ -357,6 +364,7 @@ export default function RaceWeekendModal({
     setCameraMode('P1');
     setP1Panel(null);
     setP2Panel(null);
+    setStartLights({ lit: 0, started: false });
     setPhase('RACE_3D');
   };
 
@@ -1028,54 +1036,116 @@ export default function RaceWeekendModal({
         )}
 
         {/* Compact MM PC Driver Bar */}
-        <div
-          className={`bg-[#0c0f14]/94 border ${accentBorder} rounded-xl px-2.5 py-2 flex flex-col gap-1.5 shadow-xl`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <div
-                className={`w-7 h-7 rounded-lg ${accentBg} text-white font-display font-black text-sm flex items-center justify-center shrink-0`}
-              >
-                {car.retired ? '—' : car.position}
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-white truncate leading-tight">
-                  {car.shortName}
-                  {car.pitRequested && !car.inPitLane && (
-                    <span className="ml-1.5 text-[9px] text-emerald-400 font-semibold">BOX</span>
-                  )}
-                  {car.inPitLane && (
-                    <span className="ml-1.5 text-[9px] text-amber-400 font-semibold">PIT</span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 text-[10px] font-mono-tabular text-zinc-400 leading-tight mt-0.5">
-                  <span className="flex items-center gap-0.5">
-                    <Fuel className="w-2.5 h-2.5 text-amber-400" />
-                    {car.fuelLaps.toFixed(1)}g
-                  </span>
-                  <span className="flex items-center gap-0.5">
-                    <Gauge className="w-2.5 h-2.5 text-rose-400" />
-                    {Math.round(car.tireTemp)}°
-                  </span>
-                  <span
-                    className={`flex items-center gap-0.5 ${
-                      car.carCondition < 40 ? 'text-rose-400 font-bold' : ''
-                    }`}
-                  >
-                    <Wrench className="w-2.5 h-2.5 text-sky-400" />
-                    {Math.round(car.carCondition)}%
-                  </span>
-                </div>
-              </div>
-            </div>
+        {(() => {
+          const fuelInfo = estimateFuelTelemetry(car, career, circuit.laps);
+          const tireInfo = estimateTireLifeTelemetry(car, career, currentWeather);
+          const fuelBarClass =
+            fuelInfo.status === 'CRITICAL'
+              ? 'bg-rose-500 animate-pulse'
+              : fuelInfo.status === 'WARN'
+                ? 'bg-amber-400'
+                : 'bg-cyan-400';
+          const fuelTextClass =
+            fuelInfo.status === 'CRITICAL'
+              ? 'text-rose-400 font-bold'
+              : fuelInfo.status === 'WARN'
+                ? 'text-amber-300 font-semibold'
+                : 'text-emerald-300';
+          const tireBadgeClass =
+            tireInfo.status === 'CRITICAL'
+              ? 'text-rose-300 border-rose-500/80 bg-rose-950/80'
+              : tireInfo.status === 'WARN'
+                ? 'text-amber-200 border-amber-500/70 bg-amber-950/70'
+                : 'text-zinc-200 border-white/10 bg-zinc-900/90';
+          const deltaStr = `${fuelInfo.deltaLaps >= 0 ? '+' : ''}${fuelInfo.deltaLaps.toFixed(1)}`;
 
+          return (
             <div
-              className="px-2 py-1 rounded-lg text-[11px] font-mono-tabular font-black text-zinc-950 shrink-0"
-              style={{ backgroundColor: getTireCompoundColor(car.compound) }}
+              className={`bg-[#0c0f14]/94 border ${accentBorder} rounded-xl px-2.5 py-2 flex flex-col gap-1.5 shadow-xl`}
             >
-              {compoundShort(car.compound)} {Math.round(car.tireWear)}%
-            </div>
-          </div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div
+                    className={`w-7 h-7 rounded-lg ${accentBg} text-white font-display font-black text-sm flex items-center justify-center shrink-0`}
+                  >
+                    {car.retired ? '—' : car.position}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white truncate leading-tight">
+                      {car.shortName}
+                      {car.pitRequested && !car.inPitLane && (
+                        <span className="ml-1.5 text-[9px] text-emerald-400 font-semibold">BOX</span>
+                      )}
+                      {car.inPitLane && (
+                        <span className="ml-1.5 text-[9px] text-amber-400 font-semibold">PIT</span>
+                      )}
+                      {!car.retired && !car.inPitLane && tireInfo.status === 'CRITICAL' && (
+                        <span className="ml-1.5 px-1 py-0.5 rounded bg-rose-600/90 text-[8px] font-black text-white tracking-tight animate-pulse">
+                          BOX CONSIGLIATO
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 text-[10px] font-mono-tabular text-zinc-400 leading-tight mt-0.5">
+                      <span className="flex items-center gap-0.5">
+                        <Gauge className="w-2.5 h-2.5 text-rose-400" />
+                        {Math.round(car.tireTemp)}°C
+                      </span>
+                      <span
+                        className={`flex items-center gap-0.5 ${
+                          car.carCondition < 40 ? 'text-rose-400 font-bold' : ''
+                        }`}
+                      >
+                        <Wrench className="w-2.5 h-2.5 text-sky-400" />
+                        {Math.round(car.carCondition)}%
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Tire Condition % + Estimated Remaining Laps (MM style) */}
+                <div
+                  className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono-tabular font-bold shrink-0 flex items-center gap-1 ${tireBadgeClass}`}
+                >
+                  <span
+                    className="w-3.5 h-3.5 rounded-full text-[8px] font-black flex items-center justify-center text-zinc-950 shrink-0"
+                    style={{ backgroundColor: getTireCompoundColor(car.compound) }}
+                  >
+                    {compoundShort(car.compound)}
+                  </span>
+                  <span className="whitespace-nowrap">
+                    {tireInfo.wearPct}% <span className="opacity-60">•</span>{' '}
+                    <span
+                      className={
+                        tireInfo.status === 'CRITICAL'
+                          ? 'text-rose-400 font-black'
+                          : tireInfo.status === 'WARN'
+                            ? 'text-amber-300'
+                            : 'text-emerald-300'
+                      }
+                    >
+                      {tireInfo.rangeLabel}
+                    </span>
+                  </span>
+                </div>
+              </div>
+
+              {/* Fuel Liters + Estimated Laps + Delta vs Race End + Visual Bar */}
+              <div className="space-y-0.5">
+                <div className="flex items-center justify-between gap-1 text-[9px] font-mono-tabular leading-none">
+                  <span className="flex items-center gap-1 text-zinc-300">
+                    <Fuel className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                    {fuelInfo.fuelLiters.toFixed(1)} L <span className="text-zinc-500">•</span>{' '}
+                    {fuelInfo.estimatedLaps.toFixed(1)} giri
+                  </span>
+                  <span className={fuelTextClass}>({deltaStr})</span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-zinc-800/90 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${fuelBarClass}`}
+                    style={{ width: `${Math.max(2, fuelInfo.barPct)}%` }}
+                  />
+                </div>
+              </div>
 
           {/* 3 Compact MM PC Expand Buttons (Box (Pit), Condizione, Strategia fully visible) */}
           <div className="flex items-center gap-1">
@@ -1116,6 +1186,8 @@ export default function RaceWeekendModal({
             </button>
           </div>
         </div>
+          );
+        })()}
       </div>
     );
   };
@@ -1140,6 +1212,7 @@ export default function RaceWeekendModal({
           graphicsQuality={graphicsQuality}
           onGlbStatusChange={setGlbStatus}
           onTrackSplineReady={setGlbSplinePoints}
+          onStartLightsChange={(lit, started) => setStartLights({ lit, started })}
         />
       </div>
 
@@ -1169,6 +1242,46 @@ export default function RaceWeekendModal({
                 : `${glbStatus.loadedMB.toFixed(1)} / ${glbStatus.totalMB.toFixed(1)} MB`}
             </span>
             <span>{glbStatus.fromCache ? 'Istantaneo' : 'Cache locale'}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Compact F1 5-Light Starting Gantry Overlay (top-center) */}
+      {!startLights.started && (
+        <div
+          className={`absolute left-1/2 -translate-x-1/2 z-30 pointer-events-none transition-all ${
+            glbStatus.phase === 'CHECKING_CACHE' ||
+            glbStatus.phase === 'DOWNLOADING' ||
+            glbStatus.phase === 'PARSING'
+              ? 'top-[76px]'
+              : 'top-3'
+          }`}
+        >
+          <div className="bg-[#090b10]/94 border border-white/15 rounded-2xl px-4 py-2 shadow-2xl flex flex-col items-center gap-1.5">
+            <div className="flex items-center gap-2.5">
+              {[0, 1, 2, 3, 4].map((idx) => {
+                const isLit = idx < startLights.lit;
+                return (
+                  <div
+                    key={idx}
+                    className={`w-6 h-6 rounded-full border-2 flex items-center justify-center transition-all duration-100 ${
+                      isLit
+                        ? 'bg-red-500 border-red-300 shadow-[0_0_16px_rgba(239,68,68,0.95)]'
+                        : 'bg-zinc-900 border-zinc-700'
+                    }`}
+                  >
+                    <div
+                      className={`w-2.5 h-2.5 rounded-full ${
+                        isLit ? 'bg-red-200' : 'bg-zinc-800'
+                      }`}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+            <div className="text-[9px] font-mono-tabular font-bold uppercase tracking-widest text-zinc-400">
+              {startLights.lit === 5 ? 'Pronti...' : 'Partenza'}
+            </div>
           </div>
         </div>
       )}
@@ -1351,7 +1464,7 @@ export default function RaceWeekendModal({
         <div className="flex-1 min-h-0 panel-scroll overflow-y-auto pt-1 space-y-0.5">
           {liveCars.map((car, idx) => {
             const prog = car.lap + car.trackProgress;
-            const gapSec = Math.max(0, (leaderProgress - prog) * 76);
+            const gapSec = Math.max(0, (leaderProgress - prog) * BASE_LAP_SECONDS);
             const gapLabel = car.retired
               ? 'OUT'
               : car.inPitLane

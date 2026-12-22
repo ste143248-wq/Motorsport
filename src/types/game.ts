@@ -320,6 +320,7 @@ export interface RaceCarTelemetry {
   position: number;
   lap: number;
   trackProgress: number; // 0..1 around spline
+  smoothLateral?: number; // smoothly interpolated lateral offset in meters
   speedKmh: number;
   totalTimeSec: number;
   lastLapSec: number;
