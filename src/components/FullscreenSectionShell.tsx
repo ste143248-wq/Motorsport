@@ -41,38 +41,38 @@ export default function FullscreenSectionShell({
         </>
       )}
 
-      {/* Unified Compact Fullscreen Top Header (h-10 px-4 border-b border-white/10) */}
-      <header className="relative z-10 h-10 px-4 border-b border-white/10 bg-zinc-950/95 flex items-center justify-between gap-3 shrink-0 select-none">
+      {/* Unified Compact Fullscreen Top Header (h-10 px-3 border-b border-white/10) */}
+      <header className="relative z-10 h-10 px-3 border-b border-white/10 bg-zinc-950/95 flex items-center justify-between gap-2 shrink-0 select-none">
         {/* Left: Icon + Section Title + Inline Sub-Tabs */}
-        <div className="flex items-center gap-3 min-w-0 flex-1">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           {onBack && (
             <button
               onClick={onBack}
-              className="px-2 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-[11px] font-semibold text-zinc-200 flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+              className="px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-xs font-semibold text-zinc-200 flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>{backLabel}</span>
             </button>
           )}
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <Icon className="w-4 h-4 text-orange-400 shrink-0" />
-            <h1 className="font-display text-sm sm:text-base font-bold text-white leading-none whitespace-nowrap">
+            <h1 className="font-display text-xs sm:text-sm font-bold text-white leading-none whitespace-nowrap">
               {title}
             </h1>
           </div>
 
           {headerLeftExtra && (
-            <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1 shrink-0">
               {headerLeftExtra}
             </div>
           )}
         </div>
 
         {/* Center/Right: Optional Context + Emerald Balance + Prominent Red Close Button */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           {headerRightExtra && (
-            <div className="hidden md:flex items-center gap-2 text-xs">{headerRightExtra}</div>
+            <div className="hidden lg:flex items-center gap-2 text-xs">{headerRightExtra}</div>
           )}
 
           <div className="flex items-center gap-1.5 bg-zinc-900/90 border border-white/10 rounded-md px-2.5 py-0.5">

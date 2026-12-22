@@ -152,265 +152,285 @@ const PRIORITY_NOTCHES: Array<{ value: 0 | 25 | 50 | 75 | 100; label: string }> 
   { value: 100, label: '100% Affidabilità' },
 ];
 
+interface TierTemplateItem {
+  label: string;
+  isEngineer?: boolean;
+  perfBonus: number;
+  maxPerfBonus: number;
+  relDelta: number;
+  daysDelta: number;
+  riskPoints: number;
+  costMult: number;
+}
+
+interface PartDesignSpec {
+  baseCost: number;
+  baseDays: number;
+  statBonusLabel: string;
+  tiers: Record<1 | 2 | 3 | 4 | 5, [TierTemplateItem, TierTemplateItem, TierTemplateItem, TierTemplateItem]>;
+}
+
+const PART_DESIGN_SPECS: Record<PartType, PartDesignSpec> = {
+  [PartType.MOTORE]: {
+    baseCost: 360000,
+    baseDays: 6,
+    statBonusLabel: 'Velocità Massima',
+    tiers: {
+      1: [
+        { label: 'Pistoni Forgiati', perfBonus: 18, maxPerfBonus: 12, relDelta: 8, daysDelta: 0, riskPoints: 0, costMult: 1.0 },
+        { label: 'Camera Combustione', perfBonus: 24, maxPerfBonus: 16, relDelta: 2, daysDelta: 1, riskPoints: 0, costMult: 1.12 },
+        { label: 'Albero Motore Leggero', perfBonus: 29, maxPerfBonus: 14, relDelta: -5, daysDelta: 0, riskPoints: 0, costMult: 1.18 },
+        { label: 'Taratura Erogazione', isEngineer: true, perfBonus: 22, maxPerfBonus: 18, relDelta: 5, daysDelta: 0, riskPoints: 0, costMult: 1.08 },
+      ],
+      2: [
+        { label: 'Iniezione Diretta', perfBonus: 26, maxPerfBonus: 18, relDelta: 4, daysDelta: 1, riskPoints: 0, costMult: 1.25 },
+        { label: 'Collettori Variabili', perfBonus: 34, maxPerfBonus: 22, relDelta: -5, daysDelta: 1, riskPoints: 0, costMult: 1.36 },
+        { label: 'Mappatura Turbo', perfBonus: 42, maxPerfBonus: 20, relDelta: -10, daysDelta: 1, riskPoints: 1, costMult: 1.32 },
+        { label: 'Recupero Calore', isEngineer: true, perfBonus: 32, maxPerfBonus: 22, relDelta: -2, daysDelta: 1, riskPoints: 0, costMult: 1.4 },
+      ],
+      3: [
+        { label: 'Valvole Pneumatiche', perfBonus: 36, maxPerfBonus: 26, relDelta: 0, daysDelta: 2, riskPoints: 0, costMult: 1.65 },
+        { label: 'Turbina Bassa Inerzia', perfBonus: 41, maxPerfBonus: 32, relDelta: -6, daysDelta: 2, riskPoints: 0, costMult: 1.75 },
+        { label: 'Overboost Qualifica', perfBonus: 49, maxPerfBonus: 28, relDelta: -13, daysDelta: 2, riskPoints: 1, costMult: 1.82 },
+        { label: 'Telemetria Banco', isEngineer: true, perfBonus: 43, maxPerfBonus: 30, relDelta: -4, daysDelta: 2, riskPoints: 0, costMult: 1.88 },
+      ],
+      4: [
+        { label: 'Basamento Magnesio', perfBonus: 48, maxPerfBonus: 32, relDelta: -5, daysDelta: 2, riskPoints: 0, costMult: 2.1 },
+        { label: 'Pre-Camera Accensione', perfBonus: 54, maxPerfBonus: 36, relDelta: -8, daysDelta: 3, riskPoints: 0, costMult: 2.2 },
+        { label: 'Olio Attrito Zero', perfBonus: 65, maxPerfBonus: 30, relDelta: -16, daysDelta: 3, riskPoints: 2, costMult: 2.3 },
+        { label: 'Ciclo Ibrido', isEngineer: true, perfBonus: 55, maxPerfBonus: 35, relDelta: -6, daysDelta: 2, riskPoints: 0, costMult: 2.35 },
+      ],
+      5: [
+        { label: 'Power Unit Spec Q', perfBonus: 66, maxPerfBonus: 42, relDelta: -8, daysDelta: 3, riskPoints: 0, costMult: 2.7 },
+        { label: 'Tolleranza Zero Pistoni', perfBonus: 72, maxPerfBonus: 46, relDelta: -11, daysDelta: 3, riskPoints: 1, costMult: 2.82 },
+        { label: 'Bypass Flusso Carbur.', perfBonus: 82, maxPerfBonus: 40, relDelta: -18, daysDelta: 3, riskPoints: 2, costMult: 2.9 },
+        { label: 'Capolavoro PU', isEngineer: true, perfBonus: 70, maxPerfBonus: 46, relDelta: -5, daysDelta: 3, riskPoints: 0, costMult: 2.98 },
+      ],
+    },
+  },
+  [PartType.CAMBIO]: {
+    baseCost: 290000,
+    baseDays: 5,
+    statBonusLabel: 'Accelerazione',
+    tiers: {
+      1: [
+        { label: 'Ingranaggi Titanio', perfBonus: 16, maxPerfBonus: 11, relDelta: 8, daysDelta: 0, riskPoints: 0, costMult: 1.0 },
+        { label: 'Scatola Cuscinetti', perfBonus: 21, maxPerfBonus: 14, relDelta: 3, daysDelta: 1, riskPoints: 0, costMult: 1.12 },
+        { label: 'Rapporti Ravvicinati', perfBonus: 26, maxPerfBonus: 13, relDelta: -4, daysDelta: 0, riskPoints: 0, costMult: 1.17 },
+        { label: 'Innesto Rapido', isEngineer: true, perfBonus: 20, maxPerfBonus: 16, relDelta: 5, daysDelta: 0, riskPoints: 0, costMult: 1.09 },
+      ],
+      2: [
+        { label: 'Frizione Carbonio', perfBonus: 24, maxPerfBonus: 16, relDelta: 4, daysDelta: 1, riskPoints: 0, costMult: 1.24 },
+        { label: 'Lubrificazione Forzata', perfBonus: 31, maxPerfBonus: 20, relDelta: -5, daysDelta: 1, riskPoints: 0, costMult: 1.34 },
+        { label: 'Differenziale Attivo', perfBonus: 39, maxPerfBonus: 18, relDelta: -9, daysDelta: 1, riskPoints: 1, costMult: 1.38 },
+        { label: 'Mappa Cambiata', isEngineer: true, perfBonus: 30, maxPerfBonus: 20, relDelta: -2, daysDelta: 1, riskPoints: 0, costMult: 1.42 },
+      ],
+      3: [
+        { label: 'Scatola Carbonio', perfBonus: 34, maxPerfBonus: 24, relDelta: 0, daysDelta: 1, riskPoints: 0, costMult: 1.65 },
+        { label: 'Albero Primario Cavo', perfBonus: 39, maxPerfBonus: 30, relDelta: -6, daysDelta: 2, riskPoints: 0, costMult: 1.74 },
+        { label: 'Taglio Zero-Delay', perfBonus: 46, maxPerfBonus: 26, relDelta: -12, daysDelta: 2, riskPoints: 1, costMult: 1.8 },
+        { label: 'Telemetria Innesto', isEngineer: true, perfBonus: 40, maxPerfBonus: 28, relDelta: -4, daysDelta: 2, riskPoints: 0, costMult: 1.86 },
+      ],
+      4: [
+        { label: 'Seamless Shift', perfBonus: 45, maxPerfBonus: 30, relDelta: -5, daysDelta: 2, riskPoints: 0, costMult: 2.08 },
+        { label: 'Micro-Attuatori Cambio', perfBonus: 51, maxPerfBonus: 34, relDelta: -8, daysDelta: 3, riskPoints: 0, costMult: 2.18 },
+        { label: 'Diff. Elettronico FIA', perfBonus: 61, maxPerfBonus: 28, relDelta: -15, daysDelta: 3, riskPoints: 2, costMult: 2.28 },
+        { label: 'Taratura Rapporti', isEngineer: true, perfBonus: 52, maxPerfBonus: 34, relDelta: -6, daysDelta: 2, riskPoints: 0, costMult: 2.34 },
+      ],
+      5: [
+        { label: 'Trasmissione Compatta', perfBonus: 63, maxPerfBonus: 40, relDelta: -8, daysDelta: 2, riskPoints: 0, costMult: 2.68 },
+        { label: 'Tolleranza Zero Denti', perfBonus: 69, maxPerfBonus: 44, relDelta: -10, daysDelta: 3, riskPoints: 1, costMult: 2.8 },
+        { label: 'Pre-Carico Segreto', perfBonus: 79, maxPerfBonus: 38, relDelta: -17, daysDelta: 3, riskPoints: 2, costMult: 2.88 },
+        { label: 'Capolavoro Cambio', isEngineer: true, perfBonus: 67, maxPerfBonus: 45, relDelta: -5, daysDelta: 3, riskPoints: 0, costMult: 2.95 },
+      ],
+    },
+  },
+  [PartType.ALETTONE_POST]: {
+    baseCost: 250000,
+    baseDays: 4,
+    statBonusLabel: 'Curve Veloci',
+    tiers: {
+      1: [
+        { label: 'Profilo a Cucchiaio', perfBonus: 16, maxPerfBonus: 10, relDelta: 8, daysDelta: 0, riskPoints: 0, costMult: 1.0 },
+        { label: 'Flap Gurney', perfBonus: 21, maxPerfBonus: 14, relDelta: 3, daysDelta: 1, riskPoints: 0, costMult: 1.12 },
+        { label: 'Feritoie Endplate', perfBonus: 26, maxPerfBonus: 12, relDelta: -4, daysDelta: 0, riskPoints: 0, costMult: 1.16 },
+        { label: 'Incidenza Flap', isEngineer: true, perfBonus: 19, maxPerfBonus: 15, relDelta: 5, daysDelta: 0, riskPoints: 0, costMult: 1.08 },
+      ],
+      2: [
+        { label: 'Beam Wing Inferiore', perfBonus: 24, maxPerfBonus: 16, relDelta: 4, daysDelta: 1, riskPoints: 0, costMult: 1.24 },
+        { label: 'Piloni Collo d’Oca', perfBonus: 31, maxPerfBonus: 20, relDelta: -5, daysDelta: 1, riskPoints: 0, costMult: 1.34 },
+        { label: 'Attuatore DRS Doppio', perfBonus: 38, maxPerfBonus: 18, relDelta: -9, daysDelta: 1, riskPoints: 1, costMult: 1.38 },
+        { label: 'Flusso Diffusore', isEngineer: true, perfBonus: 29, maxPerfBonus: 20, relDelta: -2, daysDelta: 1, riskPoints: 0, costMult: 1.42 },
+      ],
+      3: [
+        { label: 'Endplate Soffiati', perfBonus: 33, maxPerfBonus: 23, relDelta: 0, daysDelta: 1, riskPoints: 0, costMult: 1.62 },
+        { label: 'Profilo Basso Drag', perfBonus: 38, maxPerfBonus: 29, relDelta: -6, daysDelta: 2, riskPoints: 0, costMult: 1.72 },
+        { label: 'Ala Flessibile Alta Vel.', perfBonus: 45, maxPerfBonus: 25, relDelta: -12, daysDelta: 2, riskPoints: 1, costMult: 1.78 },
+        { label: 'Galleria Vortici', isEngineer: true, perfBonus: 39, maxPerfBonus: 27, relDelta: -4, daysDelta: 2, riskPoints: 0, costMult: 1.84 },
+      ],
+      4: [
+        { label: 'Carbonio Direzionale', perfBonus: 44, maxPerfBonus: 29, relDelta: -5, daysDelta: 2, riskPoints: 0, costMult: 2.04 },
+        { label: 'DRS Chiusura Rapida', perfBonus: 50, maxPerfBonus: 34, relDelta: -8, daysDelta: 2, riskPoints: 0, costMult: 2.14 },
+        { label: 'Flessione Limite FIA', perfBonus: 60, maxPerfBonus: 27, relDelta: -15, daysDelta: 3, riskPoints: 2, costMult: 2.24 },
+        { label: 'Carico Posteriore', isEngineer: true, perfBonus: 51, maxPerfBonus: 33, relDelta: -6, daysDelta: 2, riskPoints: 0, costMult: 2.3 },
+      ],
+      5: [
+        { label: 'Specifica Aero Pura', perfBonus: 62, maxPerfBonus: 39, relDelta: -8, daysDelta: 2, riskPoints: 0, costMult: 2.64 },
+        { label: 'Profilo Stallo Attivo', perfBonus: 68, maxPerfBonus: 43, relDelta: -10, daysDelta: 3, riskPoints: 1, costMult: 2.74 },
+        { label: 'Bi-Piano Segreto', perfBonus: 78, maxPerfBonus: 37, relDelta: -17, daysDelta: 3, riskPoints: 2, costMult: 2.84 },
+        { label: 'Ala Capolavoro', isEngineer: true, perfBonus: 66, maxPerfBonus: 44, relDelta: -5, daysDelta: 3, riskPoints: 0, costMult: 2.92 },
+      ],
+    },
+  },
+  [PartType.SOSPENSIONI]: {
+    baseCost: 230000,
+    baseDays: 4,
+    statBonusLabel: 'Curve Medie',
+    tiers: {
+      1: [
+        { label: 'Braccetti Carbonio', perfBonus: 15, maxPerfBonus: 10, relDelta: 8, daysDelta: 0, riskPoints: 0, costMult: 1.0 },
+        { label: 'Barra Antirollio', perfBonus: 20, maxPerfBonus: 14, relDelta: 3, daysDelta: 1, riskPoints: 0, costMult: 1.12 },
+        { label: 'Torsione Regolabile', perfBonus: 25, maxPerfBonus: 12, relDelta: -4, daysDelta: 0, riskPoints: 0, costMult: 1.16 },
+        { label: 'Campanatura Base', isEngineer: true, perfBonus: 19, maxPerfBonus: 15, relDelta: 5, daysDelta: 0, riskPoints: 0, costMult: 1.08 },
+      ],
+      2: [
+        { label: 'Ammortizzatori Idraulici', perfBonus: 23, maxPerfBonus: 16, relDelta: 4, daysDelta: 1, riskPoints: 0, costMult: 1.24 },
+        { label: 'Geometria Pull-Rod', perfBonus: 30, maxPerfBonus: 20, relDelta: -5, daysDelta: 1, riskPoints: 0, costMult: 1.34 },
+        { label: 'Terzo Elemento Morbido', perfBonus: 37, maxPerfBonus: 18, relDelta: -9, daysDelta: 1, riskPoints: 1, costMult: 1.38 },
+        { label: 'Bilanciamento Pesi', isEngineer: true, perfBonus: 29, maxPerfBonus: 19, relDelta: -2, daysDelta: 1, riskPoints: 0, costMult: 1.42 },
+      ],
+      3: [
+        { label: 'Triangoli Carena Aero', perfBonus: 33, maxPerfBonus: 22, relDelta: 0, daysDelta: 1, riskPoints: 0, costMult: 1.62 },
+        { label: 'Inerter Meccanico', perfBonus: 37, maxPerfBonus: 28, relDelta: -6, daysDelta: 2, riskPoints: 0, costMult: 1.72 },
+        { label: 'Altezza Variabile Curva', perfBonus: 44, maxPerfBonus: 24, relDelta: -12, daysDelta: 2, riskPoints: 1, costMult: 1.78 },
+        { label: 'Cinematica Grip', isEngineer: true, perfBonus: 38, maxPerfBonus: 26, relDelta: -4, daysDelta: 2, riskPoints: 0, costMult: 1.84 },
+      ],
+      4: [
+        { label: 'Push-Rod Ultra-Rigido', perfBonus: 43, maxPerfBonus: 28, relDelta: -5, daysDelta: 2, riskPoints: 0, costMult: 2.04 },
+        { label: 'Smorzamento Collegato', perfBonus: 49, maxPerfBonus: 33, relDelta: -8, daysDelta: 2, riskPoints: 0, costMult: 2.14 },
+        { label: 'Sospensione FRIC FIA', perfBonus: 59, maxPerfBonus: 26, relDelta: -15, daysDelta: 3, riskPoints: 2, costMult: 2.24 },
+        { label: 'Assetto Dinamico', isEngineer: true, perfBonus: 50, maxPerfBonus: 32, relDelta: -6, daysDelta: 2, riskPoints: 0, costMult: 2.3 },
+      ],
+      5: [
+        { label: 'Geometria Anti-Squat', perfBonus: 60, maxPerfBonus: 38, relDelta: -8, daysDelta: 2, riskPoints: 0, costMult: 2.62 },
+        { label: 'Tolleranza Zero Giunti', perfBonus: 67, maxPerfBonus: 42, relDelta: -10, daysDelta: 3, riskPoints: 1, costMult: 2.74 },
+        { label: 'Beccheggio Segreto', perfBonus: 77, maxPerfBonus: 36, relDelta: -17, daysDelta: 3, riskPoints: 2, costMult: 2.84 },
+        { label: 'Assetto Capolavoro', isEngineer: true, perfBonus: 65, maxPerfBonus: 43, relDelta: -5, daysDelta: 3, riskPoints: 0, costMult: 2.92 },
+      ],
+    },
+  },
+  [PartType.ALETTONE_ANT]: {
+    baseCost: 210000,
+    baseDays: 4,
+    statBonusLabel: 'Curve Lente',
+    tiers: {
+      1: [
+        { label: 'Flap Multi-Profilo', perfBonus: 15, maxPerfBonus: 10, relDelta: 8, daysDelta: 0, riskPoints: 0, costMult: 1.0 },
+        { label: 'Paratie Outwash', perfBonus: 20, maxPerfBonus: 13, relDelta: 3, daysDelta: 1, riskPoints: 0, costMult: 1.12 },
+        { label: 'Piloni Naso Corto', perfBonus: 25, maxPerfBonus: 12, relDelta: -4, daysDelta: 0, riskPoints: 0, costMult: 1.16 },
+        { label: 'Vortice Y250', isEngineer: true, perfBonus: 19, maxPerfBonus: 14, relDelta: 5, daysDelta: 0, riskPoints: 0, costMult: 1.08 },
+      ],
+      2: [
+        { label: 'Canali Venturi', perfBonus: 23, maxPerfBonus: 15, relDelta: 4, daysDelta: 1, riskPoints: 0, costMult: 1.24 },
+        { label: 'Sotto-Muso Svasato', perfBonus: 30, maxPerfBonus: 19, relDelta: -5, daysDelta: 1, riskPoints: 0, costMult: 1.34 },
+        { label: 'Bordo Flessibile', perfBonus: 37, maxPerfBonus: 17, relDelta: -9, daysDelta: 1, riskPoints: 1, costMult: 1.38 },
+        { label: 'Carico Avantreno', isEngineer: true, perfBonus: 28, maxPerfBonus: 19, relDelta: -2, daysDelta: 1, riskPoints: 0, costMult: 1.42 },
+      ],
+      3: [
+        { label: 'Cascata Quadrupla', perfBonus: 32, maxPerfBonus: 22, relDelta: 0, daysDelta: 1, riskPoints: 0, costMult: 1.62 },
+        { label: 'Endplate a Riccio', perfBonus: 37, maxPerfBonus: 27, relDelta: -6, daysDelta: 2, riskPoints: 0, costMult: 1.72 },
+        { label: 'Flap Deformabili', perfBonus: 44, maxPerfBonus: 24, relDelta: -12, daysDelta: 2, riskPoints: 1, costMult: 1.78 },
+        { label: 'Galleria Flussi', isEngineer: true, perfBonus: 38, maxPerfBonus: 26, relDelta: -4, daysDelta: 2, riskPoints: 0, costMult: 1.84 },
+      ],
+      4: [
+        { label: 'Carbonio Sottile', perfBonus: 43, maxPerfBonus: 28, relDelta: -5, daysDelta: 2, riskPoints: 0, costMult: 2.04 },
+        { label: 'Micro-Deviatori', perfBonus: 49, maxPerfBonus: 32, relDelta: -8, daysDelta: 2, riskPoints: 0, costMult: 2.14 },
+        { label: 'Flessione Carico FIA', perfBonus: 58, maxPerfBonus: 26, relDelta: -15, daysDelta: 3, riskPoints: 2, costMult: 2.24 },
+        { label: 'Bilanciamento Aero', isEngineer: true, perfBonus: 50, maxPerfBonus: 31, relDelta: -6, daysDelta: 2, riskPoints: 0, costMult: 2.3 },
+      ],
+      5: [
+        { label: 'Specifica Alto Carico', perfBonus: 60, maxPerfBonus: 37, relDelta: -8, daysDelta: 2, riskPoints: 0, costMult: 2.62 },
+        { label: 'Venturi Estremo', perfBonus: 66, maxPerfBonus: 41, relDelta: -10, daysDelta: 3, riskPoints: 1, costMult: 2.74 },
+        { label: 'Mappa Flessione Segreta', perfBonus: 76, maxPerfBonus: 35, relDelta: -17, daysDelta: 3, riskPoints: 2, costMult: 2.84 },
+        { label: 'Musetto Capolavoro', isEngineer: true, perfBonus: 64, maxPerfBonus: 42, relDelta: -5, daysDelta: 3, riskPoints: 0, costMult: 2.92 },
+      ],
+    },
+  },
+  [PartType.FRENI]: {
+    baseCost: 180000,
+    baseDays: 3,
+    statBonusLabel: 'Frenata',
+    tiers: {
+      1: [
+        { label: 'Dischi Carbonio-Ceramica', perfBonus: 14, maxPerfBonus: 9, relDelta: 9, daysDelta: 0, riskPoints: 0, costMult: 1.0 },
+        { label: 'Prese Aria Raffredd.', perfBonus: 19, maxPerfBonus: 12, relDelta: 4, daysDelta: 1, riskPoints: 0, costMult: 1.12 },
+        { label: 'Pastiglie Alta Attrito', perfBonus: 24, maxPerfBonus: 11, relDelta: -4, daysDelta: 0, riskPoints: 0, costMult: 1.16 },
+        { label: 'Bilanciamento Freni', isEngineer: true, perfBonus: 18, maxPerfBonus: 14, relDelta: 6, daysDelta: 0, riskPoints: 0, costMult: 1.08 },
+      ],
+      2: [
+        { label: 'Pinze 6 Pistoncini', perfBonus: 22, maxPerfBonus: 15, relDelta: 4, daysDelta: 1, riskPoints: 0, costMult: 1.24 },
+        { label: 'Cestelli Soffiati', perfBonus: 28, maxPerfBonus: 18, relDelta: -5, daysDelta: 1, riskPoints: 0, costMult: 1.34 },
+        { label: 'Ripartitore Elettronico', perfBonus: 35, maxPerfBonus: 16, relDelta: -8, daysDelta: 1, riskPoints: 1, costMult: 1.38 },
+        { label: 'Raffreddamento Dischi', isEngineer: true, perfBonus: 27, maxPerfBonus: 18, relDelta: -1, daysDelta: 1, riskPoints: 0, costMult: 1.42 },
+      ],
+      3: [
+        { label: 'Foratura 1200 Fori', perfBonus: 31, maxPerfBonus: 21, relDelta: 0, daysDelta: 1, riskPoints: 0, costMult: 1.62 },
+        { label: 'Pinze Monoblocco Al-Li', perfBonus: 35, maxPerfBonus: 26, relDelta: -5, daysDelta: 2, riskPoints: 0, costMult: 1.72 },
+        { label: 'Brake-by-Wire Estremo', perfBonus: 42, maxPerfBonus: 23, relDelta: -11, daysDelta: 2, riskPoints: 1, costMult: 1.78 },
+        { label: 'Telemetria Staccata', isEngineer: true, perfBonus: 36, maxPerfBonus: 25, relDelta: -3, daysDelta: 2, riskPoints: 0, costMult: 1.84 },
+      ],
+      4: [
+        { label: 'Carbonio-Carbonio F1', perfBonus: 41, maxPerfBonus: 27, relDelta: -5, daysDelta: 2, riskPoints: 0, costMult: 2.04 },
+        { label: 'Recupero Cinetico', perfBonus: 47, maxPerfBonus: 31, relDelta: -7, daysDelta: 2, riskPoints: 0, costMult: 2.14 },
+        { label: 'Anti-Bloccaggio FIA', perfBonus: 56, maxPerfBonus: 25, relDelta: -14, daysDelta: 2, riskPoints: 2, costMult: 2.24 },
+        { label: 'Modulazione Pedale', isEngineer: true, perfBonus: 48, maxPerfBonus: 30, relDelta: -5, daysDelta: 2, riskPoints: 0, costMult: 2.3 },
+      ],
+      5: [
+        { label: 'Impianto Staccata Pro', perfBonus: 58, maxPerfBonus: 36, relDelta: -7, daysDelta: 2, riskPoints: 0, costMult: 2.6 },
+        { label: 'Tolleranza Zero Pinze', perfBonus: 64, maxPerfBonus: 40, relDelta: -9, daysDelta: 3, riskPoints: 1, costMult: 2.72 },
+        { label: 'Ripartizione Segreta', perfBonus: 74, maxPerfBonus: 34, relDelta: -16, daysDelta: 3, riskPoints: 2, costMult: 2.82 },
+        { label: 'Frenata Capolavoro', isEngineer: true, perfBonus: 62, maxPerfBonus: 40, relDelta: -4, daysDelta: 2, riskPoints: 0, costMult: 2.9 },
+      ],
+    },
+  },
+};
+
 function buildTierElements(
+  partType: PartType,
   chiefLastName: string,
   chiefDesign: number,
   chiefReliability: number
 ): Record<1 | 2 | 3 | 4 | 5, DesignElementOption[]> {
+  const spec = PART_DESIGN_SPECS[partType];
   const skillBoost = Math.max(0, Math.round((chiefDesign - 8) * 0.8));
   const relBoost = Math.max(0, Math.round((chiefReliability - 8) * 0.5));
 
+  const mapTier = (tier: 1 | 2 | 3 | 4 | 5): DesignElementOption[] =>
+    spec.tiers[tier].map((item, idx) => {
+      const isEng = Boolean(item.isEngineer);
+      const engPerfScale = tier === 1 ? 0.5 : tier === 2 ? 0.7 : tier === 5 ? 1.15 : 1;
+      const engRelScale = tier === 1 ? 1 : 0.5;
+      const roundedCost = Math.round((spec.baseCost * item.costMult) / 5000) * 5000;
+      return {
+        id: isEng ? `t${tier}_eng` : `t${tier}_${idx}`,
+        tier,
+        label: isEng ? `${chiefLastName}: ${item.label}` : item.label,
+        isEngineer: isEng,
+        perfBonus: isEng ? item.perfBonus + Math.round(skillBoost * engPerfScale) : item.perfBonus,
+        maxPerfBonus: item.maxPerfBonus,
+        relDelta: isEng ? item.relDelta + Math.round(relBoost * engRelScale) : item.relDelta,
+        daysDelta: item.daysDelta,
+        riskPoints: item.riskPoints,
+        cost: roundedCost,
+      };
+    });
+
   return {
-    1: [
-      {
-        id: 't1_std',
-        tier: 1,
-        label: 'Materiali Standard',
-        isEngineer: false,
-        perfBonus: 16,
-        maxPerfBonus: 10,
-        relDelta: 8,
-        daysDelta: 0,
-        riskPoints: 0,
-        cost: 220000,
-      },
-      {
-        id: 't1_cool',
-        tier: 1,
-        label: 'Condotti Raffredd.',
-        isEngineer: false,
-        perfBonus: 22,
-        maxPerfBonus: 14,
-        relDelta: 3,
-        daysDelta: 1,
-        riskPoints: 0,
-        cost: 260000,
-      },
-      {
-        id: 't1_light',
-        tier: 1,
-        label: 'Alleggerimento Base',
-        isEngineer: false,
-        perfBonus: 27,
-        maxPerfBonus: 12,
-        relDelta: -4,
-        daysDelta: 0,
-        riskPoints: 0,
-        cost: 280000,
-      },
-      {
-        id: 't1_eng',
-        tier: 1,
-        label: `${chiefLastName}: Taratura`,
-        isEngineer: true,
-        perfBonus: 20 + Math.round(skillBoost * 0.5),
-        maxPerfBonus: 16,
-        relDelta: 5 + relBoost,
-        daysDelta: 0,
-        riskPoints: 0,
-        cost: 245000,
-      },
-    ],
-    2: [
-      {
-        id: 't2_alu',
-        tier: 2,
-        label: 'Lega Aeronautica',
-        isEngineer: false,
-        perfBonus: 24,
-        maxPerfBonus: 16,
-        relDelta: 4,
-        daysDelta: 1,
-        riskPoints: 0,
-        cost: 280000,
-      },
-      {
-        id: 't2_flow',
-        tier: 2,
-        label: 'Flusso Laminare',
-        isEngineer: false,
-        perfBonus: 32,
-        maxPerfBonus: 22,
-        relDelta: -5,
-        daysDelta: 1,
-        riskPoints: 0,
-        cost: 330000,
-      },
-      {
-        id: 't2_risk',
-        tier: 2,
-        label: 'Bypass Tolleranze',
-        isEngineer: false,
-        perfBonus: 40,
-        maxPerfBonus: 18,
-        relDelta: -9,
-        daysDelta: 1,
-        riskPoints: 1,
-        cost: 310000,
-      },
-      {
-        id: 't2_eng',
-        tier: 2,
-        label: `${chiefLastName}: Geometria`,
-        isEngineer: true,
-        perfBonus: 30 + Math.round(skillBoost * 0.7),
-        maxPerfBonus: 20,
-        relDelta: -2 + Math.round(relBoost * 0.5),
-        daysDelta: 1,
-        riskPoints: 0,
-        cost: 340000,
-      },
-    ],
-    3: [
-      {
-        id: 't3_ti',
-        tier: 3,
-        label: 'Titanio Forgiato',
-        isEngineer: false,
-        perfBonus: 34,
-        maxPerfBonus: 24,
-        relDelta: 0,
-        daysDelta: 2,
-        riskPoints: 0,
-        cost: 420000,
-      },
-      {
-        id: 't3_res',
-        tier: 3,
-        label: 'Camera Risonanza',
-        isEngineer: false,
-        perfBonus: 38,
-        maxPerfBonus: 32,
-        relDelta: -6,
-        daysDelta: 2,
-        riskPoints: 0,
-        cost: 440000,
-      },
-      {
-        id: 't3_map',
-        tier: 3,
-        label: 'Mappatura Estrema',
-        isEngineer: false,
-        perfBonus: 46,
-        maxPerfBonus: 26,
-        relDelta: -12,
-        daysDelta: 2,
-        riskPoints: 1,
-        cost: 460000,
-      },
-      {
-        id: 't3_eng',
-        tier: 3,
-        label: `${chiefLastName}: Telemetria`,
-        isEngineer: true,
-        perfBonus: 40 + skillBoost,
-        maxPerfBonus: 28,
-        relDelta: -4 + Math.round(relBoost * 0.5),
-        daysDelta: 2,
-        riskPoints: 0,
-        cost: 480000,
-      },
-    ],
-    4: [
-      {
-        id: 't4_carb',
-        tier: 4,
-        label: 'Carbon-Ceramico',
-        isEngineer: false,
-        perfBonus: 46,
-        maxPerfBonus: 30,
-        relDelta: -5,
-        daysDelta: 2,
-        riskPoints: 0,
-        cost: 520000,
-      },
-      {
-        id: 't4_act',
-        tier: 4,
-        label: 'Micro-Attuatori',
-        isEngineer: false,
-        perfBonus: 52,
-        maxPerfBonus: 36,
-        relDelta: -8,
-        daysDelta: 3,
-        riskPoints: 0,
-        cost: 550000,
-      },
-      {
-        id: 't4_fia',
-        tier: 4,
-        label: 'Soluzione Borderline',
-        isEngineer: false,
-        perfBonus: 62,
-        maxPerfBonus: 28,
-        relDelta: -16,
-        daysDelta: 3,
-        riskPoints: 2,
-        cost: 580000,
-      },
-      {
-        id: 't4_eng',
-        tier: 4,
-        label: `${chiefLastName}: Galleria`,
-        isEngineer: true,
-        perfBonus: 52 + skillBoost,
-        maxPerfBonus: 34,
-        relDelta: -6 + Math.round(relBoost * 0.5),
-        daysDelta: 2,
-        riskPoints: 0,
-        cost: 590000,
-      },
-    ],
-    5: [
-      {
-        id: 't5_aero',
-        tier: 5,
-        label: 'Specifica Aero Pura',
-        isEngineer: false,
-        perfBonus: 64,
-        maxPerfBonus: 40,
-        relDelta: -8,
-        daysDelta: 3,
-        riskPoints: 0,
-        cost: 690000,
-      },
-      {
-        id: 't5_zero',
-        tier: 5,
-        label: 'Tolleranza Zero',
-        isEngineer: false,
-        perfBonus: 70,
-        maxPerfBonus: 44,
-        relDelta: -10,
-        daysDelta: 3,
-        riskPoints: 1,
-        cost: 720000,
-      },
-      {
-        id: 't5_sec',
-        tier: 5,
-        label: 'Segreto di Paddock',
-        isEngineer: false,
-        perfBonus: 80,
-        maxPerfBonus: 38,
-        relDelta: -18,
-        daysDelta: 3,
-        riskPoints: 2,
-        cost: 740000,
-      },
-      {
-        id: 't5_eng',
-        tier: 5,
-        label: `${chiefLastName}: Capolavoro`,
-        isEngineer: true,
-        perfBonus: 68 + Math.round(skillBoost * 1.15),
-        maxPerfBonus: 45,
-        relDelta: -5 + Math.round(relBoost * 0.5),
-        daysDelta: 3,
-        riskPoints: 0,
-        cost: 760000,
-      },
-    ],
+    1: mapTier(1),
+    2: mapTier(2),
+    3: mapTier(3),
+    4: mapTier(4),
+    5: mapTier(5),
   };
 }
 
@@ -596,7 +616,7 @@ export default function CarSection({
   const [designPartType, setDesignPartType] = useState<PartType>(PartType.MOTORE);
   const [designScreenOpen, setDesignScreenOpen] = useState<boolean>(false);
   const [selectedSlots, setSelectedSlots] = useState<Partial<Record<1 | 2 | 3 | 4 | 5, string>>>({
-    1: 't1_std',
+    1: 't1_0',
   });
   const [fitTypeFilter, setFitTypeFilter] = useState<PartType>(PartType.MOTORE);
 
@@ -618,9 +638,10 @@ export default function CarSection({
   const chiefRel = chiefEng?.skillReliability ?? 10;
   const chiefDaysBonus = chiefEng && chiefSkill >= 12 ? Math.floor((chiefSkill - 10) / 3) : 0;
 
+  const currentPartSpec = PART_DESIGN_SPECS[designPartType];
   const tierElementsMap = useMemo(
-    () => buildTierElements(chiefLastName, chiefSkill, chiefRel),
-    [chiefLastName, chiefSkill, chiefRel]
+    () => buildTierElements(designPartType, chiefLastName, chiefSkill, chiefRel),
+    [designPartType, chiefLastName, chiefSkill, chiefRel]
   );
 
   // Determine which HQ building matches the selected component
@@ -690,7 +711,7 @@ export default function CarSection({
     const totalDays =
       chosenElements.length === 0
         ? 0
-        : Math.max(3, 4 + elemDays - (designCenterLv - 1) - chiefDaysBonus);
+        : Math.max(2, currentPartSpec.baseDays + elemDays - (designCenterLv - 1) - chiefDaysBonus);
     const highestTier = chosenElements.reduce<1 | 2 | 3 | 4 | 5>(
       (mx, el) => (el.tier > mx ? el.tier : mx),
       1
@@ -709,7 +730,7 @@ export default function CarSection({
       highestTier,
       attainedGrade,
     };
-  }, [chosenElements, partBuildingInfo.bonus, gmaCostDiscount, designCenterLv, chiefDaysBonus]);
+  }, [chosenElements, partBuildingInfo.bonus, gmaCostDiscount, currentPartSpec.baseDays, designCenterLv, chiefDaysBonus]);
 
   const partTypes = Object.values(PartType);
   const tierTeams = career.teams.filter((t) => t.tier === team.tier);
@@ -729,7 +750,7 @@ export default function CarSection({
 
   const handleOpenPartDesign = (pt: PartType) => {
     setDesignPartType(pt);
-    setSelectedSlots({ 1: 't1_std' });
+    setSelectedSlots({ 1: 't1_0' });
     setDesignScreenOpen(true);
   };
 
@@ -768,7 +789,7 @@ export default function CarSection({
       }
       onClose={onClose}
       headerLeftExtra={
-        <div className="flex items-center gap-1 bg-zinc-900/90 border border-white/10 rounded-lg p-0.5">
+        <div className="flex items-center gap-0.5 bg-zinc-900/90 border border-white/10 rounded-lg p-0.5 shrink-0">
           {[
             { id: 'DESIGN' as const, label: 'Progetta', icon: Sparkles },
             { id: 'FIT' as const, label: 'Monta', icon: Settings2 },
@@ -784,13 +805,13 @@ export default function CarSection({
                   if (tab.id !== 'DESIGN') setDesignScreenOpen(false);
                   onChangeTab(tab.id);
                 }}
-                className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`px-2 py-0.5 rounded text-xs font-medium flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
                   active
                     ? 'bg-orange-500 text-zinc-950 font-semibold'
                     : 'text-zinc-300 hover:text-white'
                 }`}
               >
-                <Icon className="w-3 h-3" />
+                <Icon className="w-3 h-3 shrink-0" />
                 <span>{tab.label}</span>
               </button>
             );
@@ -898,6 +919,7 @@ export default function CarSection({
                 .filter((p) => p.type === pt)
                 .sort((a, b) => b.performance - a.performance)[0];
               const { tierAvg, tierMax } = getPartBenchmark(pt);
+              const spec = PART_DESIGN_SPECS[pt];
               return (
                 <button
                   key={pt}
@@ -914,6 +936,9 @@ export default function CarSection({
                         <div className="text-[11px] text-zinc-400 font-mono-tabular">
                           Migliore: <span className="text-emerald-400 font-semibold">{bestPart?.performance ?? 350}</span>{' '}
                           <span className="text-zinc-500">/ Max {bestPart?.maxPerformance ?? 390}</span>
+                        </div>
+                        <div className="text-[10px] text-orange-300/90 font-medium truncate">
+                          Focus: {spec.statBonusLabel} · Base {formatMoney(Math.round(spec.baseCost * gmaCostDiscount))} / {spec.baseDays}g
                         </div>
                       </div>
                     </div>
@@ -942,7 +967,8 @@ export default function CarSection({
               <div className="flex items-center gap-2 min-w-0">
                 <PartTechnicalSvg type={designPartType} active />
                 <div className="text-[11px] text-zinc-300 truncate">
-                  Bonus <strong className="text-white">{partBuildingInfo.name} Lv.{partBuildingInfo.lv}</strong>:{' '}
+                  <strong className="text-orange-300">{currentPartSpec.statBonusLabel}</strong> ·{' '}
+                  {partBuildingInfo.name} Lv.{partBuildingInfo.lv}:{' '}
                   <span className="text-emerald-400 font-mono-tabular font-bold">+{partBuildingInfo.bonus} Prest.</span>
                 </div>
               </div>
@@ -950,7 +976,10 @@ export default function CarSection({
                 {partTypes.map((pt) => (
                   <button
                     key={pt}
-                    onClick={() => setDesignPartType(pt)}
+                    onClick={() => {
+                      setDesignPartType(pt);
+                      setSelectedSlots({ 1: 't1_0' });
+                    }}
                     className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                       designPartType === pt
                         ? 'bg-orange-500 text-zinc-950'
