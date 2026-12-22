@@ -774,9 +774,11 @@ export default function RaceCircuit3D({
       return d;
     };
 
-    // Build closed 3.5x Grand Prix spline curve
+    // Build closed 3.5x Grand Prix spline curve with 4000 arcLengthDivisions for ultra-smooth 60 FPS evaluation
     const pts = circuit.splinePoints.map((p) => new THREE.Vector3(p[0], 0, p[2]));
     const curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal', 0.5);
+    curve.arcLengthDivisions = 4000;
+    curve.updateArcLengths();
     const distanceMask = buildDistanceMask(curve, 160);
 
     // 1. Biome Ground Plane (y = 0.00)
@@ -1615,8 +1617,8 @@ export default function RaceCircuit3D({
           if (activeGlb) {
             const pNorm =
               car.pitPhase === 'ENTERING' ? 0.94 : car.pitPhase === 'STOPPED' ? 0.98 : 0.02;
-            activeCurve.getPointAt(pNorm, _pt);
-            activeCurve.getTangentAt(pNorm, _tan).normalize();
+            activeCurve.getPoint(pNorm, _pt);
+            activeCurve.getTangent(pNorm, _tan).normalize();
             _side.crossVectors(_up, _tan).normalize();
             _carPos.copy(_pt).addScaledVector(_side, 10.5);
             const ry = activeGlb.sampleGroundYNear(_carPos.x, _pt.y, _carPos.z, _pt.y);
@@ -1627,14 +1629,14 @@ export default function RaceCircuit3D({
             const jitter =
               car.pitPhase === 'STOPPED' ? (car.isPlayer ? 0 : ((idx % 4) - 1.5) * 0.14) : 0;
             const pitT = Math.min(0.96, Math.max(0.04, pNorm + jitter));
-            pitCurve.getPointAt(pitT, _pt);
-            pitCurve.getTangentAt(pitT, _tan).normalize();
+            pitCurve.getPoint(pitT, _pt);
+            pitCurve.getTangent(pitT, _tan).normalize();
             _carPos.set(_pt.x, Y_CARS, _pt.z);
           }
         } else {
           const t = ((car.trackProgress % 1) + 1) % 1;
-          activeCurve.getPointAt(t, _pt);
-          activeCurve.getTangentAt(t, _tan).normalize();
+          activeCurve.getPoint(t, _pt);
+          activeCurve.getTangent(t, _tan).normalize();
           _side.crossVectors(_up, _tan).normalize();
 
           const laneSpread = activeGlb ? 2.2 : 4.4;
@@ -1647,25 +1649,23 @@ export default function RaceCircuit3D({
           _carPos.copy(_pt).addScaledVector(_side, lateral);
 
           if (activeGlb) {
-            // Close-range vertical raycaster (y + 2.2 -> down, far = 5.0, normal.y > 0.7) at y_asfalto + 0.16
-            // Prevents cars sinking under Spa/Imola/Suzuka elevation changes or snapping onto overhead bridges/trees
+            // Update ground height every 4 frames (or on player/high quality) with a silky-smooth lerp (1 - exp(-10 * delta))
             let targetY = carGroundYCache.get(car.driverId) ?? (_pt.y + 0.16);
             const shouldRaycast =
               car.isPlayer ||
               graphicsQualityRef.current === 'HIGH' ||
-              (idx % 3 === frameCounter % 3);
+              (idx % 4 === frameCounter % 4);
             if (shouldRaycast) {
               const hitY = activeGlb.sampleGroundYNear(_carPos.x, _pt.y, _carPos.z, _pt.y);
               targetY = hitY + 0.16;
               carGroundYCache.set(car.driverId, targetY);
-            } else {
-              targetY = _pt.y + 0.16;
             }
             const prevY = handle.group.position.y;
+            const smoothAlpha = 1 - Math.exp(-10.0 * frameDelta);
             const smoothY =
-              !Number.isFinite(prevY) || Math.abs(prevY - targetY) > 6
+              !Number.isFinite(prevY) || Math.abs(prevY - targetY) > 8
                 ? targetY
-                : THREE.MathUtils.lerp(prevY, targetY, 0.3);
+                : THREE.MathUtils.lerp(prevY, targetY, smoothAlpha);
             _carPos.y = smoothY;
           } else {
             _carPos.y = Y_CARS;
@@ -1718,40 +1718,35 @@ export default function RaceCircuit3D({
         waterMat.roughness = 0.1 + Math.sin(now * 0.0012) * 0.025;
       }
 
-      // Broadcast TV Camera Choreography (default P1, FOV 38°, ~52° elevation tilt: atan2(51, 40) = 51.9°)
+      // Broadcast TV Camera Choreography: sync camera position directly from followed car mesh position (zero relative jitter)
       const effectiveMode: BroadcastCameraMode = activePitPlayerCar
         ? 'PIT_ZOOM'
         : cameraModeRef.current;
-      let followedCarPos: THREE.Vector3 | null = null;
+      let followedObj: THREE.Object3D | null = null;
 
       if (effectiveMode === 'PIT_ZOOM') {
         const pitTarget = activePitPlayerCar
-          ? carHandles.get((activePitPlayerCar as RaceCarTelemetry).driverId)?.group.position ?? pitMidPt
-          : activeGlb
-            ? activeCurve.getPointAt(0.98)
-            : pitMidPt;
-        _desiredCamPos.set(pitTarget.x + 18, pitTarget.y + 34, pitTarget.z + 20);
-        _lookTarget.set(pitTarget.x, pitTarget.y + 1.0, pitTarget.z);
-        followedCarPos = pitTarget;
+          ? carHandles.get((activePitPlayerCar as RaceCarTelemetry).driverId)?.group ?? null
+          : null;
+        if (pitTarget) {
+          followedObj = pitTarget;
+          _desiredCamPos.copy(pitTarget.position).add(new THREE.Vector3(18, 34, 20));
+          _lookTarget.copy(pitTarget.position).add(new THREE.Vector3(0, 1.0, 0));
+        } else {
+          _desiredCamPos.set(22, 35, 22);
+          _lookTarget.set(0, 1, 0);
+        }
       } else if (effectiveMode === 'P1' && p1Car) {
-        const p1Obj = carHandles.get((p1Car as RaceCarTelemetry).driverId)?.group;
-        if (p1Obj) {
-          const elev = activeGlb ? 51 : 51;
-          const offX = activeGlb ? 14 : 14;
-          const offZ = activeGlb ? 37.5 : 37.5;
-          _desiredCamPos.set(p1Obj.position.x + offX, p1Obj.position.y + elev, p1Obj.position.z + offZ);
-          _lookTarget.set(p1Obj.position.x, p1Obj.position.y + 0.8, p1Obj.position.z);
-          followedCarPos = p1Obj.position;
+        followedObj = carHandles.get((p1Car as RaceCarTelemetry).driverId)?.group ?? null;
+        if (followedObj) {
+          _desiredCamPos.copy(followedObj.position).add(new THREE.Vector3(14, 51, 37.5));
+          _lookTarget.copy(followedObj.position).add(new THREE.Vector3(0, 0.8, 0));
         }
       } else if (effectiveMode === 'P2' && p2Car) {
-        const p2Obj = carHandles.get((p2Car as RaceCarTelemetry).driverId)?.group;
-        if (p2Obj) {
-          const elev = activeGlb ? 51 : 51;
-          const offX = activeGlb ? 14 : 14;
-          const offZ = activeGlb ? 37.5 : 37.5;
-          _desiredCamPos.set(p2Obj.position.x + offX, p2Obj.position.y + elev, p2Obj.position.z + offZ);
-          _lookTarget.set(p2Obj.position.x, p2Obj.position.y + 0.8, p2Obj.position.z);
-          followedCarPos = p2Obj.position;
+        followedObj = carHandles.get((p2Car as RaceCarTelemetry).driverId)?.group ?? null;
+        if (followedObj) {
+          _desiredCamPos.copy(followedObj.position).add(new THREE.Vector3(14, 51, 37.5));
+          _lookTarget.copy(followedObj.position).add(new THREE.Vector3(0, 0.8, 0));
         }
       } else {
         overviewAngle += frameDelta * 0.055;
@@ -1763,46 +1758,46 @@ export default function RaceCircuit3D({
         _lookTarget.set(overviewCenterX, overviewBaseY, overviewCenterZ);
       }
 
+      // Smooth camera dampening (1 - exp(-6 * delta))
       const dampAlpha = isSoftwareGl ? 0.35 : 1 - Math.exp(-6.0 * frameDelta);
       camera.position.lerp(_desiredCamPos, dampAlpha);
       _currentLook.lerp(_lookTarget, dampAlpha);
       camera.lookAt(_currentLook);
 
       // Per-frame tree occlusion raycast: fade blocking crowns to opacity = 0.25 and restore to 1.0 immediately once clear
-      if (activeGlb && activeGlb.treeMeshes.length > 0) {
+      if (activeGlb && activeGlb.treeMeshes.length > 0 && followedObj) {
         restoreFadedTrees();
-        if (followedCarPos && (effectiveMode === 'P1' || effectiveMode === 'P2' || effectiveMode === 'PIT_ZOOM')) {
-          _occTarget.set(followedCarPos.x, followedCarPos.y + 1.2, followedCarPos.z);
-          _occDir.subVectors(_occTarget, camera.position);
-          const distToCar = _occDir.length();
-          if (distToCar > 4) {
-            _occDir.divideScalar(distToCar);
-            _occRaycaster.set(camera.position, _occDir);
-            _occRaycaster.near = 0.5;
-            _occRaycaster.far = distToCar - 1.8;
-            const occHits = _occRaycaster.intersectObjects(activeGlb.treeMeshes, false);
-            for (let i = 0; i < occHits.length; i++) {
-              const hitMesh = occHits[i].object as THREE.Mesh;
-              if (!hitMesh.isMesh || fadedMeshes.has(hitMesh)) continue;
-              const mats = Array.isArray(hitMesh.material) ? hitMesh.material : [hitMesh.material];
-              if (!savedTreeMatState.has(hitMesh)) {
-                savedTreeMatState.set(
-                  hitMesh,
-                  mats.map((m) => ({
-                    transparent: m.transparent,
-                    opacity: m.opacity,
-                    depthWrite: m.depthWrite,
-                  }))
-                );
-              }
-              mats.forEach((m) => {
-                m.transparent = true;
-                m.opacity = 0.25;
-                m.depthWrite = false;
-                m.needsUpdate = true;
-              });
-              fadedMeshes.add(hitMesh);
+        const carPos = followedObj.position;
+        _occTarget.set(carPos.x, carPos.y + 1.2, carPos.z);
+        _occDir.subVectors(_occTarget, camera.position);
+        const distToCar = _occDir.length();
+        if (distToCar > 4) {
+          _occDir.divideScalar(distToCar);
+          _occRaycaster.set(camera.position, _occDir);
+          _occRaycaster.near = 0.5;
+          _occRaycaster.far = distToCar - 1.8;
+          const occHits = _occRaycaster.intersectObjects(activeGlb.treeMeshes, false);
+          for (let i = 0; i < occHits.length; i++) {
+            const hitMesh = occHits[i].object as THREE.Mesh;
+            if (!hitMesh.isMesh || fadedMeshes.has(hitMesh)) continue;
+            const mats = Array.isArray(hitMesh.material) ? hitMesh.material : [hitMesh.material];
+            if (!savedTreeMatState.has(hitMesh)) {
+              savedTreeMatState.set(
+                hitMesh,
+                mats.map((m) => ({
+                  transparent: m.transparent,
+                  opacity: m.opacity,
+                  depthWrite: m.depthWrite,
+                }))
+              );
             }
+            mats.forEach((m) => {
+              m.transparent = true;
+              m.opacity = 0.25;
+              m.depthWrite = false;
+              m.needsUpdate = true;
+            });
+            fadedMeshes.add(hitMesh);
           }
         }
       }
