@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GlbTrackDefinition } from '../data/glbTracks';
 
-export const SPLINE_CACHE_PREFIX_V4 = 'apex_track_spline_v4_';
+export const SPLINE_CACHE_PREFIX_V4 = 'apex_track_spline_v6_realpit_';
 export const TARGET_SPLINE_POINTS = 220;
 
 // Official counter-clockwise (CCW) circuits among the 15 real GLB tracks

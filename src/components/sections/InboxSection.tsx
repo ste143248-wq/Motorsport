@@ -49,11 +49,6 @@ export default function InboxSection({
   const circuit = getCurrentCircuit(career);
   const daysLeft = Math.max(0, getNextRaceDay(career) - career.day);
   const objectiveOptions = getSeasonObjectiveOptions(team.tier);
-  const [chosenTargetPos, setChosenTargetPos] = useState<number>(
-    objectiveOptions.some((o) => o.targetPos === team.seasonTargetPos)
-      ? team.seasonTargetPos
-      : 6
-  );
 
   const handleSelect = (id: string) => {
     setSelectedId(id);
@@ -212,47 +207,40 @@ export default function InboxSection({
                   </div>
                 )}
 
-                {/* ONE-TIME SEASON OBJECTIVE SELECTOR (visible ONLY until seasonObjectiveConfirmed === true) */}
+                {/* ONE-TIME SEASON OBJECTIVE SELECTOR (click any of the 4 buttons to credit bonus immediately & unlock CONTINUA) */}
                 {showObjectiveSelector && (
-                  <div className="mt-2 bg-zinc-900/80 border border-orange-500/40 rounded-xl p-3 space-y-2.5">
+                  <div className="mt-2 bg-zinc-900/85 border border-orange-500/45 rounded-xl p-3 space-y-2.5">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-bold text-white flex items-center gap-1.5">
                         <Target className="w-4 h-4 text-orange-400" />
                         Scegli l’Obiettivo Stagionale del Presidente
                       </span>
                       <span className="text-[10px] text-amber-300 font-semibold">
-                        Scelta unica
+                        Accredito immediato
                       </span>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
-                      {objectiveOptions.map((opt) => {
-                        const active = chosenTargetPos === opt.targetPos;
-                        return (
-                          <button
-                            key={opt.targetPos}
-                            onClick={() => setChosenTargetPos(opt.targetPos)}
-                            className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-between gap-1 ${
-                              active
-                                ? 'bg-orange-500/20 border-orange-400 text-white'
-                                : 'bg-zinc-950/80 border-white/10 text-zinc-300 hover:border-white/25'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-xs font-bold">{opt.label}</span>
-                              {active && (
-                                <CheckCircle2 className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-                              )}
-                            </div>
-                            <span className="text-[10px] text-zinc-400 leading-tight">
-                              {opt.description}
+                      {objectiveOptions.map((opt) => (
+                        <button
+                          key={opt.targetPos}
+                          onClick={() => onConfirmSeasonObjective(selectedMail.id, opt.targetPos)}
+                          className="p-2.5 rounded-xl border border-orange-500/35 bg-zinc-950/90 hover:bg-orange-500/20 hover:border-orange-400 text-left transition-colors cursor-pointer flex flex-col justify-between gap-1 group"
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-bold text-white group-hover:text-orange-300">
+                              {opt.label}
                             </span>
-                            <span className="text-[11px] font-mono-tabular font-bold text-emerald-400 mt-0.5">
-                              Bonus: +{formatMoney(opt.bonusGrant)}
-                            </span>
-                          </button>
-                        );
-                      })}
+                            <CheckCircle2 className="w-3.5 h-3.5 text-orange-400/70 group-hover:text-orange-400 shrink-0" />
+                          </div>
+                          <span className="text-[10px] text-zinc-400 leading-tight">
+                            {opt.description}
+                          </span>
+                          <span className="text-[11px] font-mono-tabular font-bold text-emerald-400 mt-0.5">
+                            Conferma · +{formatMoney(opt.bonusGrant)}
+                          </span>
+                        </button>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -283,17 +271,9 @@ export default function InboxSection({
 
               {/* Footer Action Bar */}
               {showObjectiveSelector ? (
-                <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-2 shrink-0">
-                  <span className="text-[11px] text-zinc-400 truncate">
-                    Accredito immediato alla conferma
-                  </span>
-                  <button
-                    onClick={() => onConfirmSeasonObjective(selectedMail.id, chosenTargetPos)}
-                    className="px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-zinc-950 text-xs font-extrabold tracking-wide uppercase flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    CONFERMA OBIETTIVO
-                  </button>
+                <div className="pt-2.5 border-t border-white/10 flex items-center justify-between gap-2 shrink-0 text-[11px] text-zinc-400">
+                  <span>Clicca uno dei 4 obiettivi qui sopra per accreditare subito il bonus.</span>
+                  <span className="text-rose-400 font-semibold shrink-0">Risposta obbligatoria</span>
                 </div>
               ) : selectedMail.requiresAction &&
                 !selectedMail.actionTaken &&
