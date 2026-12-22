@@ -197,7 +197,7 @@ export default function RaceWeekendModal({
   );
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() => {
     try {
-      const saved = localStorage.getItem('mm_graphics_quality');
+      const saved = localStorage.getItem('mm_graphics_quality_v2');
       if (saved === 'HIGH' || saved === 'MEDIUM' || saved === 'LOW') return saved;
     } catch {
       // ignore storage errors
@@ -218,7 +218,7 @@ export default function RaceWeekendModal({
   const handleSelectQuality = (q: GraphicsQuality) => {
     setGraphicsQuality(q);
     try {
-      localStorage.setItem('mm_graphics_quality', q);
+      localStorage.setItem('mm_graphics_quality_v2', q);
     } catch {
       // ignore storage errors
     }
@@ -1150,7 +1150,9 @@ export default function RaceWeekendModal({
         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 w-72 bg-[#0c0f14]/95 border border-white/15 rounded-xl px-3 py-2 shadow-2xl pointer-events-none">
           <div className="flex items-center justify-between text-[10px] font-semibold mb-1">
             <span className="text-white truncate pr-2">
-              {glbStatus.fromCache ? 'Caricamento da cache' : `Circuito 3D: ${glbStatus.trackLabel}`}
+              {glbStatus.fromCache
+                ? 'Caricamento da cache...'
+                : `Caricamento circuito 3D... ${glbStatus.progress}%`}
             </span>
             <span className="font-mono-tabular text-sky-400 shrink-0">{glbStatus.progress}%</span>
           </div>
@@ -1191,7 +1193,7 @@ export default function RaceWeekendModal({
           )}
         </div>
 
-        {/* Compact 3D Quality Selector (auto-low on <= 4GB RAM) */}
+        {/* Compact 3D Quality Selector (defaults to Alta on > 4GB RAM) */}
         <div
           className="bg-[#0c0f14]/92 border border-white/15 rounded-xl p-1 flex items-center gap-0.5 text-[10px]"
           title={
@@ -1219,6 +1221,28 @@ export default function RaceWeekendModal({
               {q.label}
             </button>
           ))}
+        </div>
+
+        {/* Compact GLB Track Status Badge */}
+        <div
+          title={
+            glbStatus.phase === 'READY'
+              ? `${glbStatus.trackLabel}${glbStatus.fromCache ? ' (da cache locale)' : ''}`
+              : glbStatus.errorMessage ?? glbStatus.trackLabel
+          }
+          className={`px-2 py-1 rounded-xl border text-[10px] font-semibold whitespace-nowrap ${
+            glbStatus.phase === 'READY'
+              ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-300'
+              : glbStatus.phase === 'FALLBACK'
+                ? 'bg-amber-950/90 border-amber-500/50 text-amber-300'
+                : 'bg-[#0c0f14]/92 border-white/15 text-sky-300'
+          }`}
+        >
+          {glbStatus.phase === 'READY'
+            ? 'Circuito 3D: Reale'
+            : glbStatus.phase === 'FALLBACK'
+              ? 'Fallback'
+              : `Caricamento circuito 3D... ${glbStatus.progress}%`}
         </div>
       </div>
 

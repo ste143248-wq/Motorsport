@@ -62,20 +62,35 @@ function getDracoLoader(): DRACOLoader {
 }
 
 /**
- * Automatically selects a safe graphics preset based on RAM (<= 4GB -> LOW) and hardware cues.
+ * Automatically selects Alta (HIGH) on devices > 4GB RAM, and Leggera (LOW) on <= 4GB RAM.
  */
 export function detectDefaultGraphicsQuality(): GraphicsQuality {
   try {
     const nav = navigator as Navigator & { deviceMemory?: number };
     const mem = typeof nav.deviceMemory === 'number' ? nav.deviceMemory : 8;
-    if (mem <= 4) return 'LOW';
-    if (mem <= 6) return 'MEDIUM';
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-    if (isMobile && mem <= 8) return 'MEDIUM';
-    return 'HIGH';
+    return mem <= 4 ? 'LOW' : 'HIGH';
   } catch {
-    return 'MEDIUM';
+    return 'HIGH';
   }
+}
+
+/**
+ * Verifies the downloaded ArrayBuffer actually starts with the binary GLB magic header ("glTF").
+ * Prevents HTML error pages or SPA fallbacks from being cached or passed to GLTFLoader.
+ */
+function isValidGlbBuffer(buffer: ArrayBuffer): boolean {
+  if (buffer.byteLength < 20) return false;
+  const view = new DataView(buffer);
+  return view.getUint32(0, true) === 0x46546c67; // ASCII "glTF"
+}
+
+function buildCorsFallbackUrls(githubUrl: string): string[] {
+  const encoded = encodeURIComponent(githubUrl);
+  return [
+    `https://corsproxy.io/?${encoded}`,
+    `https://api.allorigins.win/raw?url=${encoded}`,
+    githubUrl,
+  ];
 }
 
 export function getDeviceMemoryGB(): number | null {
@@ -166,7 +181,7 @@ async function discoverReleaseGlbCandidates(
   if (!match) return [];
 
   const proxyByName = `/api/tracks/${encodeURIComponent(match.name.replace(/\.glb$/i, ''))}`;
-  return [proxyByName, match.url];
+  return [proxyByName, ...buildCorsFallbackUrls(match.url)];
 }
 
 /**
@@ -203,16 +218,22 @@ async function fetchGlbWithCache(
           fromCache: true,
         });
         const buffer = await cached.arrayBuffer();
-        if (buffer.byteLength > 1000) {
+        if (isValidGlbBuffer(buffer)) {
           return { buffer, fromCache: true };
         }
+        // Corrupt or non-GLB cached response: evict so it re-downloads cleanly
+        await cache.delete(cacheKey);
       }
     } catch {
       // Cache read failed (private mode, restricted storage) -> proceed to network
     }
   }
 
-  const candidateUrls: string[] = [def.proxyUrl, def.directUrl];
+  // Cascade: same-origin proxy (zero CORS) -> corsproxy.io -> allorigins.win -> direct GitHub Release URL
+  const candidateUrls: string[] = [
+    def.proxyUrl,
+    ...buildCorsFallbackUrls(def.directUrl),
+  ];
   const triedUrls = new Set<string>();
   let discoveryAttempted = false;
   let lastError: Error | null = null;
@@ -236,9 +257,15 @@ async function fetchGlbWithCache(
     triedUrls.add(url);
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     try {
-      const response = await fetch(url, { signal });
+      const response = await fetch(url, { signal, redirect: 'follow' });
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
+      }
+
+      // Immediately reject Vite SPA index.html or proxy JSON/HTML error pages
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('text/html') || contentType.includes('application/json')) {
+        throw new Error(`Risposta non valida (${contentType})`);
       }
 
       const headerLen = Number(response.headers.get('content-length') || '0');
@@ -247,7 +274,10 @@ async function fetchGlbWithCache(
 
       if (!response.body) {
         const buffer = await response.arrayBuffer();
-        if (isCacheApiAvailable() && buffer.byteLength > 1000) {
+        if (!isValidGlbBuffer(buffer)) {
+          throw new Error('Header GLB non valido');
+        }
+        if (isCacheApiAvailable()) {
           try {
             const cache = await caches.open(CACHE_NAME);
             await cache.put(
@@ -299,7 +329,11 @@ async function fetchGlbWithCache(
       }
       const buffer = merged.buffer;
 
-      if (isCacheApiAvailable() && buffer.byteLength > 1000) {
+      if (!isValidGlbBuffer(buffer)) {
+        throw new Error('Header GLB non valido');
+      }
+
+      if (isCacheApiAvailable()) {
         try {
           const cache = await caches.open(CACHE_NAME);
           await cache.put(

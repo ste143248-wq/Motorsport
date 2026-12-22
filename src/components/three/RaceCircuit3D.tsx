@@ -1389,8 +1389,10 @@ export default function RaceCircuit3D({
     let lastHudSyncMs = performance.now();
     let finishedEmitted = false;
 
-    // Async load real GitHub Release .glb circuit with Cache API + DRACOLoader + automatic Raycaster spline
-    if (glbTrack && !isSoftwareGl) {
+    // Load real GitHub Release .glb circuit on BOTH Alta (HIGH) and Media (MEDIUM).
+    // Reserve the lightweight procedural track strictly for Leggera (LOW) or network/memory error.
+    const shouldLoadRealGlb = Boolean(glbTrack) && graphicsQualityRef.current !== 'LOW';
+    if (glbTrack && shouldLoadRealGlb) {
       glbAbortController = new AbortController();
       loadAndPrepareGlbTrack(
         glbTrack,
@@ -1445,8 +1447,8 @@ export default function RaceCircuit3D({
             errorMessage: err instanceof Error ? err.message : 'Errore rete o memoria',
           });
         });
-    } else if (glbTrack && isSoftwareGl) {
-      // Keep fast procedural track in software-WebGL preview so frame rate stays responsive
+    } else if (glbTrack) {
+      // Quality set to Leggera (LOW): keep lightweight procedural fallback track active
       onGlbStatusRef.current?.({
         phase: 'FALLBACK',
         trackLabel: glbTrack.label,
@@ -1454,7 +1456,7 @@ export default function RaceCircuit3D({
         loadedMB: 0,
         totalMB: glbTrack.approxSizeMB,
         fromCache: false,
-        errorMessage: 'Rendering leggero attivo',
+        errorMessage: 'Qualità Leggera attiva',
       });
     }
 
@@ -1764,7 +1766,7 @@ export default function RaceCircuit3D({
       }
       envRefs.current = null;
     };
-  }, [circuit.id, biome, glbTrack?.key]);
+  }, [circuit.id, biome, glbTrack?.key, graphicsQuality !== 'LOW']);
 
   return <div ref={mountRef} className="w-full h-full relative" />;
 }
