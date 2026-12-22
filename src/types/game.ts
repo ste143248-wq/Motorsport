@@ -321,6 +321,7 @@ export interface RaceCarTelemetry {
   lap: number;
   trackProgress: number; // 0..1 around spline
   smoothLateral?: number; // smoothly interpolated lateral offset in meters
+  currentSpeed?: number; // smoothly interpolated continuous speed in m/s
   speedKmh: number;
   totalTimeSec: number;
   lastLapSec: number;

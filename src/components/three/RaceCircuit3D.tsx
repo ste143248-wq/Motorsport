@@ -32,7 +32,8 @@ import {
   TrackBiome,
 } from '../../utils/trackTextures';
 
-export type BroadcastCameraMode = 'OVERVIEW' | 'P1' | 'P2' | 'PIT_ZOOM';
+export type BroadcastCameraMode = 'OVERVIEW' | 'P1' | 'P2' | 'MEDIA' | 'PIT_ZOOM';
+export type RaceSessionMode = 'PRACTICE' | 'QUALIFYING' | 'RACE';
 
 export interface RaceHudSnapshot {
   activeWeather: WeatherCondition;
@@ -51,6 +52,8 @@ interface RaceCircuit3DProps {
   carsRef: React.MutableRefObject<RaceCarTelemetry[]>;
   simCtxRef: React.MutableRefObject<RaceSimulationContext>;
   cameraMode: BroadcastCameraMode;
+  activeFollowSlot?: 1 | 2;
+  sessionMode?: RaceSessionMode;
   weather: WeatherCondition;
   safetyCarActive: boolean;
   safetyCarProgressRef: React.MutableRefObject<number>;
@@ -60,6 +63,7 @@ interface RaceCircuit3DProps {
   onGlbStatusChange?: (status: GlbLoadStatus) => void;
   onTrackSplineReady?: (points: [number, number, number][]) => void;
   onStartLightsChange?: (lightsLit: number, raceStarted: boolean) => void;
+  onCircuitReadyChange?: (ready: boolean) => void;
 }
 
 const TRACK_WIDTH = 20.0;
@@ -562,6 +566,21 @@ const _prevTan = new THREE.Vector3();
 const _nextTan = new THREE.Vector3();
 const _lookMat = new THREE.Matrix4();
 const _targetQuat = new THREE.Quaternion();
+const _sampleFront = new THREE.Vector3();
+const _sampleRear = new THREE.Vector3();
+
+// Precomputed broadcast camera offsets from angle & distance specs
+const P_CAM_DIST = 13.5;
+const P_CAM_HEIGHT = 5.4;
+const P_CAM_ANGLE_RAD = (52 * Math.PI) / 180;
+const P_CAM_OFFSET_X = Math.cos(P_CAM_ANGLE_RAD) * P_CAM_DIST;
+const P_CAM_OFFSET_Z = Math.sin(P_CAM_ANGLE_RAD) * P_CAM_DIST;
+
+const MEDIA_CAM_DIST = 28.0;
+const MEDIA_CAM_HEIGHT = 16.5;
+const MEDIA_CAM_ANGLE_RAD = (48 * Math.PI) / 180;
+const MEDIA_CAM_OFFSET_X = Math.cos(MEDIA_CAM_ANGLE_RAD) * MEDIA_CAM_DIST;
+const MEDIA_CAM_OFFSET_Z = Math.sin(MEDIA_CAM_ANGLE_RAD) * MEDIA_CAM_DIST;
 
 export default function RaceCircuit3D({
   circuit,
@@ -571,6 +590,8 @@ export default function RaceCircuit3D({
   carsRef,
   simCtxRef,
   cameraMode,
+  activeFollowSlot = 1,
+  sessionMode = 'RACE',
   weather,
   safetyCarActive,
   safetyCarProgressRef,
@@ -580,9 +601,12 @@ export default function RaceCircuit3D({
   onGlbStatusChange,
   onTrackSplineReady,
   onStartLightsChange,
+  onCircuitReadyChange,
 }: RaceCircuit3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const cameraModeRef = useRef<BroadcastCameraMode>(cameraMode);
+  const activeFollowSlotRef = useRef<1 | 2>(activeFollowSlot);
+  const sessionModeRef = useRef<RaceSessionMode>(sessionMode);
   const weatherRef = useRef<WeatherCondition>(weather);
   const safetyCarActiveRef = useRef<boolean>(safetyCarActive);
   const raceSpeedRef = useRef<number>(raceSpeed);
@@ -593,6 +617,8 @@ export default function RaceCircuit3D({
   const onGlbStatusRef = useRef(onGlbStatusChange);
   const onTrackSplineReadyRef = useRef(onTrackSplineReady);
   const onStartLightsRef = useRef(onStartLightsChange);
+  const onCircuitReadyRef = useRef(onCircuitReadyChange);
+  const resetStartLightsFnRef = useRef<(() => void) | null>(null);
 
   const biome: TrackBiome =
     circuit.mapTheme ?? (circuit.isNight ? 'NIGHT' : 'PARK');
@@ -613,6 +639,18 @@ export default function RaceCircuit3D({
   useEffect(() => {
     cameraModeRef.current = cameraMode;
   }, [cameraMode]);
+
+  useEffect(() => {
+    activeFollowSlotRef.current = activeFollowSlot;
+  }, [activeFollowSlot]);
+
+  useEffect(() => {
+    const prev = sessionModeRef.current;
+    sessionModeRef.current = sessionMode;
+    if (sessionMode === 'RACE' && prev !== 'RACE') {
+      resetStartLightsFnRef.current?.();
+    }
+  }, [sessionMode]);
 
   useEffect(() => {
     raceSpeedRef.current = raceSpeed;
@@ -641,6 +679,10 @@ export default function RaceCircuit3D({
   useEffect(() => {
     onStartLightsRef.current = onStartLightsChange;
   }, [onStartLightsChange]);
+
+  useEffect(() => {
+    onCircuitReadyRef.current = onCircuitReadyChange;
+  }, [onCircuitReadyChange]);
 
   useEffect(() => {
     graphicsQualityRef.current = graphicsQuality;
@@ -1445,18 +1487,34 @@ export default function RaceCircuit3D({
     let lastHudSyncMs = performance.now();
     let finishedEmitted = false;
 
-    // F1 5-light standing start state (skip lights if resuming mid-race after a graphics quality rebuild)
-    let raceStarted = simCtxRef.current.raceTimeSec > 0;
+    // F1 5-light standing start & circuit readiness gate
+    let isCircuitReady = !glbTrack;
+    let raceStarted = sessionModeRef.current !== 'RACE' || simCtxRef.current.raceTimeSec > 0;
     let lightsLit = 0;
     let startElapsedSec = 0;
-    const randomLightsHoldSec = 0.6 + Math.random() * 0.7;
-    const lightsOutAtSec = 5 * 0.75 + randomLightsHoldSec;
+    let randomLightsHoldSec = 0.6 + Math.random() * 0.7;
+    let lightsOutAtSec = 5 * 0.75 + randomLightsHoldSec;
+    let baseFogDensity = Math.min(pal.fog, 0.00038);
+
+    const resetStartLights = () => {
+      raceStarted = false;
+      lightsLit = 0;
+      startElapsedSec = 0;
+      randomLightsHoldSec = 0.6 + Math.random() * 0.7;
+      lightsOutAtSec = 5 * 0.75 + randomLightsHoldSec;
+      initializedQuatSet.clear();
+      initializedHeightSet.clear();
+      overtakeLaneMap.clear();
+      onStartLightsRef.current?.(0, false);
+    };
+    resetStartLightsFnRef.current = resetStartLights;
+
+    onCircuitReadyRef.current?.(isCircuitReady);
     onStartLightsRef.current?.(0, raceStarted);
 
-    // Load real GitHub Release .glb circuit on BOTH Alta (HIGH) and Media (MEDIUM).
-    // Reserve the lightweight procedural track strictly for Leggera (LOW) or network/memory error.
-    const shouldLoadRealGlb = Boolean(glbTrack) && graphicsQualityRef.current !== 'LOW';
-    if (glbTrack && shouldLoadRealGlb) {
+    // Disable procedural track completely when a real .glb circuit is assigned
+    if (glbTrack) {
+      proceduralGroup.visible = false;
       glbAbortController = new AbortController();
       loadAndPrepareGlbTrack(
         glbTrack,
@@ -1478,12 +1536,14 @@ export default function RaceCircuit3D({
           activeCurve.updateArcLengths();
           carGroundYCache.clear();
           initializedHeightSet.clear();
+          initializedQuatSet.clear();
           scene.add(loaded.root);
           proceduralGroup.visible = false;
 
           // Slightly softer fog for massive real-world 1:1 km terrains
           const fogCol = (scene.background as THREE.Color)?.getHex() ?? pal.bg;
-          scene.fog = new THREE.FogExp2(fogCol, Math.min(pal.fog, 0.00038));
+          baseFogDensity = Math.min(pal.fog, 0.00038);
+          scene.fog = new THREE.FogExp2(fogCol, baseFogDensity);
 
           // Scale cars realistically inside 12-15m real-world asphalt tracks
           carHandles.forEach((h) => h.group.scale.setScalar(1.32));
@@ -1499,12 +1559,16 @@ export default function RaceCircuit3D({
           overviewCenterZ = bCenter.z;
           overviewBaseY = (loaded.minRoadY + loaded.maxRoadY) * 0.5;
 
-          // Sync top-right vector minimap with extracted real .glb spline
+          // Mark circuit ready (triggers Intro TV fade-out and allows F1 lights to start!)
+          isCircuitReady = true;
           onTrackSplineReadyRef.current?.(loaded.splinePoints);
+          onCircuitReadyRef.current?.(true);
         })
         .catch((err) => {
           if (disposed || (err instanceof DOMException && err.name === 'AbortError')) return;
-          console.warn('[GLB Track Loader] Fallback to procedural track:', err);
+          console.warn('[GLB Track Loader] Failed to load GLB track:', err);
+          proceduralGroup.visible = true;
+          isCircuitReady = true;
           onGlbStatusRef.current?.({
             phase: 'FALLBACK',
             trackLabel: glbTrack.label,
@@ -1514,18 +1578,8 @@ export default function RaceCircuit3D({
             fromCache: false,
             errorMessage: err instanceof Error ? err.message : 'Errore rete o memoria',
           });
+          onCircuitReadyRef.current?.(true);
         });
-    } else if (glbTrack) {
-      // Quality set to Leggera (LOW): keep lightweight procedural fallback track active
-      onGlbStatusRef.current?.({
-        phase: 'FALLBACK',
-        trackLabel: glbTrack.label,
-        progress: 100,
-        loadedMB: 0,
-        totalMB: glbTrack.approxSizeMB,
-        fromCache: false,
-        errorMessage: 'Qualità Leggera attiva',
-      });
     }
 
     const afterDraw = (cb: () => void) => {
@@ -1551,9 +1605,12 @@ export default function RaceCircuit3D({
       const now = performance.now();
       const frameDelta = Math.min(0.05, clock.getDelta());
       const speed = raceSpeedRef.current;
+      const curSession = sessionModeRef.current;
+      const totalTrackLength = Math.max(500, activeCurve.getLength());
 
-      if (speed > 0 && !finishedEmitted) {
-        if (!raceStarted) {
+      // Block timer, lights, and simulation completely until the real .glb circuit is 100% ready!
+      if (isCircuitReady && speed > 0 && !finishedEmitted) {
+        if (curSession === 'RACE' && !raceStarted) {
           startElapsedSec += frameDelta;
           const nextLights =
             startElapsedSec >= lightsOutAtSec
@@ -1573,17 +1630,18 @@ export default function RaceCircuit3D({
           const simCtx = simCtxRef.current;
           let lastTickOut: ReturnType<typeof stepRaceSimulationTick> | null = null;
 
+          // Natural corner braking comparing tangent at u with u + 0.015
           const getCornerBrakeFactor = (rawProgress: number): number => {
-            const tPrev = (((rawProgress - 0.012) % 1) + 1) % 1;
-            const tNext = (((rawProgress + 0.022) % 1) + 1) % 1;
-            activeCurve.getTangentAt(tPrev, _prevTan).normalize();
-            activeCurve.getTangentAt(tNext, _nextTan).normalize();
+            const uNow = ((rawProgress % 1) + 1) % 1;
+            const uLook = (uNow + 0.015) % 1;
+            activeCurve.getTangent(uNow, _prevTan).normalize();
+            activeCurve.getTangent(uLook, _nextTan).normalize();
             const straightness = THREE.MathUtils.clamp(_prevTan.dot(_nextTan), 0, 1);
             return 0.56 + 0.5 * Math.pow(straightness, 1.35);
           };
 
           for (let s = 0; s < subSteps; s++) {
-            if (simCtx.scLapsRemaining > 0) {
+            if (curSession === 'RACE' && simCtx.scLapsRemaining > 0) {
               safetyCarProgressRef.current =
                 (safetyCarProgressRef.current + (stepDt / BASE_LAP_SECONDS) * 0.68) % 1;
             }
@@ -1595,11 +1653,13 @@ export default function RaceCircuit3D({
               stepDt,
               now,
               true,
-              getCornerBrakeFactor
+              getCornerBrakeFactor,
+              totalTrackLength,
+              curSession
             );
             carsRef.current = lastTickOut.sortedCars;
 
-            if (lastTickOut.leaderFinished) {
+            if (curSession === 'RACE' && lastTickOut.leaderFinished) {
               finishedEmitted = true;
               onHudSyncRef.current({
                 activeWeather: lastTickOut.activeWeather,
@@ -1613,7 +1673,7 @@ export default function RaceCircuit3D({
             }
           }
 
-          // Sync React HUD ONLY every 500ms (zero frame drops!)
+          // Sync React HUD ONLY every 500ms (zero frame drops, never mutates trackProgress!)
           if (lastTickOut && !finishedEmitted && now - lastHudSyncMs >= 500) {
             lastHudSyncMs = now;
             onHudSyncRef.current({
@@ -1664,8 +1724,12 @@ export default function RaceCircuit3D({
             activeCurve.getTangent(pNorm, _tan).normalize();
             _side.crossVectors(_up, _tan).normalize();
             _carPos.copy(_pt).addScaledVector(_side, 10.5);
-            const ry = activeGlb.sampleGroundYNear(_carPos.x, _pt.y, _carPos.z, _pt.y);
-            _carPos.y = ry + 0.16;
+            _sampleFront.copy(_carPos).addScaledVector(_tan, 2.2);
+            _sampleRear.copy(_carPos).addScaledVector(_tan, -2.2);
+            const hC = activeGlb.sampleGroundYNear(_carPos.x, _pt.y, _carPos.z, _pt.y);
+            const hF = activeGlb.sampleGroundYNear(_sampleFront.x, _pt.y, _sampleFront.z, hC);
+            const hR = activeGlb.sampleGroundYNear(_sampleRear.x, _pt.y, _sampleRear.z, hC);
+            _carPos.y = Math.max(hC, hF, hR) + 0.34;
           } else {
             const pNorm =
               car.pitPhase === 'ENTERING' ? 0.22 : car.pitPhase === 'STOPPED' ? 0.5 : 0.78;
@@ -1685,10 +1749,10 @@ export default function RaceCircuit3D({
           _tan.add(_nextTan).normalize();
           _side.crossVectors(_up, _tan).normalize();
 
-          // Staggered 2-file grid launch; center racing line during race with smooth overtake lane (-0.58 / +0.58)
+          // Staggered 2-file grid launch; center racing line during session with smooth overtake lane (-0.58 / +0.58)
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
           let targetLateral = 0;
-          if (!raceStarted || (car.lap === 1 && car.trackProgress < 0.045)) {
+          if (curSession === 'RACE' && (!raceStarted || (car.lap === 1 && car.trackProgress < 0.045))) {
             targetLateral = gridSlot % 2 === 0 ? -0.58 : 0.58;
           } else {
             const carAbs = car.lap + car.trackProgress;
@@ -1715,16 +1779,22 @@ export default function RaceCircuit3D({
 
           const prevLat = car.smoothLateral ?? targetLateral;
           const latAlpha = 1 - Math.exp(-4.5 * frameDelta);
-          car.smoothLateral = !raceStarted
-            ? targetLateral
-            : THREE.MathUtils.lerp(prevLat, targetLateral, latAlpha);
+          car.smoothLateral =
+            curSession === 'RACE' && !raceStarted
+              ? targetLateral
+              : THREE.MathUtils.lerp(prevLat, targetLateral, latAlpha);
 
           _carPos.copy(_pt).addScaledVector(_side, car.smoothLateral);
 
           if (activeGlb) {
-            // Vertical raycast close to asphalt (y + 2.2 -> down, far = 5.0, normal.y > 0.7) for zero sinking
-            const hitY = activeGlb.sampleGroundYNear(_carPos.x, _carPos.y, _carPos.z, _pt.y);
-            const targetY = hitY + 0.16;
+            // 3-point vertical raycast (center, nose +2.2m, rear -2.2m) on upward asphalt (normal.y > 0.7) -> maxY + 0.34
+            _sampleFront.copy(_carPos).addScaledVector(_tan, 2.2);
+            _sampleRear.copy(_carPos).addScaledVector(_tan, -2.2);
+            const hitCenter = activeGlb.sampleGroundYNear(_carPos.x, _carPos.y, _carPos.z, _pt.y);
+            const hitFront = activeGlb.sampleGroundYNear(_sampleFront.x, _carPos.y, _sampleFront.z, hitCenter);
+            const hitRear = activeGlb.sampleGroundYNear(_sampleRear.x, _carPos.y, _sampleRear.z, hitCenter);
+            const maxHitY = Math.max(hitCenter, hitFront, hitRear);
+            const targetY = maxHitY + 0.34;
             carGroundYCache.set(car.driverId, targetY);
             const prevY = handle.group.position.y;
             const smoothAlpha = 1 - Math.exp(-10.0 * frameDelta);
@@ -1751,7 +1821,8 @@ export default function RaceCircuit3D({
           handle.group.quaternion.slerp(_targetQuat, rotAlpha);
         }
 
-        const spin = raceStarted ? (car.speedKmh / 48) * frameDelta * Math.max(1, speed) * 4.5 : 0;
+        const movingNow = curSession !== 'RACE' || raceStarted;
+        const spin = movingNow ? (car.speedKmh / 48) * frameDelta * Math.max(1, speed) * 4.5 : 0;
         for (let w = 0; w < handle.wheels.length; w++) {
           handle.wheels[w].rotation.x += spin;
         }
@@ -1774,14 +1845,20 @@ export default function RaceCircuit3D({
       });
       frameCounter++;
 
-      if (safetyCarActiveRef.current) {
+      if (safetyCarActiveRef.current && curSession === 'RACE') {
         scHandle.group.visible = true;
         const scT = ((safetyCarProgressRef.current % 1) + 1) % 1;
-        activeCurve.getPointAt(scT, _pt);
-        activeCurve.getTangentAt(scT, _tan).normalize();
-        const scY = activeGlb
-          ? activeGlb.sampleGroundYNear(_pt.x, _pt.y, _pt.z, _pt.y) + 0.16
-          : Y_CARS;
+        activeCurve.getPoint(scT, _pt);
+        activeCurve.getTangent(scT, _tan).normalize();
+        let scY = Y_CARS;
+        if (activeGlb) {
+          _sampleFront.copy(_pt).addScaledVector(_tan, 2.2);
+          _sampleRear.copy(_pt).addScaledVector(_tan, -2.2);
+          const scC = activeGlb.sampleGroundYNear(_pt.x, _pt.y, _pt.z, _pt.y);
+          const scF = activeGlb.sampleGroundYNear(_sampleFront.x, _pt.y, _sampleFront.z, scC);
+          const scR = activeGlb.sampleGroundYNear(_sampleRear.x, _pt.y, _sampleRear.z, scC);
+          scY = Math.max(scC, scF, scR) + 0.34;
+        }
         scHandle.group.position.set(_pt.x, scY, _pt.z);
         _lookTarget.copy(_pt).add(_tan).setY(scY + _tan.y);
         scHandle.group.lookAt(_lookTarget);
@@ -1793,44 +1870,81 @@ export default function RaceCircuit3D({
         waterMat.roughness = 0.1 + Math.sin(now * 0.0012) * 0.025;
       }
 
-      // Broadcast TV Camera Choreography: sync camera position directly from followed car mesh position (zero relative jitter)
-      const effectiveMode: BroadcastCameraMode = activePitPlayerCar
-        ? 'PIT_ZOOM'
-        : cameraModeRef.current;
+      // 4 Calibrated Broadcast Cameras: P1 / P2 (FOV 38°, d=13.5, h=5.4, 52°), MEDIA (FOV 42°, d=28, h=16.5, 48°), OVERVIEW (FOV 45°, h=85, z+55, fog=0.0005), PIT_ZOOM
+      const effectiveMode: BroadcastCameraMode =
+        curSession === 'RACE' && activePitPlayerCar
+          ? 'PIT_ZOOM'
+          : cameraModeRef.current;
       let followedObj: THREE.Object3D | null = null;
+      let targetFov = 38;
 
       if (effectiveMode === 'PIT_ZOOM') {
+        targetFov = 38;
         const pitTarget = activePitPlayerCar
           ? carHandles.get((activePitPlayerCar as RaceCarTelemetry).driverId)?.group ?? null
-          : null;
+          : (activeFollowSlotRef.current === 2 && p2Car
+              ? carHandles.get((p2Car as RaceCarTelemetry).driverId)?.group ?? null
+              : p1Car
+                ? carHandles.get((p1Car as RaceCarTelemetry).driverId)?.group ?? null
+                : null);
         if (pitTarget) {
           followedObj = pitTarget;
-          _desiredCamPos.copy(pitTarget.position).add(new THREE.Vector3(18, 34, 20));
-          _lookTarget.copy(pitTarget.position).add(new THREE.Vector3(0, 1.0, 0));
+          _desiredCamPos.copy(pitTarget.position).add(new THREE.Vector3(10, 8.5, 11));
+          _lookTarget.copy(pitTarget.position).add(new THREE.Vector3(0, 0.9, 0));
         } else {
-          _desiredCamPos.set(22, 35, 22);
+          _desiredCamPos.set(22, 16, 22);
           _lookTarget.set(0, 1, 0);
         }
+      } else if (effectiveMode === 'MEDIA') {
+        targetFov = 42;
+        const mediaTargetCar = activeFollowSlotRef.current === 2 ? p2Car : p1Car;
+        followedObj = mediaTargetCar
+          ? carHandles.get((mediaTargetCar as RaceCarTelemetry).driverId)?.group ?? null
+          : null;
+        if (followedObj) {
+          _desiredCamPos
+            .copy(followedObj.position)
+            .add(new THREE.Vector3(MEDIA_CAM_OFFSET_X, MEDIA_CAM_HEIGHT, MEDIA_CAM_OFFSET_Z));
+          _lookTarget.copy(followedObj.position).add(new THREE.Vector3(0, 0.8, 0));
+        }
       } else if (effectiveMode === 'P1' && p1Car) {
+        targetFov = 38;
         followedObj = carHandles.get((p1Car as RaceCarTelemetry).driverId)?.group ?? null;
         if (followedObj) {
-          _desiredCamPos.copy(followedObj.position).add(new THREE.Vector3(14, 51, 37.5));
+          _desiredCamPos
+            .copy(followedObj.position)
+            .add(new THREE.Vector3(P_CAM_OFFSET_X, P_CAM_HEIGHT, P_CAM_OFFSET_Z));
           _lookTarget.copy(followedObj.position).add(new THREE.Vector3(0, 0.8, 0));
         }
       } else if (effectiveMode === 'P2' && p2Car) {
+        targetFov = 38;
         followedObj = carHandles.get((p2Car as RaceCarTelemetry).driverId)?.group ?? null;
         if (followedObj) {
-          _desiredCamPos.copy(followedObj.position).add(new THREE.Vector3(14, 51, 37.5));
+          _desiredCamPos
+            .copy(followedObj.position)
+            .add(new THREE.Vector3(P_CAM_OFFSET_X, P_CAM_HEIGHT, P_CAM_OFFSET_Z));
           _lookTarget.copy(followedObj.position).add(new THREE.Vector3(0, 0.8, 0));
         }
       } else {
-        overviewAngle += frameDelta * 0.055;
+        targetFov = 45;
+        overviewAngle += frameDelta * 0.03;
         _desiredCamPos.set(
-          overviewCenterX + Math.sin(overviewAngle) * overviewRadius,
-          overviewBaseY + overviewRadius * 0.92,
-          overviewCenterZ + Math.cos(overviewAngle) * overviewRadius * 0.84
+          overviewCenterX + Math.sin(overviewAngle) * 18,
+          overviewBaseY + 85,
+          overviewCenterZ + 55 + Math.cos(overviewAngle) * 12
         );
         _lookTarget.set(overviewCenterX, overviewBaseY, overviewCenterZ);
+      }
+
+      if (scene.fog instanceof THREE.FogExp2) {
+        const desiredFog = effectiveMode === 'OVERVIEW' ? 0.0005 : baseFogDensity;
+        if (Math.abs(scene.fog.density - desiredFog) > 0.00001) {
+          scene.fog.density = desiredFog;
+        }
+      }
+      if (Math.abs(camera.fov - targetFov) > 0.05) {
+        camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-8.0 * frameDelta));
+        camera.updateProjectionMatrix();
       }
 
       // Smooth camera dampening (1 - exp(-6 * delta))
@@ -1939,8 +2053,9 @@ export default function RaceCircuit3D({
         container.removeChild(renderer.domElement);
       }
       envRefs.current = null;
+      resetStartLightsFnRef.current = null;
     };
-  }, [circuit.id, biome, glbTrack?.key, graphicsQuality !== 'LOW']);
+  }, [circuit.id, biome, glbTrack?.key]);
 
   return <div ref={mountRef} className="w-full h-full relative" />;
 }

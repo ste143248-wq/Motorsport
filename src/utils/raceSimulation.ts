@@ -97,6 +97,7 @@ export function createInitialRaceCars(
       lap: 1,
       trackProgress: -0.005 - idx * 0.0042,
       smoothLateral: idx % 2 === 0 ? -0.58 : 0.58,
+      currentSpeed: 0,
       speedKmh: 0,
       totalTimeSec: 0,
       lastLapSec: 0,
@@ -254,7 +255,9 @@ export function stepRaceSimulationTick(
   dt: number,
   nowMs: number,
   autoAiRefuel = true,
-  getCornerBrakeFactor?: (trackProgress: number) => number
+  getCornerBrakeFactor?: (trackProgress: number) => number,
+  trackLengthMeters?: number,
+  sessionMode: 'PRACTICE' | 'QUALIFYING' | 'RACE' = 'RACE'
 ): {
   sortedCars: RaceCarTelemetry[];
   activeWeather: WeatherCondition;
@@ -264,7 +267,9 @@ export function stepRaceSimulationTick(
   const circuit = getCurrentCircuit(career);
   const playerTeam = getPlayerTeam(career);
   const baseLapDuration = BASE_LAP_SECONDS;
+  const totalTrackLength = Math.max(500, trackLengthMeters ?? circuit.lengthKm * 1000);
   const baseRealLap = 74 + circuit.lengthKm * 2.2;
+  const isRaceMode = sessionMode === 'RACE';
 
   simCtx.raceTimeSec += dt;
 
@@ -301,7 +306,9 @@ export function stepRaceSimulationTick(
     if (car.inPitLane) {
       car.totalTimeSec += dt * (baseRealLap / baseLapDuration);
       if (car.pitPhase === 'ENTERING') {
-        car.trackProgress += (dt / baseLapDuration) * 0.55;
+        const pitSpeedMs = (totalTrackLength / baseLapDuration) * 0.55;
+        car.currentSpeed = pitSpeedMs;
+        car.trackProgress += (pitSpeedMs * dt) / totalTrackLength;
         car.speedKmh = 80;
         if (car.trackProgress >= 0.995 || car.trackProgress < 0.05) {
           car.pitPhase = 'STOPPED';
@@ -319,9 +326,15 @@ export function stepRaceSimulationTick(
           car.pitTimerSec = baseStop + hadError + fuelAddSec + (car.repairInPit ? repairDuration : 0);
         }
       } else if (car.pitPhase === 'STOPPED') {
+        car.currentSpeed = 0;
         car.speedKmh = 0;
-        car.pitTimerSec -= dt;
-        if (car.pitTimerSec <= 0) {
+        if (isRaceMode) {
+          car.pitTimerSec -= dt;
+        } else {
+          // In Practice/Qualifying, cars remain parked in BOX until sent out manually
+          car.pitTimerSec = Math.max(0, car.pitTimerSec - dt);
+        }
+        if (isRaceMode && car.pitTimerSec <= 0) {
           car.compound = car.nextCompound;
           car.tireWear = 100;
           car.tireTemp = tyreWarmupBan ? 58 : 74;
@@ -347,7 +360,9 @@ export function stepRaceSimulationTick(
           car.pitPhase = 'EXITING';
         }
       } else if (car.pitPhase === 'EXITING') {
-        car.trackProgress += (dt / baseLapDuration) * 0.65;
+        const exitSpeedMs = (totalTrackLength / baseLapDuration) * 0.65;
+        car.currentSpeed = exitSpeedMs;
+        car.trackProgress += (exitSpeedMs * dt) / totalTrackLength;
         car.speedKmh = 80;
         if (car.trackProgress >= 0.08 && car.trackProgress < 0.5) {
           car.inPitLane = false;
@@ -437,23 +452,24 @@ export function stepRaceSimulationTick(
     const cornerMult = getCornerBrakeFactor
       ? Math.max(0.45, Math.min(1.12, getCornerBrakeFactor(car.trackProgress)))
       : 1.0;
-    // Progressive standing-start acceleration ramp over the first 2.5 seconds after lights out
+    // Progressive standing-start acceleration ramp over the first 2.5 seconds after lights out (RACE only)
     const launchT = Math.max(0, Math.min(1, simCtx.raceTimeSec / 2.5));
-    const launchRamp = simCtx.raceTimeSec < 2.5 ? launchT * (2 - launchT) : 1.0;
-    const deltaProg = (dt / baseLapDuration) * speedFactor * cornerMult * launchRamp;
+    const launchRamp =
+      !isRaceMode || simCtx.raceTimeSec >= 2.5 ? 1.0 : launchT * (2 - launchT);
+    const targetSpeedMs =
+      (totalTrackLength / baseLapDuration) * speedFactor * cornerMult * launchRamp;
+    const prevSpeedMs = car.currentSpeed ?? 0;
+    const speedSmoothAlpha = 1 - Math.exp(-2.5 * Math.min(0.1, dt));
+    car.currentSpeed =
+      !isRaceMode && prevSpeedMs === 0
+        ? targetSpeedMs
+        : prevSpeedMs + (targetSpeedMs - prevSpeedMs) * speedSmoothAlpha;
+    const deltaProg = (car.currentSpeed * dt) / totalTrackLength;
     const prevProg = car.trackProgress;
     car.trackProgress += deltaProg;
     car.totalTimeSec += (dt / baseLapDuration) * (baseRealLap / Math.max(0.5, speedFactor));
-    car.speedKmh = Math.round(
-      Math.max(
-        0,
-        Math.min(
-          342,
-          (302 * speedFactor * (cornerMult / 1.06) + Math.sin(nowMs * 0.003 + car.position) * 8) *
-            launchRamp
-        )
-      )
-    );
+    const baseSpeedRatio = Math.max(0, car.currentSpeed / Math.max(1, totalTrackLength / baseLapDuration));
+    car.speedKmh = Math.round(Math.max(0, Math.min(342, 298 * baseSpeedRatio)));
 
     // Tire wear & temp & fuel burn
     const tempWearMult = car.tireTemp > 102 ? 1.18 : car.tireTemp < 65 ? 1.08 : 1.0;
@@ -489,16 +505,21 @@ export function stepRaceSimulationTick(
       car.fuelLaps - deltaProg * getEngineFuelMult(car.engineMode) * chassisFuelMult
     );
 
-    // Immediate Out-of-Fuel DNF
-    if (car.fuelLaps <= 0) {
+    // Immediate Out-of-Fuel DNF (only during RACE)
+    if (isRaceMode && car.fuelLaps <= 0) {
       car.retired = true;
       car.retireReason = 'Ritirato (Senza Carburante)';
       car.speedKmh = 0;
+      car.currentSpeed = 0;
       return;
+    }
+    if (!isRaceMode) {
+      car.fuelLaps = Math.max(4, car.fuelLaps);
+      car.tireWear = Math.max(35, car.tireWear);
     }
 
     // AI Pit Request logic (tires, wet mismatch, or low fuel when refueling allowed)
-    if (!car.isPlayer && !car.pitRequested && car.lap < circuit.laps - 1) {
+    if (isRaceMode && !car.isPlayer && !car.pitRequested && car.lap < circuit.laps - 1) {
       const wrongWetTire =
         (activeWeather === WeatherCondition.HEAVY_RAIN && car.compound !== TireCompound.WET) ||
         (activeWeather === WeatherCondition.LIGHT_RAIN &&
@@ -537,6 +558,12 @@ export function stepRaceSimulationTick(
         car.bestLapSec = car.lastLapSec;
       }
       car.lap += 1;
+
+      if (!isRaceMode) {
+        // Keep laps flowing smoothly in Practice / Qualifying without wear/failure/finish
+        if (car.lap > maxLap) maxLap = car.lap;
+        return;
+      }
 
       if (car.position === 1 && simCtx.scLapsRemaining > 0) {
         simCtx.scLapsRemaining = Math.max(0, simCtx.scLapsRemaining - 1);
@@ -577,6 +604,7 @@ export function stepRaceSimulationTick(
           car.retired = true;
           car.retireReason = `Ritirato: Guasto ${getPartLabel(worstPart)}`;
           car.speedKmh = 0;
+          car.currentSpeed = 0;
           return;
         }
       }
@@ -605,6 +633,7 @@ export function stepRaceSimulationTick(
           car.retired = true;
           car.retireReason = 'Incidente di Gara';
           car.speedKmh = 0;
+          car.currentSpeed = 0;
           simCtx.crashesCount += 1;
           if (simCtx.scEventsCount < 2 && simCtx.scLapsRemaining === 0) {
             simCtx.scLapsRemaining = 2;
@@ -615,7 +644,7 @@ export function stepRaceSimulationTick(
       }
     }
 
-    if (prevProg < 0.99 && car.lap > circuit.laps) {
+    if (isRaceMode && prevProg < 0.99 && car.lap > circuit.laps) {
       leaderFinished = true;
     }
     if (car.lap > maxLap) maxLap = car.lap;
@@ -623,6 +652,7 @@ export function stepRaceSimulationTick(
 
   // Heavy rain mid-race Safety Car trigger (lap-synchronized, max 2 SC events)
   if (
+    isRaceMode &&
     simCtx.scLapsRemaining === 0 &&
     simCtx.scEventsCount < 2 &&
     activeWeather === WeatherCondition.HEAVY_RAIN &&
