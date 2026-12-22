@@ -1,10 +1,15 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, Database, Play, Plus, Star, Trash2 } from 'lucide-react';
+import { ArrowLeft, Database, Download, Maximize2, Play, Plus, Star, Trash2 } from 'lucide-react';
 import {
   createInitialDrivers,
   createInitialTeams,
   createNewCareer,
 } from '../data/initialDatabase';
+import {
+  isAndroidNativeWebView,
+  requestImmersiveFullscreen,
+  usePWAInstall,
+} from '../hooks/usePWAInstall';
 import { CareerState, Driver, LiveryConfig, SeriesTier, Team } from '../types/game';
 import {
   CustomDatabaseData,
@@ -56,6 +61,9 @@ export default function MainMenu({
 }: MainMenuProps) {
   const [step, setStep] = useState<MenuStep>('TITLE');
   const [selectedTier, setSelectedTier] = useState<SeriesTier>(SeriesTier.ERS);
+  const [showIOSInstallHint, setShowIOSInstallHint] = useState(false);
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const isNativeShell = isAndroidNativeWebView();
   const [customDb, setCustomDb] = useState<CustomDatabaseData>(
     () => loadCustomDatabase() ?? buildDefaultDatabase()
   );
@@ -345,7 +353,12 @@ export default function MainMenu({
           {savedCareer && savedTeam && (
             <div className="bg-zinc-950/88 border border-white/20 rounded-xl p-3 flex items-center justify-between gap-3">
               <button
-                onClick={onContinueCareer}
+                onClick={() => {
+                  if (window.matchMedia('(pointer: coarse)').matches) {
+                    requestImmersiveFullscreen();
+                  }
+                  onContinueCareer();
+                }}
                 className="flex-1 flex items-center gap-3 text-left group cursor-pointer"
               >
                 <div className="w-10 h-10 rounded-lg bg-emerald-600 group-hover:bg-emerald-500 flex items-center justify-center shrink-0 transition-colors">
@@ -371,13 +384,49 @@ export default function MainMenu({
           )}
 
           <button
-            onClick={() => setStep('TEAM_SELECT')}
+            onClick={() => {
+              if (window.matchMedia('(pointer: coarse)').matches) {
+                requestImmersiveFullscreen();
+              }
+              setStep('TEAM_SELECT');
+            }}
             className="w-full py-4 px-6 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-display text-2xl font-bold tracking-wider flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
           >
             <Plus className="w-5 h-5" />
             NUOVA CARRIERA
           </button>
         </div>
+
+        {/* Discreet Corner Actions: PWA Install / Fullscreen (browser only) + Database Editor */}
+        {!isNativeShell && (
+          <div className="absolute bottom-5 left-6 flex items-center gap-2">
+            {!isInstalled && isInstallable && (
+              <button
+                onClick={install}
+                className="px-3.5 py-2 rounded-xl bg-zinc-950/85 hover:bg-zinc-900 border border-white/15 text-xs font-semibold tracking-wider uppercase text-zinc-300 hover:text-white flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-400" />
+                INSTALLA APP
+              </button>
+            )}
+            {!isInstalled && isIOS && !isInstallable && (
+              <button
+                onClick={() => setShowIOSInstallHint(true)}
+                className="px-3.5 py-2 rounded-xl bg-zinc-950/85 hover:bg-zinc-900 border border-white/15 text-xs font-semibold tracking-wider uppercase text-zinc-300 hover:text-white flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-400" />
+                INSTALLA SU iOS
+              </button>
+            )}
+            <button
+              onClick={requestImmersiveFullscreen}
+              title="Schermo intero"
+              className="p-2 rounded-xl bg-zinc-950/85 hover:bg-zinc-900 border border-white/15 text-zinc-300 hover:text-white transition-colors cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Discreet Corner Secondary Button: Database Editor ONLY in Main Menu */}
         <button
@@ -387,6 +436,24 @@ export default function MainMenu({
           <Database className="w-3.5 h-3.5 text-zinc-400" />
           EDITOR DATABASE
         </button>
+
+        {showIOSInstallHint && (
+          <div className="fixed inset-0 z-50 bg-zinc-950/80 flex items-center justify-center p-4">
+            <div className="w-full max-w-sm bg-zinc-950 border border-white/15 rounded-2xl p-5 text-left space-y-3">
+              <h3 className="font-display text-2xl font-bold text-white">Installa su iPhone / iPad</h3>
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                1. Tocca l'icona <strong className="text-white">Condividi</strong> nella barra di Safari.<br />
+                2. Seleziona <strong className="text-white">Aggiungi alla schermata Home</strong> per giocare a schermo intero.
+              </p>
+              <button
+                onClick={() => setShowIOSInstallHint(false)}
+                className="w-full py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+              >
+                Chiudi
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
