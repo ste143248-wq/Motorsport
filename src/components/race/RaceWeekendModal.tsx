@@ -781,14 +781,14 @@ export default function RaceWeekendModal({
     setOpenPanel: (tab: DriverPanelTab) => void,
     alignRight: boolean
   ) => {
-    if (!car) return <div className="w-[300px]" />;
+    if (!car) return <div className="w-[240px] sm:w-[270px]" />;
     const accentBg = slot === 1 ? 'bg-orange-500' : 'bg-sky-500';
     const accentBorder = slot === 1 ? 'border-orange-500/70' : 'border-sky-500/70';
     const toggle = (tab: Exclude<DriverPanelTab, null>) =>
       setOpenPanel(openPanel === tab ? null : tab);
 
     return (
-      <div className="relative w-[290px] sm:w-[320px] shrink-0">
+      <div className="relative w-full max-w-[285px]">
         {/* Expandable Popup Panel anchored cleanly ABOVE card (zero overlap!) */}
         {openPanel && (
           <div
@@ -1066,11 +1066,11 @@ export default function RaceWeekendModal({
             </div>
           </div>
 
-          {/* 3 Compact MM PC Expand Buttons */}
-          <div className="grid grid-cols-3 gap-1">
+          {/* 3 Compact MM PC Expand Buttons (Box (Pit), Condizione, Strategia fully visible) */}
+          <div className="flex items-center gap-1">
             <button
               onClick={() => toggle('BOX')}
-              className={`py-1 rounded-md text-[10px] font-bold cursor-pointer border ${
+              className={`flex-1 min-w-0 px-1.5 py-1 rounded-md text-[10px] font-bold cursor-pointer border whitespace-nowrap ${
                 openPanel === 'BOX'
                   ? 'bg-rose-600 border-rose-400 text-white'
                   : car.pitRequested
@@ -1082,7 +1082,7 @@ export default function RaceWeekendModal({
             </button>
             <button
               onClick={() => toggle('CONDITION')}
-              className={`py-1 rounded-md text-[10px] font-bold cursor-pointer border ${
+              className={`flex-1 min-w-0 px-1.5 py-1 rounded-md text-[10px] font-bold cursor-pointer border whitespace-nowrap ${
                 openPanel === 'CONDITION'
                   ? 'bg-sky-600 border-sky-400 text-white'
                   : car.carCondition < 40
@@ -1094,14 +1094,14 @@ export default function RaceWeekendModal({
             </button>
             <button
               onClick={() => toggle('STRATEGY')}
-              className={`py-1 rounded-md text-[10px] font-bold cursor-pointer border flex items-center justify-center gap-1 ${
+              className={`flex-1 min-w-0 px-1.5 py-1 rounded-md text-[10px] font-bold cursor-pointer border whitespace-nowrap flex items-center justify-center gap-1 ${
                 openPanel === 'STRATEGY'
                   ? 'bg-amber-600 border-amber-400 text-white'
                   : 'bg-zinc-900 border-white/10 text-zinc-200 hover:bg-zinc-800'
               }`}
             >
-              <SlidersHorizontal className="w-2.5 h-2.5" />
-              Strategia
+              <SlidersHorizontal className="w-2.5 h-2.5 shrink-0" />
+              <span>Strategia</span>
             </button>
           </div>
         </div>
@@ -1315,26 +1315,26 @@ export default function RaceWeekendModal({
 
       {/* BOTTOM PIT WALL: DRIVER 1 (LEFT) | SPEED & CAMERA (CENTER) | DRIVER 2 (RIGHT) */}
       <div className="absolute bottom-2.5 left-2.5 right-2.5 z-20 flex items-end justify-between gap-2 pointer-events-none">
-        <div className="pointer-events-auto">
+        <div className="pointer-events-auto flex-1 min-w-0 max-w-[285px]">
           {renderDriverCard(1, p1Car, p1Panel, setP1Panel, false)}
         </div>
 
         {/* Center Playback Speed & Broadcast Camera Controls */}
-        <div className="pointer-events-auto flex flex-col items-center gap-1.5 pb-0.5">
+        <div className="pointer-events-auto flex flex-col items-center gap-1 pb-0.5 shrink-0">
           <div className="bg-[#0c0f14]/94 border border-white/15 rounded-xl p-1 flex items-center gap-0.5 shadow-xl">
-            <Camera className="w-3.5 h-3.5 text-zinc-400 ml-1 mr-0.5" />
+            <Camera className="w-3 h-3 text-zinc-400 ml-1 mr-0.5 shrink-0" />
             {(
               [
-                { id: 'P1', label: `Pilota 1` },
-                { id: 'P2', label: `Pilota 2` },
+                { id: 'P1', label: `P1` },
+                { id: 'P2', label: `P2` },
                 { id: 'OVERVIEW', label: 'Panoramica' },
-                { id: 'PIT_ZOOM', label: 'Zoom Box' },
+                { id: 'PIT_ZOOM', label: 'Box' },
               ] as const
             ).map((cam) => (
               <button
                 key={cam.id}
                 onClick={() => setCameraMode(cam.id)}
-                className={`px-2 py-1 rounded-lg text-[10px] font-semibold cursor-pointer whitespace-nowrap ${
+                className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold cursor-pointer whitespace-nowrap ${
                   cameraMode === cam.id
                     ? 'bg-rose-600 text-white'
                     : 'text-zinc-300 hover:text-white'
@@ -1345,12 +1345,12 @@ export default function RaceWeekendModal({
             ))}
           </div>
 
-          <div className="bg-[#0c0f14]/94 border border-white/15 rounded-xl p-1 flex items-center gap-1 shadow-xl">
+          <div className="bg-[#0c0f14]/94 border border-white/15 rounded-xl p-1 flex items-center gap-0.5 shadow-xl">
             {([0, 1, 2, 4, 12] as RaceSpeed[]).map((sp) => (
               <button
                 key={sp}
                 onClick={() => setRaceSpeed(sp)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-mono-tabular font-black cursor-pointer ${
+                className={`px-2 py-1 rounded-lg text-[10px] font-mono-tabular font-black cursor-pointer ${
                   raceSpeed === sp
                     ? 'bg-emerald-600 text-white'
                     : 'text-zinc-300 hover:text-white'
@@ -1360,7 +1360,7 @@ export default function RaceWeekendModal({
                   <Pause className="w-3.5 h-3.5" />
                 ) : sp === 1 ? (
                   <span className="flex items-center gap-0.5">
-                    <Play className="w-3 h-3" />×1
+                    <Play className="w-2.5 h-2.5" />×1
                   </span>
                 ) : (
                   `×${sp}`
@@ -1370,7 +1370,7 @@ export default function RaceWeekendModal({
           </div>
         </div>
 
-        <div className="pointer-events-auto">
+        <div className="pointer-events-auto flex-1 min-w-0 max-w-[285px] flex justify-end">
           {renderDriverCard(2, p2Car, p2Panel, setP2Panel, true)}
         </div>
       </div>
