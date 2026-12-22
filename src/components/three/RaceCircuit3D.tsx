@@ -311,7 +311,8 @@ function buildMultiSphereTree(
   geoms.push(trunkGeo);
   const trunk = new THREE.Mesh(trunkGeo, trunkMat);
   trunk.position.y = 2.75 * scale;
-  trunk.castShadow = true;
+  trunk.castShadow = false;
+  trunk.receiveShadow = true;
   g.add(trunk);
 
   const puffs: [number, number, number, number][] = [
@@ -325,7 +326,7 @@ function buildMultiSphereTree(
     geoms.push(sg);
     const leaf = new THREE.Mesh(sg, leafMats[(seed + idx) % leafMats.length]);
     leaf.position.set(px * scale, py * scale, pz * scale);
-    leaf.castShadow = true;
+    leaf.castShadow = false;
     leaf.receiveShadow = true;
     g.add(leaf);
   });
@@ -352,7 +353,8 @@ function buildPalmTree(
   const trunkGeo = new THREE.TubeGeometry(curve, 8, 0.4 * scale, 6, false);
   geoms.push(trunkGeo);
   const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-  trunk.castShadow = true;
+  trunk.castShadow = false;
+  trunk.receiveShadow = true;
   g.add(trunk);
 
   const top = new THREE.Vector3(0.9 * scale, 9.2 * scale, 0.45 * scale);
@@ -367,7 +369,8 @@ function buildPalmTree(
     const frond = new THREE.Mesh(frondGeo, frondMat);
     frond.position.set(0, -0.35 * scale, 2.2 * scale);
     frond.rotation.x = 0.36;
-    frond.castShadow = true;
+    frond.castShadow = false;
+    frond.receiveShadow = true;
     pivot.add(frond);
     g.add(pivot);
   }
@@ -405,7 +408,8 @@ function buildYacht(
   geoms.push(hullGeo);
   const hull = new THREE.Mesh(hullGeo, hullMat);
   hull.position.y = 2.4 * scale;
-  hull.castShadow = true;
+  hull.castShadow = false;
+  hull.receiveShadow = true;
   g.add(hull);
 
   const deckGeo = new THREE.BoxGeometry(6.4 * scale, 0.45 * scale, 15.5 * scale);
@@ -418,7 +422,8 @@ function buildYacht(
   geoms.push(cabinGeo);
   const cabin = new THREE.Mesh(cabinGeo, hullMat);
   cabin.position.set(0, 4.1 * scale, -1.0 * scale);
-  cabin.castShadow = true;
+  cabin.castShadow = false;
+  cabin.receiveShadow = true;
   g.add(cabin);
 
   const glassGeo = new THREE.BoxGeometry(5.76 * scale, 0.9 * scale, 9.6 * scale);
@@ -551,6 +556,33 @@ function getBiomePalette(biome: TrackBiome, isWet: boolean) {
   };
 }
 
+function createSoftParticleTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(
+    size * 0.5,
+    size * 0.5,
+    0,
+    size * 0.5,
+    size * 0.5,
+    size * 0.5
+  );
+  grad.addColorStop(0.0, 'rgba(248, 252, 255, 0.95)');
+  grad.addColorStop(0.35, 'rgba(219, 234, 254, 0.52)');
+  grad.addColorStop(0.7, 'rgba(186, 230, 253, 0.14)');
+  grad.addColorStop(1.0, 'rgba(186, 230, 253, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  return tex;
+}
+
 // Pre-allocated math helpers (zero GC inside animation loop)
 const _pt = new THREE.Vector3();
 const _tan = new THREE.Vector3();
@@ -575,11 +607,11 @@ const _pitLatDir = new THREE.Vector3();
 const _moveDir = new THREE.Vector3();
 
 // Exact TV Broadcast 3/4 camera constants relative to followed car (forward = tangent, right = (-tangent.z, 0, tangent.x))
-const P_CAM_BACK = 4.5;
-const P_CAM_RIGHT = 16.5;
-const P_CAM_HEIGHT = 11.5;
-const P_CAM_LOOK_AHEAD = 2.5;
-const P_CAM_LOOK_Y = 0.5;
+const P_CAM_BACK = 19.5;
+const P_CAM_RIGHT = 3.5;
+const P_CAM_HEIGHT = 6.4;
+const P_CAM_LOOK_AHEAD = 14.0;
+const P_CAM_LOOK_Y = 0.8;
 
 const MEDIA_CAM_BACK = 6.0;
 const MEDIA_CAM_RIGHT = 26.0;
@@ -633,7 +665,7 @@ function RaceCircuit3D({
     asphaltMat: THREE.MeshStandardMaterial;
     dryTex: THREE.CanvasTexture;
     wetTex: THREE.CanvasTexture;
-    rainSystem: THREE.Points;
+    rainSystem: THREE.LineSegments;
     spraySystem: THREE.Points;
     sunLight: THREE.DirectionalLight;
     hemiLight: THREE.HemisphereLight;
@@ -693,10 +725,11 @@ function RaceCircuit3D({
     const isWet =
       weather === WeatherCondition.LIGHT_RAIN ||
       weather === WeatherCondition.HEAVY_RAIN;
+    const isLow = graphicsQualityRef.current === 'LOW' || refs.isSoftwareGl;
     const pal = getBiomePalette(biome, isWet);
 
     refs.scene.background = new THREE.Color(pal.bg);
-    refs.scene.fog = new THREE.FogExp2(pal.bg, pal.fog);
+    refs.scene.fog = new THREE.FogExp2(pal.bg, isWet ? pal.fog * 1.45 : pal.fog);
     refs.sunLight.color.set(pal.sunCol);
     refs.sunLight.intensity = pal.sunInt;
     refs.hemiLight.intensity = pal.hemiInt;
@@ -708,8 +741,8 @@ function RaceCircuit3D({
     refs.asphaltMat.metalness = glossy ? 0.34 : 0.08;
     refs.asphaltMat.needsUpdate = true;
 
-    refs.rainSystem.visible = isWet;
-    refs.spraySystem.visible = isWet;
+    refs.rainSystem.visible = !isLow && isWet;
+    refs.spraySystem.visible = !isLow && isWet;
   }, [weather, biome]);
 
   useEffect(() => {
@@ -774,15 +807,15 @@ function RaceCircuit3D({
           : new THREE.Vector3(180, 230, 150);
     sunLight.position.copy(sunOffset);
     sunLight.castShadow = shadowsInit;
-    sunLight.shadow.mapSize.set(512, 512);
-    sunLight.shadow.camera.left = -160;
-    sunLight.shadow.camera.right = 160;
-    sunLight.shadow.camera.top = 160;
-    sunLight.shadow.camera.bottom = -160;
+    sunLight.shadow.mapSize.set(2048, 2048);
+    sunLight.shadow.camera.left = -90;
+    sunLight.shadow.camera.right = 90;
+    sunLight.shadow.camera.top = 90;
+    sunLight.shadow.camera.bottom = -90;
     sunLight.shadow.camera.near = 20;
-    sunLight.shadow.camera.far = 750;
-    sunLight.shadow.bias = -0.0005;
-    sunLight.shadow.normalBias = 0.06;
+    sunLight.shadow.camera.far = 650;
+    sunLight.shadow.bias = -0.0025;
+    sunLight.shadow.normalBias = 0.04;
     scene.add(sunLight);
     scene.add(sunLight.target);
 
@@ -861,6 +894,7 @@ function RaceCircuit3D({
       })
     );
     const trackMesh = new THREE.Mesh(trackGeo, asphaltMat);
+    trackMesh.castShadow = false;
     trackMesh.receiveShadow = true;
     proceduralGroup.add(trackMesh);
 
@@ -881,12 +915,14 @@ function RaceCircuit3D({
     if (curbInGeo) {
       geoms.push(curbInGeo);
       const m = new THREE.Mesh(curbInGeo, curbMat);
+      m.castShadow = false;
       m.receiveShadow = true;
       proceduralGroup.add(m);
     }
     if (curbOutGeo) {
       geoms.push(curbOutGeo);
       const m = new THREE.Mesh(curbOutGeo, curbMat);
+      m.castShadow = false;
       m.receiveShadow = true;
       proceduralGroup.add(m);
     }
@@ -905,9 +941,13 @@ function RaceCircuit3D({
     geoms.push(railOutGeo, railInGeo);
     const railOut = new THREE.Mesh(railOutGeo, railMat);
     const railIn = new THREE.Mesh(railInGeo, railMat);
+    railOut.castShadow = false;
+    railOut.receiveShadow = true;
+    railIn.castShadow = false;
+    railIn.receiveShadow = true;
     proceduralGroup.add(railOut, railIn);
 
-    // 6. Start/Finish Checkered Line & 2x10 Staggered Grid Boxes (y = 0.095)
+    // 6. Start/Finish Checkered Line (y = 0.095); starting grid boxes are built dynamically via gridGroup
     const sfPt = curve.getPointAt(0);
     const sfTan = curve.getTangentAt(0).normalize();
     const sfAngle = Math.atan2(sfTan.x, sfTan.z);
@@ -928,44 +968,9 @@ function RaceCircuit3D({
     const sfLine = new THREE.Mesh(sfLineGeo, sfLineMat);
     sfLine.position.set(sfPt.x, Y_MARKINGS, sfPt.z);
     sfLine.rotation.y = sfAngle;
+    sfLine.castShadow = false;
     sfLine.receiveShadow = true;
     proceduralGroup.add(sfLine);
-
-    const boxLineMat = trackDisp(
-      new THREE.MeshBasicMaterial({
-        color: 0xf8fafc,
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: -3,
-      })
-    );
-    const gridBarFGeo = new THREE.PlaneGeometry(3.8, 0.35);
-    gridBarFGeo.rotateX(-Math.PI / 2);
-    const gridBarSGeo = new THREE.PlaneGeometry(0.35, 3.0);
-    gridBarSGeo.rotateX(-Math.PI / 2);
-    geoms.push(gridBarFGeo, gridBarSGeo);
-
-    for (let gIdx = 0; gIdx < 20; gIdx++) {
-      const gt = ((-0.005 - gIdx * 0.0042) % 1 + 1) % 1;
-      const gp = curve.getPointAt(gt);
-      const gTan = curve.getTangentAt(gt).normalize();
-      const gSide = new THREE.Vector3().crossVectors(_up, gTan).normalize();
-      const gLat = gIdx % 2 === 0 ? -0.58 : 0.58;
-      const gAngle = Math.atan2(gTan.x, gTan.z);
-
-      const boxGroup = new THREE.Group();
-      boxGroup.position.copy(gp).addScaledVector(gSide, gLat).setY(Y_MARKINGS);
-      boxGroup.rotation.y = gAngle;
-
-      const front = new THREE.Mesh(gridBarFGeo, boxLineMat);
-      front.position.set(0, 0, 2.4);
-      const left = new THREE.Mesh(gridBarSGeo, boxLineMat);
-      left.position.set(-1.72, 0, 0.9);
-      const right = new THREE.Mesh(gridBarSGeo, boxLineMat);
-      right.position.set(1.72, 0, 0.9);
-      boxGroup.add(front, left, right);
-      proceduralGroup.add(boxGroup);
-    }
 
     // 7. Parallel Pit Lane (y = 0.08, DoubleSide, polygonOffset -2)
     const pitCurvePts: THREE.Vector3[] = [];
@@ -993,6 +998,7 @@ function RaceCircuit3D({
       })
     );
     const pitMesh = new THREE.Mesh(pitGeo, pitMat);
+    pitMesh.castShadow = false;
     pitMesh.receiveShadow = true;
     proceduralGroup.add(pitMesh);
 
@@ -1007,7 +1013,7 @@ function RaceCircuit3D({
     const pitWallMesh = new THREE.Mesh(wallBoxGeo, pitWallMat);
     pitWallMesh.position.copy(pwMid).addScaledVector(pwSide, HALF_TRACK + 2.2).setY(0.9);
     pitWallMesh.rotation.y = pwAngle;
-    pitWallMesh.castShadow = true;
+    pitWallMesh.castShadow = false;
     pitWallMesh.receiveShadow = true;
     proceduralGroup.add(pitWallMesh);
 
@@ -1036,7 +1042,7 @@ function RaceCircuit3D({
     const garageMesh = new THREE.Mesh(garageBodyGeo, garageMat);
     garageMesh.position.copy(pitMidPt).addScaledVector(pitMidSide, 13.5).setY(4.75);
     garageMesh.rotation.y = pitAngle;
-    garageMesh.castShadow = true;
+    garageMesh.castShadow = false;
     garageMesh.receiveShadow = true;
     proceduralGroup.add(garageMesh);
 
@@ -1046,7 +1052,8 @@ function RaceCircuit3D({
     const roofTrim = new THREE.Mesh(roofTrimGeo, roofTrimMat);
     roofTrim.position.copy(pitMidPt).addScaledVector(pitMidSide, 13.0).setY(9.8);
     roofTrim.rotation.y = pitAngle;
-    roofTrim.castShadow = true;
+    roofTrim.castShadow = false;
+    roofTrim.receiveShadow = true;
     proceduralGroup.add(roofTrim);
 
     const doorGeo = new THREE.PlaneGeometry(11.5, 6.2);
@@ -1107,12 +1114,14 @@ function RaceCircuit3D({
     [-HALF_TRACK - 2.3, HALF_TRACK + 2.3].forEach((px) => {
       const p = new THREE.Mesh(pilGeo, gantryMat);
       p.position.set(px, 6.75, 0);
-      p.castShadow = true;
+      p.castShadow = false;
+      p.receiveShadow = true;
       gantryGroup.add(p);
     });
     const beam = new THREE.Mesh(beamGeo, gantryMat);
     beam.position.set(0, 13.0, 0);
-    beam.castShadow = true;
+    beam.castShadow = false;
+    beam.receiveShadow = true;
     gantryGroup.add(beam);
 
     const startLightMat = trackDisp(new THREE.MeshBasicMaterial({ color: 0xef4444 }));
@@ -1150,7 +1159,7 @@ function RaceCircuit3D({
 
       const body = new THREE.Mesh(standStepGeo, standConcreteMat);
       body.position.y = 4.75;
-      body.castShadow = true;
+      body.castShadow = false;
       body.receiveShadow = true;
       sg.add(body);
 
@@ -1164,7 +1173,8 @@ function RaceCircuit3D({
       const roof = new THREE.Mesh(canopyGeo, canopyMat);
       roof.position.set(0.8, 12.2, 0);
       roof.rotation.z = -0.14;
-      roof.castShadow = true;
+      roof.castShadow = false;
+      roof.receiveShadow = true;
       sg.add(roof);
 
       proceduralGroup.add(sg);
@@ -1311,48 +1321,73 @@ function RaceCircuit3D({
       }
     }
 
-    // Rain Particles & Water Spray
-    const rainCount = 600;
-    const rainPos = new Float32Array(rainCount * 3);
+    // Realistic Wind-Slanted Rain Streaks (LineSegments) & Soft Radial Tire Spray
+    const rainCount = 1800;
+    const rainPos = new Float32Array(rainCount * 2 * 3);
+    const rainCol = new Float32Array(rainCount * 2 * 3);
+    const rainTopCol = new THREE.Color(0x93c5fd);
+    const rainBotCol = new THREE.Color(0xe0f2fe);
     for (let i = 0; i < rainCount; i++) {
-      rainPos[i * 3] = (Math.random() - 0.5) * 190;
-      rainPos[i * 3 + 1] = Math.random() * 90;
-      rainPos[i * 3 + 2] = (Math.random() - 0.5) * 190;
+      const x = (Math.random() - 0.5) * 190;
+      const y = Math.random() * 90 - 5;
+      const z = (Math.random() - 0.5) * 190;
+      const v0 = i * 6;
+      const v1 = v0 + 3;
+      rainPos[v0] = x;
+      rainPos[v0 + 1] = y;
+      rainPos[v0 + 2] = z;
+      rainPos[v1] = x - 0.38;
+      rainPos[v1 + 1] = y - 2.6;
+      rainPos[v1 + 2] = z;
+      rainCol[v0] = rainTopCol.r;
+      rainCol[v0 + 1] = rainTopCol.g;
+      rainCol[v0 + 2] = rainTopCol.b;
+      rainCol[v1] = rainBotCol.r;
+      rainCol[v1 + 1] = rainBotCol.g;
+      rainCol[v1 + 2] = rainBotCol.b;
     }
     const rainGeo = new THREE.BufferGeometry();
     rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+    rainGeo.setAttribute('color', new THREE.BufferAttribute(rainCol, 3));
     geoms.push(rainGeo);
     const rainMat = trackDisp(
-      new THREE.PointsMaterial({ color: 0xbfdbfe, size: 0.95, transparent: true, opacity: 0.55 })
+      new THREE.LineBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+      })
     );
-    const rainSystem = new THREE.Points(rainGeo, rainMat);
-    rainSystem.visible = isWetInit;
+    const rainSystem = new THREE.LineSegments(rainGeo, rainMat);
+    rainSystem.frustumCulled = false;
+    rainSystem.visible = !isLowInit && isWetInit;
     scene.add(rainSystem);
 
-    const sprayCount = 140;
+    const sprayCount = 200;
     const sprayPos = new Float32Array(sprayCount * 3);
+    for (let i = 0; i < sprayCount; i++) {
+      sprayPos[i * 3 + 1] = -9999;
+    }
     const sprayGeo = new THREE.BufferGeometry();
     sprayGeo.setAttribute('position', new THREE.BufferAttribute(sprayPos, 3));
     geoms.push(sprayGeo);
+    const sprayTex = trackDisp(createSoftParticleTexture());
     const sprayMat = trackDisp(
-      new THREE.PointsMaterial({ color: 0xe2e8f0, size: 1.5, transparent: true, opacity: 0.42 })
+      new THREE.PointsMaterial({
+        map: sprayTex,
+        color: 0xeef6ff,
+        size: 2.6,
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+        blending: THREE.NormalBlending,
+        sizeAttenuation: true,
+      })
     );
     const spraySystem = new THREE.Points(sprayGeo, sprayMat);
-    spraySystem.visible = isWetInit;
+    spraySystem.frustumCulled = false;
+    spraySystem.visible = !isLowInit && isWetInit;
     scene.add(spraySystem);
-
-    envRefs.current = {
-      scene,
-      renderer,
-      asphaltMat,
-      dryTex,
-      wetTex,
-      rainSystem,
-      spraySystem,
-      sunLight,
-      hemiLight,
-      isSoftwareGl,
-    };
 
     // Build 20 Formula 3D Cars + Badges ONLY for P1 & P2
     const initialCars = carsRef.current;
@@ -1429,18 +1464,22 @@ function RaceCircuit3D({
     // Active track state (switches seamlessly from procedural fallback to real .glb once downloaded & cached!)
     let activeCurve: THREE.CatmullRomCurve3 = curve;
     let activeGlb: LoadedGlbTrack | null = null;
+    let trackHalfWidth = HALF_TRACK;
     // Dedicated pit lane state detected directly from the real .glb (asphalt + garage structures)
     const PIT_LANE_LENGTH = 45;
     const PIT_LANE_WIDTH = 4.5;
     const PIT_SURFACE_LIFT = 0.14;
     let glbPitLaneGroup: THREE.Group | null = null;
     const glbPitDisposables: { dispose: () => void }[] = [];
+    let gridGroup: THREE.Group | null = null;
+    const gridDisposables: Array<{ dispose: () => void }> = [];
     let pitStraightOrigin = new THREE.Vector3(0, 0, 0);
     let pitStraightTan = new THREE.Vector3(0, 0, 1);
     let pitStraightRight = new THREE.Vector3(-1, 0, 0);
     let pitStraightMidY = 0;
     let pitStraightSlopePerUnit = 0;
-    let pitSide: 1 | -1 = 1;
+    let pitSide: 1 | -1 = -1;
+    let pitInwardSign: 1 | -1 = 1;
     let pitLateralDist = 6.8;
     let hasRealGlbPitAsphalt = false;
     const pitStallHeights: number[] = [];
@@ -1451,7 +1490,6 @@ function RaceCircuit3D({
     let overviewCenterX = 0;
     let overviewCenterZ = -10;
     let overviewBaseY = 0;
-    let pitInwardSign = 1;
     let glbAbortController: AbortController | null = null;
     const carGroundYCache = new Map<string, number>();
     let frameCounter = 0;
@@ -1465,6 +1503,152 @@ function RaceCircuit3D({
         glbPitDisposables.pop()?.dispose();
       }
     };
+
+    const disposeGridGroup = () => {
+      if (gridGroup) {
+        scene.remove(gridGroup);
+        gridGroup = null;
+      }
+      while (gridDisposables.length > 0) {
+        gridDisposables.pop()?.dispose();
+      }
+    };
+
+    const measureGlbTrackHalfWidth = (glb: LoadedGlbTrack, targetCurve: THREE.CatmullRomCurve3): number => {
+      if (glb.roadMeshes.length === 0) return 7.5;
+      const rc = new THREE.Raycaster();
+      const origin = new THREE.Vector3();
+      const down = new THREE.Vector3(0, -1, 0);
+      const pt = new THREE.Vector3();
+      const tan = new THREE.Vector3();
+      const nMat = new THREE.Matrix3();
+      const fNorm = new THREE.Vector3();
+      const uList = [0.96, 0.98, 0.0, 0.02, 0.04];
+      const dists = [3.5, 5.0, 6.5, 8.0, 9.5, 11.0];
+      let sumHalfW = 0;
+      let samples = 0;
+
+      for (let ui = 0; ui < uList.length; ui++) {
+        targetCurve.getPointAt(uList[ui], pt);
+        targetCurve.getTangentAt(uList[ui], tan);
+        tan.y = 0;
+        if (tan.lengthSq() < 1e-6) continue;
+        tan.normalize();
+        const rx = -tan.z;
+        const rz = tan.x;
+        for (const side of [-1, 1] as const) {
+          let maxRoadDist = 4.5;
+          for (let di = 0; di < dists.length; di++) {
+            const d = dists[di];
+            origin.set(pt.x + rx * side * d, pt.y + 4.0, pt.z + rz * side * d);
+            rc.set(origin, down);
+            rc.near = 0.2;
+            rc.far = 9.0;
+            const hits = rc.intersectObjects(glb.roadMeshes, false);
+            let hitRoad = false;
+            for (let h = 0; h < hits.length; h++) {
+              const hit = hits[h];
+              if (!hit.face) continue;
+              nMat.getNormalMatrix(hit.object.matrixWorld);
+              fNorm.copy(hit.face.normal).applyMatrix3(nMat).normalize();
+              if (fNorm.y > 0.72 && Math.abs(hit.point.y - (pt.y - 0.34)) < 2.2) {
+                hitRoad = true;
+                break;
+              }
+            }
+            if (hitRoad) maxRoadDist = d;
+            else break;
+          }
+          sumHalfW += maxRoadDist;
+          samples++;
+        }
+      }
+      if (samples === 0) return 7.5;
+      return THREE.MathUtils.clamp(sumHalfW / samples, 5.0, 11.0);
+    };
+
+    const rebuildStartingGrid = (
+      targetCurve: THREE.CatmullRomCurve3,
+      halfW: number,
+      glb: LoadedGlbTrack | null
+    ) => {
+      disposeGridGroup();
+      const group = new THREE.Group();
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xf8fafc,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      });
+      const frontBarGeo = new THREE.PlaneGeometry(2.4, 0.24);
+      frontBarGeo.rotateX(-Math.PI / 2);
+      const sideBarGeo = new THREE.PlaneGeometry(0.24, 4.6);
+      sideBarGeo.rotateX(-Math.PI / 2);
+      gridDisposables.push(mat, frontBarGeo, sideBarGeo);
+
+      const totalLen = Math.max(500, targetCurve.getLength());
+      const uPitch = 8.5 / totalLen;
+      const uStart = 0;
+      const latMag = Math.min(2.4, halfW * 0.34);
+
+      for (let i = 0; i < 20; i++) {
+        const u = (((uStart - (i + 1) * uPitch) % 1) + 1) % 1;
+        const gp = targetCurve.getPointAt(u);
+        const gTan = targetCurve.getTangentAt(u).normalize();
+        const fwdXZ = new THREE.Vector3(gTan.x, 0, gTan.z).normalize();
+        const sideXZ = new THREE.Vector3().crossVectors(_up, fwdXZ).normalize();
+        const sideOffset = (i % 2 === 0 ? -1 : 1) * latMag;
+
+        const cx = gp.x + sideXZ.x * sideOffset;
+        const cz = gp.z + sideXZ.z * sideOffset;
+        let cy = Y_MARKINGS;
+        const fwd3D = fwdXZ.clone();
+
+        if (glb) {
+          const fallbackY = gp.y - 0.34;
+          const hC = glb.sampleGroundYNear(cx, gp.y, cz, fallbackY);
+          const hF = glb.sampleGroundYNear(cx + fwdXZ.x * 2.1, gp.y, cz + fwdXZ.z * 2.1, hC);
+          const hR = glb.sampleGroundYNear(cx - fwdXZ.x * 2.1, gp.y, cz - fwdXZ.z * 2.1, hC);
+          const slope = THREE.MathUtils.clamp((hF - hR) / 4.2, -0.2, 0.2);
+          cy = Math.max(hC, (hF + hR) * 0.5) + 0.06;
+          fwd3D.set(fwdXZ.x, slope, fwdXZ.z).normalize();
+        }
+
+        const xAxis = new THREE.Vector3().crossVectors(_up, fwd3D).normalize();
+        const yAxis = new THREE.Vector3().crossVectors(fwd3D, xAxis).normalize();
+        const basis = new THREE.Matrix4().makeBasis(xAxis, yAxis, fwd3D);
+
+        const slotGroup = new THREE.Group();
+        slotGroup.position.set(cx, cy, cz);
+        slotGroup.quaternion.setFromRotationMatrix(basis);
+
+        const front = new THREE.Mesh(frontBarGeo, mat);
+        front.position.set(0, 0, 2.18);
+        front.castShadow = false;
+        front.receiveShadow = true;
+
+        const left = new THREE.Mesh(sideBarGeo, mat);
+        left.position.set(-1.08, 0, 0);
+        left.castShadow = false;
+        left.receiveShadow = true;
+
+        const right = new THREE.Mesh(sideBarGeo, mat);
+        right.position.set(1.08, 0, 0);
+        right.castShadow = false;
+        right.receiveShadow = true;
+
+        slotGroup.add(front, left, right);
+        group.add(slotGroup);
+      }
+
+      scene.add(group);
+      gridGroup = group;
+    };
+
+    if (!glbTrack) {
+      rebuildStartingGrid(curve, trackHalfWidth, null);
+    }
 
     const rotateCurveToLongestStraight = (
       sourceCurve: THREE.CatmullRomCurve3,
@@ -1826,7 +2010,7 @@ function RaceCircuit3D({
         const wallX = trackSideSign * (PIT_LANE_WIDTH * 0.5 + 0.24);
         const pitWall = new THREE.Mesh(wallGeo, wallMat);
         pitWall.position.set(wallX, 0.42, 0);
-        pitWall.castShadow = true;
+        pitWall.castShadow = false;
         pitWall.receiveShadow = true;
         group.add(pitWall);
         const pitRail = new THREE.Mesh(railGeo, accentMat);
@@ -1925,6 +2109,10 @@ function RaceCircuit3D({
       startElapsedSec = 0;
       randomLightsHoldSec = 0.6 + Math.random() * 0.7;
       lightsOutAtSec = 5 * 0.75 + randomLightsHoldSec;
+      gridSlotMap.clear();
+      carsRef.current.forEach((c, idx) => {
+        gridSlotMap.set(c.driverId, idx);
+      });
       initializedQuatSet.clear();
       initializedHeightSet.clear();
       overtakeLaneMap.clear();
@@ -1963,17 +2151,24 @@ function RaceCircuit3D({
             glbTrack.key
           );
           activeCurve = rotatedCurve;
+          trackHalfWidth = measureGlbTrackHalfWidth(loaded, activeCurve);
           carGroundYCache.clear();
           initializedHeightSet.clear();
           initializedQuatSet.clear();
           prevCarPosMap.clear();
+          loaded.root.traverse((obj) => {
+            if (obj instanceof THREE.Mesh) {
+              obj.castShadow = false;
+              obj.receiveShadow = true;
+            }
+          });
           scene.add(loaded.root);
           proceduralGroup.visible = false;
 
           // Slightly softer fog for massive real-world 1:1 km terrains
           const fogCol = (scene.background as THREE.Color)?.getHex() ?? pal.bg;
           baseFogDensity = Math.min(pal.fog, 0.00038);
-          scene.fog = new THREE.FogExp2(fogCol, baseFogDensity);
+          scene.fog = new THREE.FogExp2(fogCol, baseFogDensity * (isWetInit ? 1.45 : 1));
 
           // Proportionally wider track for side-by-side overtakes (0.68x car scale inside real .glb circuits)
           carHandles.forEach((h) => h.group.scale.setScalar(0.68));
@@ -2003,6 +2198,8 @@ function RaceCircuit3D({
           detectRealPitLaneOnStraight(loaded);
           // Build pit stall markers (and backup asphalt slab only if real pit asphalt wasn't detected in the .glb)
           buildGlbPitLane(loaded);
+          // Align all 20 starting grid boxes cleanly onto the real .glb asphalt before S/F
+          rebuildStartingGrid(activeCurve, trackHalfWidth, loaded);
 
           // Mark circuit ready (triggers Intro TV fade-out and allows F1 lights to start!)
           isCircuitReady = true;
@@ -2013,6 +2210,8 @@ function RaceCircuit3D({
           if (disposed || (err instanceof DOMException && err.name === 'AbortError')) return;
           console.warn('[GLB Track Loader] Failed to load GLB track:', err);
           proceduralGroup.visible = true;
+          trackHalfWidth = HALF_TRACK;
+          rebuildStartingGrid(curve, trackHalfWidth, null);
           isCircuitReady = true;
           onGlbStatusRef.current?.({
             phase: 'FALLBACK',
@@ -2122,6 +2321,11 @@ function RaceCircuit3D({
       let p2Car: RaceCarTelemetry | null = null;
       const carTangents = new Map<string, THREE.Vector3>();
 
+      const isPreStartGrid =
+        curSession === 'RACE' && (!raceStarted || simCtxRef.current.raceTimeSec <= 0.05);
+      const gridUPitch = 8.5 / totalTrackLength;
+      const gridLatMag = Math.min(2.4, trackHalfWidth * 0.34);
+
       cars.forEach((car, idx) => {
         const handle = carHandles.get(car.driverId);
         if (!handle) return;
@@ -2136,6 +2340,11 @@ function RaceCircuit3D({
         if (car.retired) {
           handle.group.visible = false;
           if (badge) badge.sprite.visible = false;
+          if (spraySystem.visible && idx < 20) {
+            for (let s = 0; s < 10; s++) {
+              sprayPos[(idx * 10 + s) * 3 + 1] = -9999;
+            }
+          }
           return;
         }
         handle.group.visible = true;
@@ -2145,7 +2354,21 @@ function RaceCircuit3D({
           handle.updateCompound(car.compound);
         }
 
-        if (car.inPitLane) {
+        if (isPreStartGrid) {
+          pitMotionMap.delete(car.driverId);
+          const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
+          const uGrid = (((-(gridSlot + 1) * gridUPitch) % 1) + 1) % 1;
+          const gridSideOffset = (gridSlot % 2 === 0 ? -1 : 1) * gridLatMag;
+
+          activeCurve.getPointAt(uGrid, _pt);
+          activeCurve.getTangentAt(uGrid, _tan).normalize();
+          _side.crossVectors(_up, _tan).normalize();
+
+          car.trackProgress = -(gridSlot + 1) * gridUPitch;
+          car.smoothLateral = gridSideOffset;
+          _carPos.copy(_pt).addScaledVector(_side, gridSideOffset);
+          _carPos.y = activeGlb ? _pt.y : Y_CARS;
+        } else if (car.inPitLane) {
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
           const stallIdx = car.isPlayer
             ? car.playerSlot === 1
@@ -2323,11 +2546,11 @@ function RaceCircuit3D({
           _tan.add(_nextTan).normalize();
           _side.crossVectors(_up, _tan).normalize();
 
-          // Staggered 2-file grid launch (±0.65); center racing line during session with smooth overtake lane
+          // Staggered 2-file grid launch; center racing line during session with smooth overtake lane
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
           let targetLateral = 0;
           if (curSession === 'RACE' && (!raceStarted || (car.lap === 1 && car.trackProgress < 0.045))) {
-            targetLateral = gridSlot % 2 === 0 ? -0.65 : 0.65;
+            targetLateral = (gridSlot % 2 === 0 ? -1 : 1) * gridLatMag;
           } else {
             const carAbs = car.lap + car.trackProgress;
             const aheadCar = idx > 0 ? cars[idx - 1] : null;
@@ -2413,12 +2636,23 @@ function RaceCircuit3D({
           }
         }
 
-        if (rainSystem.visible && idx < 14 && !car.inPitLane) {
-          for (let s = 0; s < 10; s++) {
-            const pIdx = (idx * 10 + s) * 3;
-            sprayPos[pIdx] = _carPos.x - _tan.x * (3.0 + s * 0.9) + (Math.random() - 0.5) * 1.4;
-            sprayPos[pIdx + 1] = _carPos.y + 0.4 + Math.random() * 1.0;
-            sprayPos[pIdx + 2] = _carPos.z - _tan.z * (3.0 + s * 0.9) + (Math.random() - 0.5) * 1.4;
+        if (spraySystem.visible && idx < 20) {
+          const emitSpray = !car.inPitLane && car.speedKmh > 25 && !isPreStartGrid;
+          if (emitSpray) {
+            const rx = -_tan.z;
+            const rz = _tan.x;
+            for (let s = 0; s < 10; s++) {
+              const pIdx = (idx * 10 + s) * 3;
+              const wheelLat = (s % 2 === 0 ? -0.85 : 0.85) + (Math.random() - 0.5) * 0.45;
+              const trailDist = 2.6 + s * 0.85 + Math.random() * 0.5;
+              sprayPos[pIdx] = _carPos.x - _tan.x * trailDist + rx * wheelLat;
+              sprayPos[pIdx + 1] = _carPos.y + 0.35 + Math.random() * 0.9;
+              sprayPos[pIdx + 2] = _carPos.z - _tan.z * trailDist + rz * wheelLat;
+            }
+          } else {
+            for (let s = 0; s < 10; s++) {
+              sprayPos[(idx * 10 + s) * 3 + 1] = -9999;
+            }
           }
         }
       });
@@ -2566,8 +2800,12 @@ function RaceCircuit3D({
       }
 
       if (scene.fog instanceof THREE.FogExp2) {
-        const desiredFog = effectiveMode === 'OVERVIEW' ? 0.0003 : baseFogDensity;
-        if (Math.abs(scene.fog.density - desiredFog) > 0.00001) {
+        const isWetNow =
+          weatherRef.current === WeatherCondition.LIGHT_RAIN ||
+          weatherRef.current === WeatherCondition.HEAVY_RAIN;
+        const desiredFog =
+          (effectiveMode === 'OVERVIEW' ? 0.0003 : baseFogDensity) * (isWetNow ? 1.45 : 1);
+        if (Math.abs(scene.fog.density - desiredFog) > 0.000005) {
           scene.fog.density = desiredFog;
         }
       }
@@ -2633,14 +2871,27 @@ function RaceCircuit3D({
       }
 
       if (rainSystem.visible) {
-        rainSystem.position.set(_currentLook.x, 0, _currentLook.z);
+        rainSystem.position.copy(_currentLook);
         const posAttr = rainGeo.getAttribute('position') as THREE.BufferAttribute;
+        const dx = -14 * frameDelta;
+        const dy = -95 * frameDelta;
         for (let i = 0; i < rainCount; i++) {
-          let y = posAttr.getY(i) - frameDelta * 80;
-          if (y < 0) y = 90;
-          posAttr.setY(i, y);
+          const i0 = i * 2;
+          const i1 = i0 + 1;
+          let x0 = posAttr.getX(i0) + dx;
+          let y0 = posAttr.getY(i0) + dy;
+          let z0 = posAttr.getZ(i0);
+          if (y0 < -5 || x0 < -95) {
+            x0 = (Math.random() - 0.5) * 190;
+            y0 = 75 + Math.random() * 15;
+            z0 = (Math.random() - 0.5) * 190;
+          }
+          posAttr.setXYZ(i0, x0, y0, z0);
+          posAttr.setXYZ(i1, x0 - 0.38, y0 - 2.6, z0);
         }
         posAttr.needsUpdate = true;
+      }
+      if (spraySystem.visible) {
         sprayGeo.getAttribute('position').needsUpdate = true;
       }
 
@@ -2660,6 +2911,19 @@ function RaceCircuit3D({
     });
     resizeObserver.observe(container);
 
+    envRefs.current = {
+      scene,
+      renderer,
+      asphaltMat,
+      dryTex,
+      wetTex,
+      rainSystem,
+      spraySystem,
+      sunLight,
+      hemiLight,
+      isSoftwareGl,
+    };
+
     tick();
 
     return () => {
@@ -2671,6 +2935,7 @@ function RaceCircuit3D({
       restoreFadedTrees();
       savedTreeMatState.clear();
       disposeGlbPitLane();
+      disposeGridGroup();
       if (activeGlb) {
         scene.remove(activeGlb.root);
         activeGlb.dispose();
