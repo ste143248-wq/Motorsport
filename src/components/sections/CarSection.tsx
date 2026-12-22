@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowLeft,
   CarFront,
   Check,
   Hammer,
@@ -934,29 +933,25 @@ export default function CarSection({
         </div>
       )}
 
-      {/* DEDICATED 2-AREA PART DESIGN SCREEN (1:1 Motorsport Manager PC) */}
+      {/* DEDICATED 2-AREA PART DESIGN SCREEN (1:1 Motorsport Manager PC — Fixed 2 Columns) */}
       {activeTab === 'DESIGN' && designScreenOpen && (
-        <div className="flex-1 min-h-0 grid grid-cols-12 gap-3 p-3 overflow-hidden">
-          {/* LEFT AREA (col-span-7): 5-Tier Matrix & Chief Engineer Elements */}
-          <div className="col-span-12 lg:col-span-7 min-h-0 overflow-y-auto panel-scroll pr-1 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-950/90 border border-white/10 rounded-xl px-3 py-2">
-              <div className="flex items-center gap-2.5">
+        <div className="flex-1 min-h-0 grid grid-cols-12 overflow-hidden">
+          {/* LEFT AREA (col-span-8): 5-Tier Matrix & Chief Engineer Elements */}
+          <div className="col-span-8 h-full min-h-0 overflow-y-auto panel-scroll p-2.5 pr-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 bg-zinc-950/90 border border-white/10 rounded-lg px-2.5 py-1.5">
+              <div className="flex items-center gap-2 min-w-0">
                 <PartTechnicalSvg type={designPartType} active />
-                <div>
-                  <div className="text-xs font-bold text-white">
-                    Matrice Sviluppo · {getPartLabel(designPartType)}
-                  </div>
-                  <div className="text-[11px] text-zinc-400">
-                    Seleziona fino a 1 elemento per fascia sbloccata · Bonus {partBuildingInfo.name} Lv.{partBuildingInfo.lv}: +{partBuildingInfo.bonus} Prest.
-                  </div>
+                <div className="text-[11px] text-zinc-300 truncate">
+                  Bonus <strong className="text-white">{partBuildingInfo.name} Lv.{partBuildingInfo.lv}</strong>:{' '}
+                  <span className="text-emerald-400 font-mono-tabular font-bold">+{partBuildingInfo.bonus} Prest.</span>
                 </div>
               </div>
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
                 {partTypes.map((pt) => (
                   <button
                     key={pt}
                     onClick={() => setDesignPartType(pt)}
-                    className={`px-2 py-1 rounded-md text-[10px] font-semibold cursor-pointer whitespace-nowrap ${
+                    className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                       designPartType === pt
                         ? 'bg-orange-500 text-zinc-950'
                         : 'bg-zinc-900 text-zinc-400 hover:text-white'
@@ -976,96 +971,83 @@ export default function CarSection({
               return (
                 <div
                   key={band.tier}
-                  className={`rounded-xl border p-2.5 transition-colors ${
+                  className={`rounded-lg border py-1.5 px-2 transition-colors flex items-stretch gap-2 ${
                     unlock.unlocked
                       ? 'bg-zinc-950/90 border-white/10'
-                      : 'bg-zinc-950/60 border-white/5 opacity-70'
+                      : 'bg-zinc-950/55 border-white/5 opacity-75'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <div className="flex items-center gap-2">
-                      <span className={`w-1.5 h-4 rounded-full ${band.colorBar}`} />
-                      <span className={`text-xs font-display font-extrabold tracking-wider ${band.colorText}`}>
+                  {/* Colored Grade Label on the Left */}
+                  <div className="w-24 sm:w-28 shrink-0 flex items-center gap-1.5 pr-1 border-r border-white/10">
+                    <span className={`w-1.5 self-stretch rounded-full ${band.colorBar}`} />
+                    <div className="min-w-0">
+                      <div className={`text-[11px] font-display font-extrabold tracking-wide leading-tight truncate ${band.colorText}`}>
                         {band.grade}
-                      </span>
-                      <span className="text-[10px] text-zinc-400 font-mono-tabular">
-                        (Slot {band.tier})
-                      </span>
+                      </div>
+                      <div className="text-[9px] text-zinc-500 font-mono-tabular leading-tight">
+                        {unlock.unlocked ? (selectedInTier ? 'Slot attivo' : `Slot ${band.tier}`) : 'Bloccato'}
+                      </div>
                     </div>
-
-                    {!unlock.unlocked ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-400 bg-zinc-900 px-2 py-0.5 rounded border border-white/10">
-                        <Lock className="w-3 h-3 text-amber-400" />
-                        BLOCCATO — {unlock.reason}
-                      </span>
-                    ) : (
-                      <span className="text-[10px] text-zinc-400">
-                        {selectedInTier ? '1 elemento selezionato' : 'Nessun elemento attivo'}
-                      </span>
-                    )}
                   </div>
 
-                  {unlock.unlocked && (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {/* Right side of band: 3 Elements + 1 Engineer Element in 4 columns */}
+                  {unlock.unlocked ? (
+                    <div className="flex-1 min-w-0 grid grid-cols-4 gap-1.5">
                       {elements.map((el) => {
                         const isSelected = selectedInTier === el.id;
                         return (
                           <button
                             key={el.id}
                             onClick={() => handleToggleElement(band.tier, el.id)}
-                            className={`p-2 rounded-lg border text-left transition-colors cursor-pointer flex flex-col justify-between gap-1.5 ${
+                            className={`px-2 py-1 rounded border text-left transition-colors cursor-pointer flex flex-col justify-between gap-0.5 min-w-0 ${
                               isSelected
                                 ? `${band.colorBg} ${band.colorBorder} text-white`
                                 : el.isEngineer
                                   ? 'bg-zinc-900/90 border-amber-500/25 hover:border-amber-400/60 text-zinc-200'
-                                  : 'bg-zinc-900/70 border-white/10 hover:border-white/25 text-zinc-200'
+                                  : 'bg-zinc-900/75 border-white/10 hover:border-white/25 text-zinc-200'
                             }`}
                           >
-                            <div className="flex items-start justify-between gap-1">
-                              <span className="text-[11px] font-bold leading-tight">
+                            <div className="flex items-center justify-between gap-1 min-w-0">
+                              <span className="text-[11px] font-bold leading-tight truncate">
                                 {el.label}
                               </span>
                               {el.isEngineer && (
-                                <span className="text-[9px] font-bold px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 shrink-0">
+                                <span className="text-[8px] font-bold px-1 rounded bg-amber-500/20 text-amber-300 shrink-0">
                                   ING
                                 </span>
                               )}
                             </div>
 
-                            <div className="grid grid-cols-2 gap-x-1.5 gap-y-0.5 text-[10px] font-mono-tabular">
+                            <div className="flex items-center justify-between gap-1 text-[10px] font-mono-tabular leading-tight">
                               <span className="text-violet-300 font-semibold">
-                                +{el.perfBonus} Prest.
+                                +{el.perfBonus}P
                               </span>
-                              <span className="text-zinc-400 text-right">
-                                +{el.maxPerfBonus} Max
+                              <span className={el.relDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                                {el.relDelta >= 0 ? `+${el.relDelta}%` : `${el.relDelta}%`}
                               </span>
-                              <span
-                                className={
-                                  el.relDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                                }
-                              >
-                                {el.relDelta >= 0 ? `+${el.relDelta}%` : `${el.relDelta}%`} Aff.
-                              </span>
-                              <span className="text-zinc-400 text-right">
-                                +{el.daysDelta}g
-                              </span>
+                              <span className="text-zinc-400">+{el.daysDelta}g</span>
                             </div>
 
-                            <div className="flex items-center justify-between pt-1 border-t border-white/10 text-[10px] font-mono-tabular">
-                              <span className="text-amber-300 font-semibold">
+                            <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-white/10 text-[10px] font-mono-tabular leading-tight">
+                              <span className="text-amber-300 font-semibold truncate">
                                 {formatMoney(Math.round(el.cost * gmaCostDiscount))}
                               </span>
                               {el.riskPoints > 0 ? (
-                                <span className="text-rose-400 font-bold flex items-center gap-0.5">
-                                  <ShieldAlert className="w-3 h-3" />+{el.riskPoints}
+                                <span className="text-rose-400 font-bold flex items-center gap-0.5 shrink-0">
+                                  <ShieldAlert className="w-2.5 h-2.5" />+{el.riskPoints}
                                 </span>
                               ) : (
-                                <span className="text-zinc-500">Sicuro</span>
+                                <span className="text-zinc-500 text-[9px] shrink-0">+{el.maxPerfBonus}M</span>
                               )}
                             </div>
                           </button>
                         );
                       })}
+                    </div>
+                  ) : (
+                    <div className="flex-1 min-w-0 flex items-center gap-1.5 px-2.5 py-1 rounded bg-zinc-900/60 border border-white/5 text-[11px] leading-tight text-zinc-400">
+                      <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="truncate">{unlock.reason}</span>
                     </div>
                   )}
                 </div>
@@ -1073,84 +1055,69 @@ export default function CarSection({
             })}
           </div>
 
-          {/* RIGHT AREA (col-span-5): Part Preview, 5 Slots, Risk Bar & Build Action */}
-          <div className="col-span-12 lg:col-span-5 bg-zinc-950/92 border border-white/10 rounded-xl p-3 flex flex-col justify-between gap-2 min-h-0 overflow-y-auto panel-scroll">
-            <div className="space-y-3">
-              {/* Top Title + Back Button */}
-              <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <PartTechnicalSvg type={designPartType} active />
-                  <div className="min-w-0">
-                    <div className="text-[10px] text-orange-400 font-semibold">
-                      Nuovo Prototipo
+          {/* RIGHT AREA (col-span-4): Compact 5 Slots, Grade, Perf/Rel Bars, Risk & Fixed Bottom Actions */}
+          <div className="col-span-4 h-full min-h-0 flex flex-col justify-between bg-[#14181f] border-l border-white/10 p-2.5 gap-2">
+            {/* Top: 5 Slots (S1..S5) in one compact row */}
+            <div className="space-y-1.5 shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-zinc-300">
+                  Slot Attivi ({chosenElements.length}/5)
+                </span>
+                <span className="text-[10px] font-mono-tabular text-zinc-400">
+                  {getPartLabel(designPartType)}
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {TIER_BANDS.map((band) => {
+                  const activeId = selectedSlots[band.tier];
+                  const unlocked = getTierUnlockStatus(band.tier).unlocked;
+                  return (
+                    <div
+                      key={band.tier}
+                      className={`h-7 rounded border flex items-center justify-center text-[10px] font-mono-tabular font-bold ${
+                        !unlocked
+                          ? 'bg-zinc-950/80 border-white/5 text-zinc-600'
+                          : activeId
+                            ? `${band.colorBg} ${band.colorBorder} ${band.colorText}`
+                            : 'bg-zinc-900/70 border-white/10 text-zinc-500'
+                      }`}
+                    >
+                      {unlocked ? `S${band.tier}` : <Lock className="w-3 h-3" />}
                     </div>
-                    <div className="text-base font-display font-bold text-white truncate">
-                      {getPartLabel(designPartType)}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setDesignScreenOpen(false)}
-                  className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-xs text-zinc-300 flex items-center gap-1 cursor-pointer shrink-0"
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Center: Attained Grade Badge, Performance & Reliability Bars, Infringement Risk */}
+            <div className="flex-1 min-h-0 flex flex-col justify-center gap-2 overflow-y-auto panel-scroll pr-0.5">
+              {/* Grade Badge */}
+              <div className="flex items-center justify-between bg-zinc-900/70 border border-white/10 rounded-lg px-2.5 py-1.5 shrink-0">
+                <span className="text-[11px] text-zinc-400 font-medium">Grado Progetto</span>
+                <span
+                  className={`px-2 py-0.5 rounded border text-[10px] font-display font-extrabold tracking-wider ${
+                    TIER_BANDS.find((b) => b.grade === designAggregates.attainedGrade)?.badgeClass
+                  }`}
                 >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  Indietro
-                </button>
+                  {designAggregates.attainedGrade}
+                </span>
               </div>
 
-              {/* Slot 1..5 Summary + Attained Grade */}
-              <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-2.5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-zinc-300">
-                    Slot Attivi ({chosenElements.length}/5)
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded border text-[10px] font-display font-extrabold tracking-wider ${
-                      TIER_BANDS.find((b) => b.grade === designAggregates.attainedGrade)?.badgeClass
-                    }`}
-                  >
-                    {designAggregates.attainedGrade}
-                  </span>
-                </div>
-                <div className="grid grid-cols-5 gap-1.5">
-                  {TIER_BANDS.map((band) => {
-                    const activeId = selectedSlots[band.tier];
-                    const unlocked = getTierUnlockStatus(band.tier).unlocked;
-                    return (
-                      <div
-                        key={band.tier}
-                        className={`h-7 rounded-md border flex items-center justify-center text-[10px] font-mono-tabular font-bold ${
-                          !unlocked
-                            ? 'bg-zinc-950 border-white/5 text-zinc-600'
-                            : activeId
-                              ? `${band.colorBg} ${band.colorBorder} ${band.colorText}`
-                              : 'bg-zinc-950 border-white/10 text-zinc-500'
-                        }`}
-                      >
-                        {unlocked ? `S${band.tier}` : <Lock className="w-3 h-3" />}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Performance Preview Bar (Current + Gain + Max Potential) */}
-              <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-2.5 space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-mono-tabular">
+              {/* Performance Preview Bar */}
+              <div className="bg-zinc-900/75 border border-white/10 rounded-lg p-2 space-y-1 shrink-0">
+                <div className="flex items-center justify-between text-[11px] font-mono-tabular">
                   <span className="text-zinc-300 font-semibold">Prestazione</span>
                   <div>
                     <span className="text-violet-300 font-bold">
                       {bestExistingForDesign + designAggregates.perfGain}
                     </span>{' '}
-                    <span className="text-emerald-400 text-[11px]">
-                      (+{designAggregates.perfGain})
-                    </span>{' '}
+                    <span className="text-emerald-400">(+{designAggregates.perfGain})</span>{' '}
                     <span className="text-zinc-500 text-[10px]">
-                      · Max +{Math.max(25, 35 + designAggregates.maxPerfBonus)}
+                      Max +{Math.max(25, 35 + designAggregates.maxPerfBonus)}
                     </span>
                   </div>
                 </div>
-                <div className="relative w-full h-2.5 bg-zinc-800 rounded-full overflow-hidden">
+                <div className="relative w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
                   <div
                     className="h-full bg-zinc-600 rounded-l-full"
                     style={{
@@ -1170,10 +1137,10 @@ export default function CarSection({
                 </div>
               </div>
 
-              {/* Reliability Bar with Red Danger Zone */}
-              <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-2.5 space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-mono-tabular">
-                  <span className="text-zinc-300 font-semibold">Affidabilità Iniziale</span>
+              {/* Reliability Bar */}
+              <div className="bg-zinc-900/75 border border-white/10 rounded-lg p-2 space-y-1 shrink-0">
+                <div className="flex items-center justify-between text-[11px] font-mono-tabular">
+                  <span className="text-zinc-300 font-semibold">Affidabilità</span>
                   <span
                     className={`font-bold ${
                       designAggregates.projReliability < 40
@@ -1186,8 +1153,7 @@ export default function CarSection({
                     {designAggregates.projReliability}% ({designAggregates.relDelta >= 0 ? `+${designAggregates.relDelta}%` : `${designAggregates.relDelta}%`})
                   </span>
                 </div>
-                <div className="relative w-full h-2.5 bg-zinc-800 rounded-full overflow-hidden">
-                  {/* Red danger zone marker (0-35%) */}
+                <div className="relative w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
                   <div className="absolute inset-y-0 left-0 w-[35%] bg-rose-950/80 border-r border-rose-500/60" />
                   <div
                     className={`relative z-10 h-full rounded-full ${
@@ -1200,38 +1166,37 @@ export default function CarSection({
                     style={{ width: `${designAggregates.projReliability}%` }}
                   />
                 </div>
-                <div className="text-[10px] text-zinc-500">
-                  Zona rossa (&lt;35%): alto rischio guasto in gara prima di migliorarla in fabbrica.
-                </div>
               </div>
 
-              {/* Infringement Risk Meter */}
+              {/* Infringement Risk Badge */}
               <div
-                className={`rounded-xl p-2.5 border flex items-center justify-between gap-2 text-xs ${
+                className={`rounded-lg px-2.5 py-1.5 border flex items-center justify-between gap-2 text-[11px] shrink-0 ${
                   designAggregates.riskPoints > 0
                     ? 'bg-rose-950/50 border-rose-500/50 text-rose-200'
                     : 'bg-zinc-900/75 border-white/10 text-zinc-300'
                 }`}
               >
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 min-w-0">
                   {designAggregates.riskPoints > 0 ? (
-                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                   ) : (
-                    <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   )}
-                  <span className="font-semibold">Rischio di Infrazione</span>
+                  <span className="font-semibold truncate">Rischio di Infrazione</span>
                 </div>
-                <span className="font-mono-tabular font-bold">
+                <span className="font-mono-tabular font-bold shrink-0">
                   {designAggregates.riskPoints > 0
-                    ? `+${designAggregates.riskPoints} (${Math.min(95, designAggregates.riskPoints * 18)}% Verifiche)`
+                    ? `+${designAggregates.riskPoints} (${Math.min(95, designAggregates.riskPoints * 18)}%)`
                     : '0 (Legale)'}
                 </span>
               </div>
+            </div>
 
-              {/* Time & Total Cost */}
-              <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-2.5 space-y-1 text-xs font-mono-tabular">
+            {/* Bottom Fixed: Build Days, Total Cost & Side-by-Side Annulla / Costruisci componente ▶ */}
+            <div className="space-y-2 pt-2 border-t border-white/10 shrink-0">
+              <div className="bg-zinc-900/80 border border-white/10 rounded-lg px-2.5 py-1.5 space-y-0.5 text-[11px] font-mono-tabular">
                 <div className="flex justify-between">
-                  <span className="text-zinc-400">Tempo di costruzione</span>
+                  <span className="text-zinc-400">Giorni di costruzione</span>
                   <span className="text-white font-bold">{designAggregates.totalDays} giorni</span>
                 </div>
                 <div className="flex justify-between">
@@ -1247,49 +1212,48 @@ export default function CarSection({
                   </span>
                 </div>
               </div>
-            </div>
 
-                  {/* Bottom Actions: Annulla + COSTRUISCI COMPONENTE ▶ */}
-            <div className="flex items-center gap-2 pt-1 shrink-0">
-              <button
-                onClick={() => setDesignScreenOpen(false)}
-                className="px-3.5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-200 text-xs font-semibold cursor-pointer"
-              >
-                Annulla
-              </button>
-              <button
-                disabled={
-                  Boolean(career.activeDesignJob) ||
-                  chosenElements.length === 0 ||
-                  team.budget < designAggregates.totalCost
-                }
-                onClick={() => {
-                  onStartDesign({
-                    type: designPartType,
-                    specLevel: designAggregates.highestTier,
-                    grade: designAggregates.attainedGrade,
-                    cost: designAggregates.totalCost,
-                    days: designAggregates.totalDays,
-                    perfGain: designAggregates.perfGain,
-                    maxPerfBonus: designAggregates.maxPerfBonus,
-                    relDelta: designAggregates.relDelta,
-                    riskPoints: designAggregates.riskPoints,
-                  });
-                  setDesignScreenOpen(false);
-                }}
-                className="flex-1 py-2.5 px-3 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-display font-bold text-xs tracking-wide uppercase flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
-              >
-                {career.activeDesignJob ? (
-                  'Progetto Già Attivo'
-                ) : team.budget < designAggregates.totalCost ? (
-                  'Budget Insufficiente'
-                ) : (
-                  <>
-                    <span>COSTRUISCI COMPONENTE</span>
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                  </>
-                )}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setDesignScreenOpen(false)}
+                  className="px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-200 text-xs font-semibold cursor-pointer shrink-0 transition-colors"
+                >
+                  Annulla
+                </button>
+                <button
+                  disabled={
+                    Boolean(career.activeDesignJob) ||
+                    chosenElements.length === 0 ||
+                    team.budget < designAggregates.totalCost
+                  }
+                  onClick={() => {
+                    onStartDesign({
+                      type: designPartType,
+                      specLevel: designAggregates.highestTier,
+                      grade: designAggregates.attainedGrade,
+                      cost: designAggregates.totalCost,
+                      days: designAggregates.totalDays,
+                      perfGain: designAggregates.perfGain,
+                      maxPerfBonus: designAggregates.maxPerfBonus,
+                      relDelta: designAggregates.relDelta,
+                      riskPoints: designAggregates.riskPoints,
+                    });
+                    setDesignScreenOpen(false);
+                  }}
+                  className="flex-1 py-2 px-2.5 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-display font-bold text-[11px] tracking-wide uppercase flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                >
+                  {career.activeDesignJob ? (
+                    'Progetto Già Attivo'
+                  ) : team.budget < designAggregates.totalCost ? (
+                    'Budget Insufficiente'
+                  ) : (
+                    <>
+                      <span>Costruisci componente</span>
+                      <Play className="w-3 h-3 fill-current" />
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>
