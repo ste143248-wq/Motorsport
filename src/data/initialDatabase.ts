@@ -10,6 +10,8 @@ import {
   MailMessage,
   NavSection,
   PartType,
+  PitCrewMember,
+  PitRoleId,
   SeriesTier,
   SponsorOffer,
   StaffMember,
@@ -278,18 +280,154 @@ interface TeamSeed {
   targetPos: number;
 }
 
+export interface RealF1Preset {
+  id: string;
+  legacyKeywords: string[];
+  name: string;
+  shortCode: string;
+  primary: string;
+  secondary: string;
+  accent: string;
+  pattern: LiveryPattern;
+  driver1: { name: string; shortName: string; nationality: string; age: number };
+  driver2: { name: string; shortName: string; nationality: string; age: number };
+}
+
+export const REAL_F1_PRESETS: RealF1Preset[] = [
+  {
+    id: 'wmc_1',
+    legacyKeywords: ['rossini', 'scuderia rossini', 'ferrari'],
+    name: 'Scuderia Ferrari',
+    shortCode: 'FER',
+    primary: '#dc0000',
+    secondary: '#141418',
+    accent: '#facc15',
+    pattern: LiveryPattern.ARROW,
+    driver1: { name: 'Charles Leclerc', shortName: 'LEC', nationality: 'MON', age: 27 },
+    driver2: { name: 'Lewis Hamilton', shortName: 'HAM', nationality: 'GBR', age: 40 },
+  },
+  {
+    id: 'wmc_2',
+    legacyKeywords: ['steinmann', 'steinmann motorsport', 'red bull'],
+    name: 'Oracle Red Bull Racing',
+    shortCode: 'RBR',
+    primary: '#0f172a',
+    secondary: '#dc2626',
+    accent: '#facc15',
+    pattern: LiveryPattern.DIAGONAL,
+    driver1: { name: 'Max Verstappen', shortName: 'VER', nationality: 'NED', age: 27 },
+    driver2: { name: 'Liam Lawson', shortName: 'LAW', nationality: 'NZL', age: 23 },
+  },
+  {
+    id: 'wmc_3',
+    legacyKeywords: ['windsor', 'kitano', 'mercedes'],
+    name: 'Mercedes-AMG Petronas F1',
+    shortCode: 'MER',
+    primary: '#111827',
+    secondary: '#d4d4d8',
+    accent: '#00d2be',
+    pattern: LiveryPattern.STRIPES,
+    driver1: { name: 'George Russell', shortName: 'RUS', nationality: 'GBR', age: 27 },
+    driver2: { name: 'Kimi Antonelli', shortName: 'ANT', nationality: 'ITA', age: 18 },
+  },
+  {
+    id: 'wmc_4',
+    legacyKeywords: ['panther', 'mclaren'],
+    name: 'McLaren Formula 1 Team',
+    shortCode: 'MCL',
+    primary: '#ff8000',
+    secondary: '#1c1917',
+    accent: '#38bdf8',
+    pattern: LiveryPattern.CARBON_FADE,
+    driver1: { name: 'Lando Norris', shortName: 'NOR', nationality: 'GBR', age: 25 },
+    driver2: { name: 'Oscar Piastri', shortName: 'PIA', nationality: 'AUS', age: 23 },
+  },
+  {
+    id: 'wmc_5',
+    legacyKeywords: ['veloce', 'aston martin'],
+    name: 'Aston Martin Aramco F1',
+    shortCode: 'AMR',
+    primary: '#00594f',
+    secondary: '#091c18',
+    accent: '#84cc16',
+    pattern: LiveryPattern.ARROW,
+    driver1: { name: 'Fernando Alonso', shortName: 'ALO', nationality: 'ESP', age: 43 },
+    driver2: { name: 'Lance Stroll', shortName: 'STR', nationality: 'CAN', age: 26 },
+  },
+  {
+    id: 'wmc_6',
+    legacyKeywords: ['garuda', 'alpine'],
+    name: 'BWT Alpine F1 Team',
+    shortCode: 'ALP',
+    primary: '#1d4ed8',
+    secondary: '#111827',
+    accent: '#ec4899',
+    pattern: LiveryPattern.DIAGONAL,
+    driver1: { name: 'Pierre Gasly', shortName: 'GAS', nationality: 'FRA', age: 29 },
+    driver2: { name: 'Jack Doohan', shortName: 'DOO', nationality: 'AUS', age: 22 },
+  },
+  {
+    id: 'wmc_7',
+    legacyKeywords: ['nordic', 'williams'],
+    name: 'Atlassian Williams Racing',
+    shortCode: 'WIL',
+    primary: '#005aff',
+    secondary: '#0f172a',
+    accent: '#38bdf8',
+    pattern: LiveryPattern.STRIPES,
+    driver1: { name: 'Carlos Sainz', shortName: 'SAI', nationality: 'ESP', age: 30 },
+    driver2: { name: 'Alexander Albon', shortName: 'ALB', nationality: 'THA', age: 28 },
+  },
+  {
+    id: 'wmc_8',
+    legacyKeywords: ['kodiak', 'racing bulls', 'rb'],
+    name: 'Visa Cash App Racing Bulls',
+    shortCode: 'VCB',
+    primary: '#f8fafc',
+    secondary: '#1d4ed8',
+    accent: '#ef4444',
+    pattern: LiveryPattern.CHEVRON,
+    driver1: { name: 'Yuki Tsunoda', shortName: 'TSU', nationality: 'JPN', age: 24 },
+    driver2: { name: 'Isack Hadjar', shortName: 'HAD', nationality: 'FRA', age: 20 },
+  },
+  {
+    id: 'wmc_9',
+    legacyKeywords: ['valkyrie', 'haas'],
+    name: 'MoneyGram Haas F1 Team',
+    shortCode: 'HAA',
+    primary: '#f4f4f5',
+    secondary: '#18181b',
+    accent: '#e6002b',
+    pattern: LiveryPattern.STRIPES,
+    driver1: { name: 'Esteban Ocon', shortName: 'OCO', nationality: 'FRA', age: 28 },
+    driver2: { name: 'Oliver Bearman', shortName: 'BEA', nationality: 'GBR', age: 19 },
+  },
+  {
+    id: 'wmc_10',
+    legacyKeywords: ['rebellion', 'audi', 'sauber'],
+    name: 'Audi F1 Team',
+    shortCode: 'AUD',
+    primary: '#52525b',
+    secondary: '#18181b',
+    accent: '#ef4444',
+    pattern: LiveryPattern.CARBON_FADE,
+    driver1: { name: 'Nico Hülkenberg', shortName: 'HUL', nationality: 'GER', age: 37 },
+    driver2: { name: 'Gabriel Bortoleto', shortName: 'BOR', nationality: 'BRA', age: 20 },
+  },
+];
+
 const TEAM_SEEDS: TeamSeed[] = [
-  // TIER 1: WMC (10 teams)
-  { id: 'wmc_1', name: 'Scuderia Rossini Corsa', shortCode: 'ROS', tier: SeriesTier.WMC, primary: '#dc2626', secondary: '#18181b', accent: '#facc15', pattern: LiveryPattern.ARROW, budget: 32000000, baseRating: 90, targetPos: 1 },
-  { id: 'wmc_2', name: 'Steinmann Motorsport', shortCode: 'STM', tier: SeriesTier.WMC, primary: '#e4e4e7', secondary: '#0ea5e9', accent: '#0284c7', pattern: LiveryPattern.DIAGONAL, budget: 34000000, baseRating: 92, targetPos: 1 },
-  { id: 'wmc_3', name: 'Panther Racing Team', shortCode: 'PNT', tier: SeriesTier.WMC, primary: '#1e293b', secondary: '#f97316', accent: '#ffffff', pattern: LiveryPattern.STRIPES, budget: 25000000, baseRating: 85, targetPos: 3 },
-  { id: 'wmc_4', name: 'Windsor Heritage GP', shortCode: 'WHG', tier: SeriesTier.WMC, primary: '#065f46', secondary: '#18181b', accent: '#fbbf24', pattern: LiveryPattern.CARBON_FADE, budget: 23000000, baseRating: 82, targetPos: 4 },
-  { id: 'wmc_5', name: 'Kitano Sport Japan', shortCode: 'KTN', tier: SeriesTier.WMC, primary: '#fafafa', secondary: '#ef4444', accent: '#27272a', pattern: LiveryPattern.CHEVRON, budget: 20000000, baseRating: 79, targetPos: 5 },
-  { id: 'wmc_6', name: 'Garuda Racing', shortCode: 'GRD', tier: SeriesTier.WMC, primary: '#0f172a', secondary: '#38bdf8', accent: '#e11d48', pattern: LiveryPattern.ARROW, budget: 18500000, baseRating: 76, targetPos: 6 },
-  { id: 'wmc_7', name: 'Van Dort Racing', shortCode: 'VDR', tier: SeriesTier.WMC, primary: '#ea580c', secondary: '#18181b', accent: '#f4f4f5', pattern: LiveryPattern.DIAGONAL, budget: 16000000, baseRating: 74, targetPos: 7 },
-  { id: 'wmc_8', name: 'Velox Engineering', shortCode: 'VLX', tier: SeriesTier.WMC, primary: '#312e81', secondary: '#22d3ee', accent: '#f8fafc', pattern: LiveryPattern.STRIPES, budget: 15000000, baseRating: 71, targetPos: 8 },
-  { id: 'wmc_9', name: 'Nordic Apex GP', shortCode: 'NAP', tier: SeriesTier.WMC, primary: '#1d4ed8', secondary: '#facc15', accent: '#0f172a', pattern: LiveryPattern.CHEVRON, budget: 13500000, baseRating: 69, targetPos: 9 },
-  { id: 'wmc_10', name: 'Corsa Valenti', shortCode: 'CVL', tier: SeriesTier.WMC, primary: '#7f1d1d', secondary: '#f4f4f5', accent: '#22c55e', pattern: LiveryPattern.CARBON_FADE, budget: 12000000, baseRating: 67, targetPos: 9 },
+  // TIER 1: WMC — REAL FORMULA 1 GRID (10 teams)
+  { id: 'wmc_1', name: 'Scuderia Ferrari', shortCode: 'FER', tier: SeriesTier.WMC, primary: '#dc0000', secondary: '#141418', accent: '#facc15', pattern: LiveryPattern.ARROW, budget: 35000000, baseRating: 91, targetPos: 1 },
+  { id: 'wmc_2', name: 'Oracle Red Bull Racing', shortCode: 'RBR', tier: SeriesTier.WMC, primary: '#0f172a', secondary: '#dc2626', accent: '#facc15', pattern: LiveryPattern.DIAGONAL, budget: 36000000, baseRating: 92, targetPos: 1 },
+  { id: 'wmc_3', name: 'Mercedes-AMG Petronas F1', shortCode: 'MER', tier: SeriesTier.WMC, primary: '#111827', secondary: '#d4d4d8', accent: '#00d2be', pattern: LiveryPattern.STRIPES, budget: 33000000, baseRating: 89, targetPos: 2 },
+  { id: 'wmc_4', name: 'McLaren Formula 1 Team', shortCode: 'MCL', tier: SeriesTier.WMC, primary: '#ff8000', secondary: '#1c1917', accent: '#38bdf8', pattern: LiveryPattern.CARBON_FADE, budget: 34000000, baseRating: 92, targetPos: 1 },
+  { id: 'wmc_5', name: 'Aston Martin Aramco F1', shortCode: 'AMR', tier: SeriesTier.WMC, primary: '#00594f', secondary: '#091c18', accent: '#84cc16', pattern: LiveryPattern.ARROW, budget: 26000000, baseRating: 82, targetPos: 4 },
+  { id: 'wmc_6', name: 'BWT Alpine F1 Team', shortCode: 'ALP', tier: SeriesTier.WMC, primary: '#1d4ed8', secondary: '#111827', accent: '#ec4899', pattern: LiveryPattern.DIAGONAL, budget: 22000000, baseRating: 78, targetPos: 5 },
+  { id: 'wmc_7', name: 'Atlassian Williams Racing', shortCode: 'WIL', tier: SeriesTier.WMC, primary: '#005aff', secondary: '#0f172a', accent: '#38bdf8', pattern: LiveryPattern.STRIPES, budget: 21000000, baseRating: 77, targetPos: 6 },
+  { id: 'wmc_8', name: 'Visa Cash App Racing Bulls', shortCode: 'VCB', tier: SeriesTier.WMC, primary: '#f8fafc', secondary: '#1d4ed8', accent: '#ef4444', pattern: LiveryPattern.CHEVRON, budget: 19000000, baseRating: 75, targetPos: 7 },
+  { id: 'wmc_9', name: 'MoneyGram Haas F1 Team', shortCode: 'HAA', tier: SeriesTier.WMC, primary: '#f4f4f5', secondary: '#18181b', accent: '#e6002b', pattern: LiveryPattern.STRIPES, budget: 17500000, baseRating: 73, targetPos: 8 },
+  { id: 'wmc_10', name: 'Audi F1 Team', shortCode: 'AUD', tier: SeriesTier.WMC, primary: '#52525b', secondary: '#18181b', accent: '#ef4444', pattern: LiveryPattern.CARBON_FADE, budget: 24000000, baseRating: 72, targetPos: 8 },
 
   // TIER 2: APSC (10 teams)
   { id: 'apsc_1', name: 'Eastwood Motorsport', shortCode: 'EWM', tier: SeriesTier.APSC, primary: '#15803d', secondary: '#f8fafc', accent: '#f59e0b', pattern: LiveryPattern.ARROW, budget: 11500000, baseRating: 66, targetPos: 1 },
@@ -317,16 +455,18 @@ const TEAM_SEEDS: TeamSeed[] = [
 ];
 
 const DRIVER_NAMES_POOL: Array<[string, string, number]> = [
-  ['Lorenzo Bellini', 'ITA', 26], ['Maximilian Kruger', 'GER', 28],
-  ['Liam Vance', 'GBR', 25], ['Takumi Sato', 'JPN', 24],
-  ['Rafael Mendoza', 'ESP', 27], ['Lucas Moreau', 'FRA', 23],
-  ['Henrik Lindqvist', 'SWE', 29], ['Matteo Conti', 'ITA', 22],
-  ['Callum Reid', 'AUS', 26], ['Diogo Silva', 'BRA', 25],
-  ['Jenson Clarke', 'GBR', 27], ['Sebastien Laurent', 'BEL', 30],
-  ['Kaito Takahashi', 'JPN', 23], ['Oliver Sterling', 'GBR', 21],
-  ['Marco Ferretti', 'ITA', 29], ['Niklas Becker', 'GER', 24],
-  ['Thiago Costa', 'BRA', 26], ['Sander Vermeulen', 'NED', 25],
-  ['Carlos Navarro', 'ESP', 28], ['Daniel Novak', 'CZE', 27],
+  // TIER 1 WMC — REAL FORMULA 1 DRIVERS (20 starters)
+  ['Charles Leclerc', 'MON', 27], ['Lewis Hamilton', 'GBR', 40],
+  ['Max Verstappen', 'NED', 27], ['Liam Lawson', 'NZL', 23],
+  ['George Russell', 'GBR', 27], ['Kimi Antonelli', 'ITA', 18],
+  ['Lando Norris', 'GBR', 25], ['Oscar Piastri', 'AUS', 23],
+  ['Fernando Alonso', 'ESP', 43], ['Lance Stroll', 'CAN', 26],
+  ['Pierre Gasly', 'FRA', 29], ['Jack Doohan', 'AUS', 22],
+  ['Carlos Sainz', 'ESP', 30], ['Alexander Albon', 'THA', 28],
+  ['Yuki Tsunoda', 'JPN', 24], ['Isack Hadjar', 'FRA', 20],
+  ['Esteban Ocon', 'FRA', 28], ['Oliver Bearman', 'GBR', 19],
+  ['Nico Hülkenberg', 'GER', 37], ['Gabriel Bortoleto', 'BRA', 20],
+  // TIER 2 APSC (20 starters)
   ['Ethan Gallagher', 'USA', 24], ['Aiden Brooks', 'CAN', 22],
   ['Hector Alvarez', 'MEX', 26], ['Min-Jun Park', 'KOR', 23],
   ['Wei-Chen Lin', 'TWN', 25], ['Ryuji Nakamura', 'JPN', 28],
@@ -764,37 +904,41 @@ export function createInitialBuildings(tier: SeriesTier): HQBuilding[] {
       upgradingDaysLeft: 0,
       upkeepPerRace: 15000,
       upgradeCosts: [800000, 1500000, 2400000, 3800000],
-      bonusSummary: 'Genera +€140.000 di ricavi extra garantiti ad ogni weekend di gara',
+      bonusSummary: 'Genera +€75.000 di ricavi extra garantiti ad ogni weekend di gara per livello',
       mapCoords: { x: 76, y: 43 },
     },
   ];
 }
 
 export const SPONSOR_POOL: SponsorOffer[] = [
-  // FIXED Sponsors (Slots 0-2)
-  { id: 'sp_f1', name: 'Borealis Cloud', tierStars: 1, kind: 'FIXED', fixedPerRace: 160000, bonusAmount: 0, targetPosition: null, racesDuration: 10, minHospitalityLevel: 1 },
-  { id: 'sp_f2', name: 'Krono Lubricanti', tierStars: 2, kind: 'FIXED', fixedPerRace: 240000, bonusAmount: 0, targetPosition: null, racesDuration: 10, minHospitalityLevel: 1 },
-  { id: 'sp_f3', name: 'Veloce Airlines', tierStars: 2, kind: 'FIXED', fixedPerRace: 275000, bonusAmount: 0, targetPosition: null, racesDuration: 8, minHospitalityLevel: 1 },
-  { id: 'sp_f4', name: 'Alps Telecom', tierStars: 3, kind: 'FIXED', fixedPerRace: 390000, bonusAmount: 0, targetPosition: null, racesDuration: 12, minHospitalityLevel: 2 },
-  { id: 'sp_f5', name: 'Helios Energy', tierStars: 3, kind: 'FIXED', fixedPerRace: 430000, bonusAmount: 0, targetPosition: null, racesDuration: 10, minHospitalityLevel: 2 },
-  { id: 'sp_f6', name: 'Aurelia Orologi', tierStars: 4, kind: 'FIXED', fixedPerRace: 610000, bonusAmount: 0, targetPosition: null, racesDuration: 12, minHospitalityLevel: 3 },
-  { id: 'sp_f7', name: 'Apex Finanza Globale', tierStars: 5, kind: 'FIXED', fixedPerRace: 880000, bonusAmount: 0, targetPosition: null, racesDuration: 14, minHospitalityLevel: 4 },
-  { id: 'sp_f8', name: 'Titan Carbon Tech', tierStars: 5, kind: 'FIXED', fixedPerRace: 950000, bonusAmount: 0, targetPosition: null, racesDuration: 12, minHospitalityLevel: 5 },
+  // FIXED Sponsors (Slots 0-2) — Scaled strictly by Hospitality level
+  { id: 'sp_f1', name: 'Borealis Cloud', tierStars: 1, kind: 'FIXED', fixedPerRace: 140000, bonusAmount: 0, targetPosition: null, racesDuration: 10, minHospitalityLevel: 1 },
+  { id: 'sp_f1b', name: 'Officine Nord', tierStars: 1, kind: 'FIXED', fixedPerRace: 155000, bonusAmount: 0, targetPosition: null, racesDuration: 8, minHospitalityLevel: 1 },
+  { id: 'sp_f2', name: 'Krono Lubricanti', tierStars: 2, kind: 'FIXED', fixedPerRace: 185000, bonusAmount: 0, targetPosition: null, racesDuration: 10, minHospitalityLevel: 1 },
+  { id: 'sp_f3', name: 'Veloce Airlines', tierStars: 2, kind: 'FIXED', fixedPerRace: 215000, bonusAmount: 0, targetPosition: null, racesDuration: 8, minHospitalityLevel: 1 },
+  { id: 'sp_f4', name: 'Alps Telecom', tierStars: 3, kind: 'FIXED', fixedPerRace: 310000, bonusAmount: 0, targetPosition: null, racesDuration: 12, minHospitalityLevel: 2 },
+  { id: 'sp_f5', name: 'Helios Energy', tierStars: 3, kind: 'FIXED', fixedPerRace: 360000, bonusAmount: 0, targetPosition: null, racesDuration: 10, minHospitalityLevel: 2 },
+  { id: 'sp_f5b', name: 'Aurelia Orologi', tierStars: 3, kind: 'FIXED', fixedPerRace: 410000, bonusAmount: 0, targetPosition: null, racesDuration: 12, minHospitalityLevel: 3 },
+  { id: 'sp_f6', name: 'Nexus Cloud Enterprise', tierStars: 4, kind: 'FIXED', fixedPerRace: 560000, bonusAmount: 0, targetPosition: null, racesDuration: 12, minHospitalityLevel: 4 },
+  { id: 'sp_f7', name: 'Apex Finanza Globale', tierStars: 5, kind: 'FIXED', fixedPerRace: 790000, bonusAmount: 0, targetPosition: null, racesDuration: 14, minHospitalityLevel: 5 },
+  { id: 'sp_f8', name: 'Titan Carbon Tech', tierStars: 5, kind: 'FIXED', fixedPerRace: 860000, bonusAmount: 0, targetPosition: null, racesDuration: 12, minHospitalityLevel: 5 },
 
-  // BONUS Sponsors (Slots 3-5)
-  { id: 'sp_b1', name: 'Solarex Battery', tierStars: 1, kind: 'BONUS', fixedPerRace: 60000, bonusAmount: 240000, targetPosition: 12, racesDuration: 10, minHospitalityLevel: 1 },
-  { id: 'sp_b2', name: 'Strada Pneumatici', tierStars: 2, kind: 'BONUS', fixedPerRace: 80000, bonusAmount: 360000, targetPosition: 10, racesDuration: 10, minHospitalityLevel: 1 },
-  { id: 'sp_b3', name: 'Nordica Assurance', tierStars: 2, kind: 'BONUS', fixedPerRace: 70000, bonusAmount: 420000, targetPosition: 8, racesDuration: 8, minHospitalityLevel: 1 },
-  { id: 'sp_b4', name: 'Vertex Semiconductors', tierStars: 3, kind: 'BONUS', fixedPerRace: 110000, bonusAmount: 650000, targetPosition: 6, racesDuration: 12, minHospitalityLevel: 2 },
-  { id: 'sp_b5', name: 'Mirage Bevande', tierStars: 4, kind: 'BONUS', fixedPerRace: 140000, bonusAmount: 980000, targetPosition: 4, racesDuration: 10, minHospitalityLevel: 3 },
-  { id: 'sp_b6', name: 'Valhalla Luxury', tierStars: 4, kind: 'BONUS', fixedPerRace: 160000, bonusAmount: 1250000, targetPosition: 3, racesDuration: 12, minHospitalityLevel: 3 },
-  { id: 'sp_b7', name: 'Zenith Aerospace', tierStars: 5, kind: 'BONUS', fixedPerRace: 210000, bonusAmount: 1850000, targetPosition: 2, racesDuration: 14, minHospitalityLevel: 4 },
-  { id: 'sp_b8', name: 'Imperial Sovereign', tierStars: 5, kind: 'BONUS', fixedPerRace: 250000, bonusAmount: 2400000, targetPosition: 1, racesDuration: 12, minHospitalityLevel: 5 },
+  // BONUS Sponsors (Slots 3-5) — Scaled strictly by Hospitality level
+  { id: 'sp_b1', name: 'Solarex Battery', tierStars: 1, kind: 'BONUS', fixedPerRace: 50000, bonusAmount: 180000, targetPosition: 12, racesDuration: 10, minHospitalityLevel: 1 },
+  { id: 'sp_b1b', name: 'Delta Express', tierStars: 1, kind: 'BONUS', fixedPerRace: 55000, bonusAmount: 210000, targetPosition: 10, racesDuration: 8, minHospitalityLevel: 1 },
+  { id: 'sp_b2', name: 'Strada Pneumatici', tierStars: 2, kind: 'BONUS', fixedPerRace: 65000, bonusAmount: 260000, targetPosition: 8, racesDuration: 10, minHospitalityLevel: 1 },
+  { id: 'sp_b3', name: 'Nordica Assurance', tierStars: 2, kind: 'BONUS', fixedPerRace: 75000, bonusAmount: 320000, targetPosition: 6, racesDuration: 8, minHospitalityLevel: 1 },
+  { id: 'sp_b4', name: 'Vertex Semiconductors', tierStars: 3, kind: 'BONUS', fixedPerRace: 95000, bonusAmount: 480000, targetPosition: 6, racesDuration: 12, minHospitalityLevel: 2 },
+  { id: 'sp_b5', name: 'Mirage Bevande', tierStars: 3, kind: 'BONUS', fixedPerRace: 115000, bonusAmount: 620000, targetPosition: 5, racesDuration: 10, minHospitalityLevel: 3 },
+  { id: 'sp_b6', name: 'Valhalla Luxury', tierStars: 4, kind: 'BONUS', fixedPerRace: 155000, bonusAmount: 950000, targetPosition: 3, racesDuration: 12, minHospitalityLevel: 4 },
+  { id: 'sp_b7', name: 'Zenith Aerospace', tierStars: 4, kind: 'BONUS', fixedPerRace: 175000, bonusAmount: 1200000, targetPosition: 2, racesDuration: 14, minHospitalityLevel: 4 },
+  { id: 'sp_b8', name: 'Imperial Sovereign', tierStars: 5, kind: 'BONUS', fixedPerRace: 220000, bonusAmount: 1750000, targetPosition: 1, racesDuration: 12, minHospitalityLevel: 5 },
 ];
 
 export const INITIAL_GMA_RULES: GMARule[] = [
   {
     id: 'gma_1',
+    ruleKey: 'FASTEST_LAP',
     title: 'Punto Bonus Giro Veloce',
     description: 'Assegna +1 punto mondiale al pilota che segna il giro più rapido in gara classificandosi nella Top 10.',
     category: 'SPORTIVO',
@@ -806,6 +950,7 @@ export const INITIAL_GMA_RULES: GMARule[] = [
   },
   {
     id: 'gma_2',
+    ruleKey: 'REVERSE_GRID_TOP_8',
     title: 'Griglia Invertita Sprint Top 8',
     description: 'Inverte i primi 8 qualificati sulla griglia di partenza per aumentare i sorpassi nei primi giri.',
     category: 'SPORTIVO',
@@ -817,6 +962,7 @@ export const INITIAL_GMA_RULES: GMARule[] = [
   },
   {
     id: 'gma_3',
+    ruleKey: 'DESIGN_COST_CAP',
     title: 'Tetto Costi Sviluppo Componenti (-15%)',
     description: 'Riduce il costo di progettazione di tutti i nuovi componenti in galleria del vento del 15%.',
     category: 'FINANZIARIO',
@@ -828,6 +974,7 @@ export const INITIAL_GMA_RULES: GMARule[] = [
   },
   {
     id: 'gma_4',
+    ruleKey: 'REFUELING_ALLOWED',
     title: 'Rifornimenti Obbligatori ai Box',
     description: 'Reintroduce il rabbocco carburante durante i pit-stop aumentando la varietà strategica.',
     category: 'TECNICO',
@@ -838,6 +985,76 @@ export const INITIAL_GMA_RULES: GMARule[] = [
     targetSeries: 'ALL',
   },
 ];
+
+export const SEASONAL_GMA_TEMPLATES: Array<Omit<GMARule, 'id' | 'status' | 'votesFor' | 'votesAgainst' | 'playerVoted'>> = [
+  {
+    ruleKey: 'REVERSE_GRID_TOP_8',
+    title: 'Griglia Invertita Top 8',
+    description: 'Inverte i primi 8 piloti delle qualifiche sulla griglia di partenza della serie di riferimento.',
+    category: 'SPORTIVO',
+    targetSeries: 'ALL',
+  },
+  {
+    ruleKey: 'REFUELING_ALLOWED',
+    title: 'Rifornimenti Carburante ai Box',
+    description: 'Permette di imbarcare meno carburante al via e rifornire strategicamente durante i pit-stop.',
+    category: 'TECNICO',
+    targetSeries: 'ALL',
+  },
+  {
+    ruleKey: 'DOUBLE_POINTS_FINALE',
+    title: 'Punti Doppi Gran Premio Finale',
+    description: 'Raddoppia tutti i punti assegnati nell’ultimo round stagionale per tenere aperto il titolo.',
+    category: 'SPORTIVO',
+    targetSeries: 'ALL',
+  },
+  {
+    ruleKey: 'DESIGN_COST_CAP',
+    title: 'Budget Cap Progettazione (-15%)',
+    description: 'Taglia del 15% il costo di progettazione di nuovi componenti in galleria del vento.',
+    category: 'FINANZIARIO',
+    targetSeries: 'ALL',
+  },
+  {
+    ruleKey: 'FASTEST_LAP',
+    title: 'Punto Bonus Giro Veloce',
+    description: 'Assegna +1 punto extra al giro più rapido tra i primi 10 classificati al traguardo.',
+    category: 'SPORTIVO',
+    targetSeries: 'ALL',
+  },
+  {
+    ruleKey: 'TYRE_WARMUP_BAN',
+    title: 'Divieto Termocoperte ai Box',
+    description: 'Riduce la temperatura iniziale gomme dopo il pit-stop richiedendo maggiore sensibilità al rientro.',
+    category: 'TECNICO',
+    targetSeries: 'ALL',
+  },
+];
+
+export function createInitialPitCrewRoster(tier: SeriesTier): PitCrewMember[] {
+  const base = tier === SeriesTier.WMC ? 15 : tier === SeriesTier.APSC ? 12 : 9;
+  const roles: Array<{ role: PitRoleId | 'RESERVE'; name: string; spec: PitCrewMember['specialty']; spd: number; con: number; sta: number }> = [
+    { role: 'TIRE_FL', name: 'Matteo Bellini', spec: 'Gomme', spd: base + 1, con: base, sta: 94 },
+    { role: 'TIRE_FR', name: 'Luca Bianchi', spec: 'Gomme', spd: base + 2, con: base - 1, sta: 92 },
+    { role: 'TIRE_RL', name: 'Davide Conti', spec: 'Gomme', spd: base, con: base + 1, sta: 95 },
+    { role: 'TIRE_RR', name: 'Simone Galli', spec: 'Gomme', spd: base + 1, con: base + 1, sta: 90 },
+    { role: 'JACK_FRONT', name: 'Andrea Moretti', spec: 'Cric Ant.', spd: base + 2, con: base, sta: 93 },
+    { role: 'JACK_REAR', name: 'Filippo Rinaldi', spec: 'Cric Post.', spd: base, con: base + 2, sta: 91 },
+    { role: 'REPAIR_1', name: 'Gabriele Neri', spec: 'Riparazioni', spd: base - 1, con: base + 2, sta: 96 },
+    { role: 'REPAIR_2', name: 'Emanuele Testa', spec: 'Riparazioni', spd: base, con: base + 1, sta: 92 },
+    { role: 'RESERVE', name: 'Samuele Grassi', spec: 'Gomme', spd: base + 2, con: base + 1, sta: 100 },
+    { role: 'RESERVE', name: 'Tommaso Fabbri', spec: 'Riparazioni', spd: base + 1, con: base + 2, sta: 100 },
+  ];
+  return roles.map((r, i) => ({
+    id: `pitm_${i + 1}`,
+    name: r.name,
+    role: r.role,
+    speed: clampAttr(r.spd),
+    consistency: clampAttr(r.con),
+    stamina: r.sta,
+    specialty: r.spec,
+  }));
+}
 
 export function createNewCareer(
   playerTeamId: string,
@@ -859,12 +1076,13 @@ export function createNewCareer(
   );
   const parts = createInitialParts(avgBase);
   const buildings = createInitialBuildings(playerTeam.tier);
+  const pitCrewRoster = createInitialPitCrewRoster(playerTeam.tier);
 
   const startingSponsors: ActiveSponsor[] = [
     { slotIndex: 0, offer: SPONSOR_POOL[0], racesRemaining: 6 },
-    { slotIndex: 1, offer: SPONSOR_POOL[1], racesRemaining: 8 },
-    { slotIndex: 3, offer: SPONSOR_POOL[8], racesRemaining: 7 },
-    { slotIndex: 4, offer: SPONSOR_POOL[9], racesRemaining: 9 },
+    { slotIndex: 1, offer: SPONSOR_POOL[2], racesRemaining: 8 },
+    { slotIndex: 3, offer: SPONSOR_POOL[10], racesRemaining: 7 },
+    { slotIndex: 4, offer: SPONSOR_POOL[12], racesRemaining: 9 },
   ];
 
   const calendars: Record<SeriesTier, string[]> = {
@@ -898,7 +1116,7 @@ export function createNewCareer(
       body: `Abbiamo completato i test al banco sui primi sei componenti. Ti consiglio di avviare subito un progetto per il Motore o l'Alettone Anteriore e di assegnare i meccanici ai pezzi più fragili per alzarne l'affidabilità sopra l'85%.`,
       day: 1,
       read: false,
-      actionLabel: 'Vai a Monoposto',
+      actionLabel: 'Vai ad Auto',
       actionSection: NavSection.CAR,
     },
     {
@@ -911,7 +1129,7 @@ export function createNewCareer(
       day: 1,
       read: false,
       actionLabel: 'Vedi Calendario',
-      actionSection: NavSection.CHAMPIONSHIP,
+      actionSection: NavSection.CALENDAR,
     },
     {
       id: 'mail_4',
@@ -923,12 +1141,12 @@ export function createNewCareer(
       day: 1,
       read: false,
       actionLabel: 'Apri Votazioni GMA',
-      actionSection: NavSection.CHAMPIONSHIP,
+      actionSection: NavSection.GMA,
     },
   ];
 
   return {
-    version: 1,
+    version: 3,
     managerName,
     season: 1,
     day: 1,
@@ -945,6 +1163,7 @@ export function createNewCareer(
       stamina: 92,
       trainingFocus: 'VELOCITA',
     },
+    pitCrewRoster,
     parts,
     activeDesignJob: null,
     buildings,

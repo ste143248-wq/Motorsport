@@ -1,20 +1,26 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Calendar, Check, Scale, Trophy, X } from 'lucide-react';
 import { CareerState, SeriesTier } from '../../types/game';
 import { getPlayerTeam } from '../../utils/careerEngine';
 
 interface ChampionshipSectionProps {
   career: CareerState;
+  initialTab?: 'STANDINGS' | 'CALENDAR' | 'GMA';
   onVoteGma: (ruleId: string, vote: 'FOR' | 'AGAINST' | 'ABSTAIN') => void;
 }
 
 export default function ChampionshipSection({
   career,
+  initialTab = 'STANDINGS',
   onVoteGma,
 }: ChampionshipSectionProps) {
   const playerTeam = getPlayerTeam(career);
   const [selectedTier, setSelectedTier] = useState<SeriesTier>(playerTeam.tier);
-  const [subTab, setSubTab] = useState<'STANDINGS' | 'CALENDAR' | 'GMA'>('STANDINGS');
+  const [subTab, setSubTab] = useState<'STANDINGS' | 'CALENDAR' | 'GMA'>(initialTab);
+
+  useEffect(() => {
+    setSubTab(initialTab);
+  }, [initialTab]);
 
   const tierTeams = career.teams
     .filter((t) => t.tier === selectedTier)
@@ -31,11 +37,15 @@ export default function ChampionshipSection({
   const calendarCircuitIds = career.calendars[selectedTier];
 
   return (
-    <div className="w-full h-full flex flex-col gap-3 p-4 lg:p-5 overflow-hidden">
+    <div className="w-full h-full flex flex-col gap-3 p-3.5 lg:p-5 overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div>
           <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none">
-            Campionati, Calendario & Votazioni GMA
+            {subTab === 'STANDINGS'
+              ? 'Classifiche Campionati'
+              : subTab === 'CALENDAR'
+                ? 'Calendario Gran Premi'
+                : 'Assemblea Regolamenti GMA'}
           </h1>
           <p className="text-xs text-zinc-300 mt-1">
             Promozioni e Retrocessioni attive · Punti Voto GMA disponibili: {playerTeam.gmaVotePoints}
@@ -43,7 +53,7 @@ export default function ChampionshipSection({
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 p-1 bg-zinc-950/90 border border-white/10 rounded-xl">
+          <div className="flex items-center gap-1 p-1 bg-zinc-950/92 border border-white/10 rounded-xl">
             {([
               { id: 'STANDINGS', label: 'Classifiche', icon: Trophy },
               { id: 'CALENDAR', label: 'Calendario', icon: Calendar },
@@ -55,7 +65,9 @@ export default function ChampionshipSection({
                   key={t.id}
                   onClick={() => setSubTab(t.id)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                    subTab === t.id ? 'bg-rose-600 text-white' : 'text-zinc-300 hover:text-white'
+                    subTab === t.id
+                      ? 'bg-orange-500 text-zinc-950 font-semibold'
+                      : 'text-zinc-300 hover:text-white'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
@@ -66,7 +78,7 @@ export default function ChampionshipSection({
           </div>
 
           {subTab !== 'GMA' && (
-            <div className="flex items-center gap-1 p-1 bg-zinc-950/90 border border-white/10 rounded-xl">
+            <div className="flex items-center gap-1 p-1 bg-zinc-950/92 border border-white/10 rounded-xl">
               {([SeriesTier.WMC, SeriesTier.APSC, SeriesTier.ERS] as SeriesTier[]).map((tier) => (
                 <button
                   key={tier}
@@ -86,8 +98,7 @@ export default function ChampionshipSection({
       {/* STANDINGS */}
       {subTab === 'STANDINGS' && (
         <div className="flex-1 min-h-0 grid grid-cols-12 gap-3">
-          {/* Drivers Championship */}
-          <div className="col-span-6 bg-zinc-950/85 border border-white/10 rounded-2xl p-3.5 flex flex-col min-h-0">
+          <div className="col-span-12 lg:col-span-6 bg-zinc-950/88 border border-white/10 rounded-2xl p-3.5 flex flex-col min-h-0">
             <div className="text-xs font-semibold text-zinc-300 pb-2 border-b border-white/10 shrink-0">
               Classifica Piloti · {selectedTier}
             </div>
@@ -106,7 +117,7 @@ export default function ChampionshipSection({
                     const tm = career.teams.find((t) => t.id === d.teamId);
                     const isP = d.teamId === career.playerTeamId;
                     return (
-                      <tr key={d.id} className={isP ? 'bg-rose-600/15' : ''}>
+                      <tr key={d.id} className={isP ? 'bg-orange-500/15' : ''}>
                         <td className="py-1.5 font-mono-tabular text-zinc-400">{idx + 1}</td>
                         <td className="py-1.5 font-semibold text-white">{d.name}</td>
                         <td className="py-1.5 text-zinc-300 truncate max-w-[130px]">{tm?.shortCode}</td>
@@ -121,8 +132,7 @@ export default function ChampionshipSection({
             </div>
           </div>
 
-          {/* Constructors Championship */}
-          <div className="col-span-6 bg-zinc-950/85 border border-white/10 rounded-2xl p-3.5 flex flex-col min-h-0">
+          <div className="col-span-12 lg:col-span-6 bg-zinc-950/88 border border-white/10 rounded-2xl p-3.5 flex flex-col min-h-0">
             <div className="flex items-center justify-between pb-2 border-b border-white/10 shrink-0">
               <span className="text-xs font-semibold text-zinc-300">
                 Classifica Costruttori · {selectedTier}
@@ -147,7 +157,7 @@ export default function ChampionshipSection({
                     const promo = idx === 0 && selectedTier !== SeriesTier.WMC;
                     const releg = idx === tierTeams.length - 1 && selectedTier !== SeriesTier.ERS;
                     return (
-                      <tr key={tm.id} className={isP ? 'bg-rose-600/15' : ''}>
+                      <tr key={tm.id} className={isP ? 'bg-orange-500/15' : ''}>
                         <td className="py-2 font-mono-tabular text-zinc-400">{idx + 1}</td>
                         <td className="py-2">
                           <div className="flex items-center gap-2">
@@ -182,8 +192,8 @@ export default function ChampionshipSection({
 
       {/* CALENDAR */}
       {subTab === 'CALENDAR' && (
-        <div className="flex-1 min-h-0 bg-zinc-950/85 border border-white/10 rounded-2xl p-4 flex flex-col overflow-hidden">
-          <div className="flex-1 min-h-0 panel-scroll overflow-y-auto grid grid-cols-2 lg:grid-cols-3 gap-2.5">
+        <div className="flex-1 min-h-0 bg-zinc-950/88 border border-white/10 rounded-2xl p-4 flex flex-col overflow-hidden">
+          <div className="flex-1 min-h-0 panel-scroll overflow-y-auto grid grid-cols-2 lg:grid-cols-3 gap-2.5 pr-1">
             {calendarCircuitIds.map((cId, idx) => {
               const c = career.circuits.find((x) => x.id === cId) ?? career.circuits[0];
               const isCurrent = selectedTier === playerTeam.tier && idx === career.currentRoundIndex;
@@ -194,14 +204,14 @@ export default function ChampionshipSection({
                   key={`${cId}_${idx}`}
                   className={`p-3 rounded-xl border space-y-2 ${
                     isCurrent
-                      ? 'bg-rose-600/20 border-rose-500'
+                      ? 'bg-orange-500/20 border-orange-500'
                       : done
                         ? 'bg-zinc-900/45 border-white/5 opacity-65'
                         : 'bg-zinc-900/75 border-white/10'
                   }`}
                 >
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-mono-tabular text-rose-400 font-semibold">
+                    <span className="font-mono-tabular text-orange-400 font-semibold">
                       Round {idx + 1} {isCurrent ? '· Prossimo GP' : done ? '· Completato' : ''}
                     </span>
                     <span className="text-zinc-400">{c.country}</span>
@@ -224,7 +234,7 @@ export default function ChampionshipSection({
 
       {/* GMA VOTING */}
       {subTab === 'GMA' && (
-        <div className="flex-1 min-h-0 bg-zinc-950/85 border border-white/10 rounded-2xl p-4 flex flex-col gap-3 overflow-hidden">
+        <div className="flex-1 min-h-0 bg-zinc-950/88 border border-white/10 rounded-2xl p-4 flex flex-col gap-3 overflow-hidden">
           <div className="flex items-center justify-between shrink-0 border-b border-white/10 pb-2.5">
             <div>
               <h2 className="text-sm font-bold text-white">Assemblea Regolamenti GMA</h2>
@@ -233,11 +243,11 @@ export default function ChampionshipSection({
               </p>
             </div>
             <div className="text-xs font-mono-tabular bg-zinc-900 border border-white/10 px-3 py-1.5 rounded-lg text-white">
-              Punti Voto Residui: <span className="text-rose-400 font-bold">{playerTeam.gmaVotePoints}</span>
+              Punti Voto Residui: <span className="text-orange-400 font-bold">{playerTeam.gmaVotePoints}</span>
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 panel-scroll overflow-y-auto grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <div className="flex-1 min-h-0 panel-scroll overflow-y-auto grid grid-cols-1 lg:grid-cols-2 gap-3 pr-1">
             {career.gmaRules.map((rule) => (
               <div
                 key={rule.id}
@@ -245,7 +255,7 @@ export default function ChampionshipSection({
               >
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-rose-400 font-semibold">
+                    <span className="text-orange-400 font-semibold">
                       {rule.category} · {rule.targetSeries === 'ALL' ? 'Tutte le Serie' : rule.targetSeries}
                     </span>
                     <span className="font-mono-tabular text-zinc-300">

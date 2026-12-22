@@ -1,226 +1,204 @@
-import { Clock, ShieldAlert, UserCheck, Wrench } from 'lucide-react';
-import { CareerState, PitCrewConfig } from '../../types/game';
-import { formatMoney, getPlayerDrivers } from '../../utils/careerEngine';
+import { Compass, FileSignature, UserCheck, Wrench } from 'lucide-react';
+import { CareerState, NavSection } from '../../types/game';
+import { calculatePitStopMetrics, formatMoney, getPlayerDrivers, getPlayerTeam } from '../../utils/careerEngine';
+import DriverAvatar from '../DriverAvatar';
 
 interface StaffSectionProps {
   career: CareerState;
-  onUpdatePitCrew: (patch: Partial<PitCrewConfig>) => void;
+  onNavigate: (section: NavSection) => void;
+  onRenewStaff?: (staffId: string, newSalary: number, newRaces: number, bonusCost: number) => void;
 }
 
-export default function StaffSection({ career, onUpdatePitCrew }: StaffSectionProps) {
+export default function StaffSection({ career, onNavigate, onRenewStaff }: StaffSectionProps) {
+  const team = getPlayerTeam(career);
   const { starter1, starter2 } = getPlayerDrivers(career);
   const teamStaff = career.staff.filter((s) => s.teamId === career.playerTeamId);
   const chief = teamStaff.find((s) => s.role === 'CHIEF_ENGINEER');
   const raceEngineers = teamStaff.filter((s) => s.role === 'RACE_ENGINEER');
-
-  const baseStopSec = 3.9 - (career.pitCrew.speedRating / 100) * 1.45;
-  const strategySpeedMod =
-    career.pitCrew.strategyMode === 'AGGRESSIVO'
-      ? -0.28
-      : career.pitCrew.strategyMode === 'PRUDENTE'
-        ? 0.32
-        : 0;
-  const estStopTime = Math.max(1.95, baseStopSec + strategySpeedMod).toFixed(2);
-
-  const baseErrorPct = Math.max(1, Math.round((100 - career.pitCrew.consistencyRating) * 0.22));
-  const strategyRiskMod =
-    career.pitCrew.strategyMode === 'AGGRESSIVO' ? 6 : career.pitCrew.strategyMode === 'PRUDENTE' ? -3 : 0;
-  const estErrorPct = Math.max(1, baseErrorPct + strategyRiskMod);
+  const pitMetrics = calculatePitStopMetrics(career);
 
   return (
-    <div className="w-full h-full flex flex-col gap-3 p-4 lg:p-5 overflow-hidden">
-      <div className="flex items-center justify-between shrink-0">
+    <div className="w-full h-full flex flex-col gap-3 p-3.5 lg:p-5 overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div>
           <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none">
-            Staff Tecnico & Squadra Meccanici Pit-Stop
+            Staff Tecnico & Ingegneri di Pista
           </h1>
           <p className="text-xs text-zinc-300 mt-1">
-            Ingegnere Capo, Ingegneri di Pista e preparazione cambio gomme
+            Direzione tecnica del reparto progettazione e ingegneria di pista per le due monoposto.
           </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => onNavigate(NavSection.PITCREW)}
+            className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-xs font-medium text-zinc-200 flex items-center gap-1.5 cursor-pointer"
+          >
+            <Wrench className="w-3.5 h-3.5 text-orange-400" />
+            Vai a Pit Crew ({pitMetrics.estStopTime}s)
+          </button>
+          <button
+            onClick={() => onNavigate(NavSection.SCOUTING)}
+            className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-zinc-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Compass className="w-3.5 h-3.5" />
+            Mercato Tecnici
+          </button>
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 grid grid-cols-12 gap-3">
-        {/* Left: Chief Engineer + 2 Race Engineers */}
-        <div className="col-span-7 flex flex-col gap-2.5 min-h-0 overflow-y-auto panel-scroll pr-1">
-          {chief && (
-            <div className="bg-zinc-950/85 border border-white/10 rounded-2xl p-4 space-y-3">
-              <div className="flex items-center justify-between">
+      <div className="flex-1 min-h-0 overflow-y-auto panel-scroll pr-1 space-y-3">
+        {chief && (
+          <div className="bg-zinc-950/88 border border-white/10 rounded-2xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <DriverAvatar
+                  variant="STAFF"
+                  name={chief.name}
+                  nationality={chief.nationality}
+                  primaryColor={team.livery.primaryColor}
+                  secondaryColor={team.livery.secondaryColor}
+                  accentColor={team.livery.accentColor}
+                  size="lg"
+                />
                 <div>
-                  <div className="text-xs text-rose-400 font-semibold">Ingegnere Capo · {chief.nationality}</div>
-                  <div className="text-lg font-bold text-white">{chief.name}</div>
+                  <div className="text-xs text-orange-400 font-semibold">
+                    Ingegnere Capo · {chief.nationality} · Età {chief.age}
+                  </div>
+                  <div className="text-xl font-bold text-white">{chief.name}</div>
                 </div>
+              </div>
+              <div className="flex items-center gap-3">
                 <div className="text-right text-xs font-mono-tabular">
                   <div className="text-white font-semibold">{formatMoney(chief.salaryPerRace)}/gara</div>
-                  <div className="text-zinc-400">{chief.contractRacesLeft} GP rimasti</div>
-                </div>
-              </div>
-              <div className="grid grid-cols-4 gap-2 text-xs">
-                {[
-                  { label: 'Progettazione', val: chief.skillDesign },
-                  { label: 'Affidabilità', val: chief.skillReliability },
-                  { label: 'Strategia', val: chief.skillStrategy },
-                  { label: 'Assetto', val: chief.skillSetup },
-                ].map((s) => (
-                  <div key={s.label} className="bg-zinc-900/75 rounded-lg p-2 border border-white/5">
-                    <div className="text-zinc-400 text-[11px]">{s.label}</div>
-                    <div className="text-sm font-bold text-white font-mono-tabular">{s.val}/20</div>
+                  <div className={chief.contractRacesLeft <= 0 ? 'text-rose-400 font-bold' : chief.contractRacesLeft <= 3 ? 'text-amber-400' : 'text-zinc-400'}>
+                    {chief.contractRacesLeft <= 0 ? 'SCADUTO (0 GP)' : `${chief.contractRacesLeft} GP rimasti`}
                   </div>
-                ))}
-              </div>
-              <div className="text-xs text-zinc-300 flex items-center gap-1.5">
-                <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
-                Specializzazione: {chief.trait}
-              </div>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-            {raceEngineers.map((eng, idx) => {
-              const assignedDriver = idx === 0 ? starter1 : starter2;
-              return (
-                <div key={eng.id} className="bg-zinc-950/85 border border-white/10 rounded-2xl p-4 space-y-2.5">
-                  <div>
-                    <div className="text-[11px] text-sky-400 font-semibold">
-                      Ingegnere di Pista · {assignedDriver?.shortName ?? `Pilota ${idx + 1}`}
-                    </div>
-                    <div className="text-base font-bold text-white">{eng.name}</div>
-                    <div className="text-[11px] text-zinc-400 font-mono-tabular">
-                      {formatMoney(eng.salaryPerRace)}/gara · {eng.contractRacesLeft} GP
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5 text-xs font-mono-tabular">
-                    <div className="bg-zinc-900/75 p-2 rounded-lg border border-white/5">
-                      <span className="text-zinc-400 text-[11px] block">Strategia</span>
-                      <span className="font-bold text-white">{eng.skillStrategy}/20</span>
-                    </div>
-                    <div className="bg-zinc-900/75 p-2 rounded-lg border border-white/5">
-                      <span className="text-zinc-400 text-[11px] block">Assetto</span>
-                      <span className="font-bold text-white">{eng.skillSetup}/20</span>
-                    </div>
-                  </div>
-                  <div className="text-[11px] text-zinc-300">Bonus: {eng.trait}</div>
                 </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Right: Pit Stop Crew Strategy & Training */}
-        <div className="col-span-5 bg-zinc-950/85 border border-white/10 rounded-2xl p-4 flex flex-col justify-between min-h-0">
-          <div className="space-y-4">
-            <div>
-              <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                <Wrench className="w-4 h-4 text-rose-400" />
-                Squadra Meccanici Pit-Stop
-              </h2>
-              <p className="text-xs text-zinc-400 mt-0.5">
-                Bilancia la velocità del cambio gomme con il rischio di errore ai box.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-3">
-                <div className="text-[11px] text-zinc-400 flex items-center gap-1">
-                  <Clock className="w-3.5 h-3.5 text-sky-400" />
-                  Tempo Medio Sosta
-                </div>
-                <div className="font-display text-3xl font-bold text-white font-mono-tabular mt-1">
-                  {estStopTime}s
-                </div>
-              </div>
-              <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-3">
-                <div className="text-[11px] text-zinc-400 flex items-center gap-1">
-                  <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
-                  Rischio Errore Box
-                </div>
-                <div
-                  className={`font-display text-3xl font-bold font-mono-tabular mt-1 ${
-                    estErrorPct >= 10 ? 'text-rose-400' : 'text-emerald-400'
-                  }`}
-                >
-                  {estErrorPct}%
-                </div>
-              </div>
-            </div>
-
-            {/* Ratings */}
-            <div className="space-y-2 text-xs font-mono-tabular">
-              <div>
-                <div className="flex justify-between text-zinc-300 mb-1">
-                  <span>Velocità Cambio Gomme</span>
-                  <span>{career.pitCrew.speedRating}/100</span>
-                </div>
-                <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
-                  <div className="h-full bg-sky-500 rounded-full" style={{ width: `${career.pitCrew.speedRating}%` }} />
-                </div>
-              </div>
-              <div>
-                <div className="flex justify-between text-zinc-300 mb-1">
-                  <span>Precisione Pistole & Cric</span>
-                  <span>{career.pitCrew.consistencyRating}/100</span>
-                </div>
-                <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
-                  <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${career.pitCrew.consistencyRating}%` }} />
-                </div>
-              </div>
-              <div>
-                <div className="flex justify-between text-zinc-300 mb-1">
-                  <span>Energia Squadra</span>
-                  <span>{career.pitCrew.stamina}%</span>
-                </div>
-                <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
-                  <div className="h-full bg-amber-500 rounded-full" style={{ width: `${career.pitCrew.stamina}%` }} />
-                </div>
-              </div>
-            </div>
-
-            {/* Pit Risk Mode */}
-            <div className="space-y-1.5">
-              <div className="text-xs font-medium text-zinc-300">Approccio in Gara</div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(['PRUDENTE', 'BILANCIATO', 'AGGRESSIVO'] as const).map((mode) => (
+                {onRenewStaff && (
                   <button
-                    key={mode}
-                    onClick={() => onUpdatePitCrew({ strategyMode: mode })}
-                    className={`py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                      career.pitCrew.strategyMode === mode
-                        ? 'bg-rose-600 border-rose-500 text-white'
-                        : 'bg-zinc-900 border-white/10 text-zinc-300 hover:bg-zinc-800'
+                    onClick={() =>
+                      onRenewStaff(
+                        chief.id,
+                        Math.round(chief.salaryPerRace * 1.05),
+                        10,
+                        Math.round(chief.salaryPerRace * 0.5)
+                      )
+                    }
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                      chief.contractRacesLeft <= 0
+                        ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                        : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-white/10'
                     }`}
                   >
-                    {mode}
+                    <FileSignature className="w-3.5 h-3.5" />
+                    Rinnova +10 GP
                   </button>
-                ))}
+                )}
               </div>
             </div>
-
-            {/* Weekly Training Focus */}
-            <div className="space-y-1.5">
-              <div className="text-xs font-medium text-zinc-300">Allenamento Settimanale</div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { id: 'VELOCITA', label: 'Velocità' },
-                    { id: 'AFFIDABILITA', label: 'Precisione' },
-                    { id: 'RIPOSO', label: 'Recupero' },
-                  ] as const
-                ).map((f) => (
-                  <button
-                    key={f.id}
-                    onClick={() => onUpdatePitCrew({ trainingFocus: f.id })}
-                    className={`py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                      career.pitCrew.trainingFocus === f.id
-                        ? 'bg-emerald-600 border-emerald-500 text-white'
-                        : 'bg-zinc-900 border-white/10 text-zinc-300 hover:bg-zinc-800'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              {[
+                { label: 'Progettazione', val: chief.skillDesign },
+                { label: 'Affidabilità', val: chief.skillReliability },
+                { label: 'Strategia', val: chief.skillStrategy },
+                { label: 'Assetto', val: chief.skillSetup },
+              ].map((s) => (
+                <div key={s.label} className="bg-zinc-900/75 rounded-xl p-2.5 border border-white/5">
+                  <div className="text-zinc-400 text-[11px]">{s.label}</div>
+                  <div className="text-base font-bold text-white font-mono-tabular mt-0.5">
+                    {s.val}/20
+                  </div>
+                  <div className="w-full h-1.5 bg-zinc-800 rounded-full mt-1.5 overflow-hidden">
+                    <div
+                      className="h-full bg-orange-500 rounded-full"
+                      style={{ width: `${(s.val / 20) * 100}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="text-xs text-zinc-300 flex items-center gap-1.5">
+              <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
+              Specializzazione: {chief.trait}
             </div>
           </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          {raceEngineers.map((eng, idx) => {
+            const assignedDriver = idx === 0 ? starter1 : starter2;
+            return (
+              <div key={eng.id} className="bg-zinc-950/88 border border-white/10 rounded-2xl p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <DriverAvatar
+                      variant="STAFF"
+                      name={eng.name}
+                      nationality={eng.nationality}
+                      primaryColor={team.livery.primaryColor}
+                      secondaryColor={team.livery.secondaryColor}
+                      accentColor={team.livery.accentColor}
+                      size="md"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-sky-400 font-semibold truncate">
+                        Ingegnere di Pista · Auto {idx + 1} ({assignedDriver?.shortName ?? `Pilota ${idx + 1}`})
+                      </div>
+                      <div className="text-lg font-bold text-white mt-0.5 truncate">{eng.name}</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="text-right text-[11px] font-mono-tabular">
+                      <div className="text-white font-semibold">{formatMoney(eng.salaryPerRace)}/gara</div>
+                      <div className={eng.contractRacesLeft <= 0 ? 'text-rose-400 font-bold' : eng.contractRacesLeft <= 3 ? 'text-amber-400' : 'text-zinc-400'}>
+                        {eng.contractRacesLeft <= 0 ? 'SCADUTO' : `${eng.contractRacesLeft} GP`}
+                      </div>
+                    </div>
+                    {onRenewStaff && (
+                      <button
+                        onClick={() =>
+                          onRenewStaff(
+                            eng.id,
+                            Math.round(eng.salaryPerRace * 1.05),
+                            10,
+                            Math.round(eng.salaryPerRace * 0.5)
+                          )
+                        }
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer ${
+                          eng.contractRacesLeft <= 0
+                            ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                            : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-white/10'
+                        }`}
+                      >
+                        <FileSignature className="w-3 h-3" />
+                        Rinnova
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono-tabular">
+                  {[
+                    { label: 'Progettaz.', val: eng.skillDesign },
+                    { label: 'Affidabilità', val: eng.skillReliability },
+                    { label: 'Strategia', val: eng.skillStrategy },
+                    { label: 'Assetto', val: eng.skillSetup },
+                  ].map((st) => (
+                    <div key={st.label} className="bg-zinc-900/75 p-2 rounded-lg border border-white/5">
+                      <span className="text-zinc-400 text-[10px] block">{st.label}</span>
+                      <span className="font-bold text-white text-sm">{st.val}/20</span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="text-xs text-zinc-300 flex items-center gap-1.5">
+                  <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
+                  Bonus Pista: {eng.trait}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>

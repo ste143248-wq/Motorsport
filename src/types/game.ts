@@ -5,13 +5,20 @@ export enum SeriesTier {
 }
 
 export enum NavSection {
+  HOME = 'HOME',
   INBOX = 'INBOX',
   CAR = 'CAR',
+  HQ = 'HQ',
+  TEAM = 'TEAM',
   DRIVERS = 'DRIVERS',
   STAFF = 'STAFF',
-  HQ = 'HQ',
-  FINANCE = 'FINANCE',
+  PITCREW = 'PITCREW',
   SCOUTING = 'SCOUTING',
+  FINANCE = 'FINANCE',
+  SPONSORS = 'SPONSORS',
+  STANDINGS = 'STANDINGS',
+  CALENDAR = 'CALENDAR',
+  GMA = 'GMA',
   CHAMPIONSHIP = 'CHAMPIONSHIP',
   EDITOR = 'EDITOR',
 }
@@ -102,6 +109,26 @@ export interface StaffMember {
   contractRacesLeft: number;
   trait: string;
   scouted: boolean;
+}
+
+export type PitRoleId =
+  | 'TIRE_FL'
+  | 'TIRE_FR'
+  | 'TIRE_RL'
+  | 'TIRE_RR'
+  | 'JACK_FRONT'
+  | 'JACK_REAR'
+  | 'REPAIR_1'
+  | 'REPAIR_2';
+
+export interface PitCrewMember {
+  id: string;
+  name: string;
+  role: PitRoleId | 'RESERVE';
+  speed: number; // 1-20
+  consistency: number; // 1-20
+  stamina: number; // 0-100
+  specialty: 'Gomme' | 'Cric Ant.' | 'Cric Post.' | 'Riparazioni';
 }
 
 export interface PitCrewConfig {
@@ -244,6 +271,7 @@ export interface GMARule {
   votesAgainst: number;
   playerVoted: 'FOR' | 'AGAINST' | 'ABSTAIN' | null;
   targetSeries: SeriesTier | 'ALL';
+  ruleKey?: 'FASTEST_LAP' | 'REVERSE_GRID_TOP_8' | 'DESIGN_COST_CAP' | 'REFUELING_ALLOWED' | 'DOUBLE_POINTS_FINALE' | 'TYRE_WARMUP_BAN';
 }
 
 export interface CarSetup {
@@ -303,6 +331,7 @@ export interface RaceCarTelemetry {
   pitStopsCount: number;
   retired: boolean;
   retireReason?: string;
+  partHealth?: Record<PartType, number>;
 }
 
 export interface CareerState {
@@ -317,6 +346,7 @@ export interface CareerState {
   drivers: Driver[];
   staff: StaffMember[];
   pitCrew: PitCrewConfig;
+  pitCrewRoster?: PitCrewMember[];
   parts: CarPart[];
   activeDesignJob: PartDesignJob | null;
   buildings: HQBuilding[];

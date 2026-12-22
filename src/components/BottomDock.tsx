@@ -1,0 +1,115 @@
+import {
+  Building2,
+  Calendar,
+  CarFront,
+  ChevronRight,
+  Compass,
+  Flag,
+  Handshake,
+  Home,
+  Mail,
+  Shield,
+  Trophy,
+  UserCheck,
+  Users,
+  Wallet,
+  Wrench,
+} from 'lucide-react';
+import { CareerState, NavSection } from '../types/game';
+import { isRaceWeekReady } from '../utils/careerEngine';
+
+interface BottomDockProps {
+  career: CareerState;
+  activeSection: NavSection;
+  onSelectSection: (section: NavSection) => void;
+  onAdvanceWeek: () => void;
+  onLaunchRaceWeekend: () => void;
+}
+
+const DOCK_TABS: Array<{
+  id: NavSection;
+  label: string;
+  icon: typeof Home;
+}> = [
+  { id: NavSection.HOME, label: 'Home', icon: Home },
+  { id: NavSection.INBOX, label: 'Posta', icon: Mail },
+  { id: NavSection.CAR, label: 'Auto', icon: CarFront },
+  { id: NavSection.HQ, label: 'Sede HQ', icon: Building2 },
+  { id: NavSection.TEAM, label: 'Team', icon: Shield },
+  { id: NavSection.DRIVERS, label: 'Piloti', icon: Users },
+  { id: NavSection.STAFF, label: 'Staff', icon: UserCheck },
+  { id: NavSection.PITCREW, label: 'Pit Crew', icon: Wrench },
+  { id: NavSection.SCOUTING, label: 'Scouting', icon: Compass },
+  { id: NavSection.FINANCE, label: 'Finanze', icon: Wallet },
+  { id: NavSection.SPONSORS, label: 'Sponsor', icon: Handshake },
+  { id: NavSection.STANDINGS, label: 'Classifiche', icon: Trophy },
+  { id: NavSection.CALENDAR, label: 'Calendario', icon: Calendar },
+];
+
+export default function BottomDock({
+  career,
+  activeSection,
+  onSelectSection,
+  onAdvanceWeek,
+  onLaunchRaceWeekend,
+}: BottomDockProps) {
+  const unreadCount = career.inbox.filter((m) => !m.read).length;
+  const raceReady = isRaceWeekReady(career);
+
+  return (
+    <nav className="relative z-30 h-12 w-full bg-zinc-950/95 border-t border-white/10 flex items-stretch justify-between shrink-0 select-none">
+      {/* Scrollable Horizontal MM PC Dock Tabs */}
+      <div className="flex-1 min-w-0 flex items-stretch overflow-x-auto no-scrollbar">
+        {DOCK_TABS.map((item) => {
+          const Icon = item.icon;
+          const isActive =
+            activeSection === item.id ||
+            (item.id === NavSection.STANDINGS &&
+              (activeSection === NavSection.CHAMPIONSHIP || activeSection === NavSection.GMA));
+
+          return (
+            <button
+              key={item.id}
+              onClick={() => onSelectSection(item.id)}
+              className={`relative px-3 lg:px-3.5 flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 border-r border-white/5 transition-colors cursor-pointer ${
+                isActive
+                  ? 'bg-zinc-900 text-white border-t-2 border-t-orange-500'
+                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60 border-t-2 border-t-transparent'
+              }`}
+            >
+              <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-orange-400' : ''}`} />
+              <span>{item.label}</span>
+              {item.id === NavSection.INBOX && unreadCount > 0 && (
+                <span className="ml-0.5 px-1 rounded bg-rose-600 text-white text-[9px] font-mono-tabular font-bold leading-tight">
+                  {unreadCount}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Pinned Prominent Orange Primary CTA Button */}
+      <div className="shrink-0 flex items-stretch border-l border-white/10">
+        {raceReady ? (
+          <button
+            onClick={onLaunchRaceWeekend}
+            className="px-4 sm:px-6 bg-orange-500 hover:bg-orange-400 text-zinc-950 font-display text-sm sm:text-base font-bold tracking-wide flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+          >
+            <Flag className="w-4 h-4 shrink-0" />
+            <span>VAI AL GP</span>
+            <ChevronRight className="w-4 h-4 shrink-0" />
+          </button>
+        ) : (
+          <button
+            onClick={onAdvanceWeek}
+            className="px-4 sm:px-6 bg-orange-500 hover:bg-orange-400 text-zinc-950 font-display text-sm sm:text-base font-bold tracking-wide flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+          >
+            <span>CONTINUA</span>
+            <ChevronRight className="w-4 h-4 shrink-0" />
+          </button>
+        )}
+      </div>
+    </nav>
+  );
+}

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Eye, Search, UserPlus, X } from 'lucide-react';
 import { CareerState, Driver, SeriesTier, StaffMember } from '../../types/game';
 import { formatMoney, getDriverOverall, getPlayerDrivers, getPlayerTeam } from '../../utils/careerEngine';
+import DriverAvatar from '../DriverAvatar';
 
 interface ScoutingSectionProps {
   career: CareerState;
@@ -142,9 +143,22 @@ export default function ScoutingSection({
                   return (
                     <tr key={d.id} className="hover:bg-white/5">
                       <td className="py-2 px-3">
-                        <div className="font-semibold text-white">{d.name}</div>
-                        <div className="text-[11px] text-zinc-400">
-                          {d.nationality} · {d.traits.join(', ')}
+                        <div className="flex items-center gap-2.5">
+                          <DriverAvatar
+                            variant="DRIVER"
+                            name={d.name}
+                            nationality={d.nationality}
+                            primaryColor={tm?.livery.primaryColor ?? '#52525b'}
+                            secondaryColor={tm?.livery.secondaryColor ?? '#18181b'}
+                            accentColor={tm?.livery.accentColor ?? '#f97316'}
+                            size="sm"
+                          />
+                          <div>
+                            <div className="font-semibold text-white">{d.name}</div>
+                            <div className="text-[11px] text-zinc-400">
+                              {d.nationality} · {d.traits.join(', ')}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="py-2 px-3 font-mono-tabular text-zinc-300">{d.tierOrigin}</td>
@@ -195,12 +209,27 @@ export default function ScoutingSection({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
-                {filteredStaff.map((s) => (
+                {filteredStaff.map((s) => {
+                  const tm = career.teams.find((t) => t.id === s.teamId);
+                  return (
                   <tr key={s.id} className="hover:bg-white/5">
                     <td className="py-2 px-3">
-                      <div className="font-semibold text-white">{s.name}</div>
-                      <div className="text-[11px] text-zinc-400">
-                        {s.nationality} · {s.trait}
+                      <div className="flex items-center gap-2.5">
+                        <DriverAvatar
+                          variant="STAFF"
+                          name={s.name}
+                          nationality={s.nationality}
+                          primaryColor={tm?.livery.primaryColor ?? '#52525b'}
+                          secondaryColor={tm?.livery.secondaryColor ?? '#18181b'}
+                          accentColor={tm?.livery.accentColor ?? '#f97316'}
+                          size="sm"
+                        />
+                        <div>
+                          <div className="font-semibold text-white">{s.name}</div>
+                          <div className="text-[11px] text-zinc-400">
+                            {s.nationality} · {s.trait}
+                          </div>
+                        </div>
                       </div>
                     </td>
                     <td className="py-2 px-3 text-zinc-300">
@@ -237,7 +266,8 @@ export default function ScoutingSection({
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           )}

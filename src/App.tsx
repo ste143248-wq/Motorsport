@@ -1,17 +1,21 @@
 import { useEffect, useState } from 'react';
 import { RotateCw } from 'lucide-react';
+import BottomDock from './components/BottomDock';
 import MainMenu from './components/MainMenu';
 import PreSeasonSetupScreen from './components/PreSeasonSetupScreen';
-import Sidebar from './components/Sidebar';
+import TopBar from './components/TopBar';
 import RaceWeekendModal from './components/race/RaceWeekendModal';
 import CarSection, { CarSubTab } from './components/sections/CarSection';
 import ChampionshipSection from './components/sections/ChampionshipSection';
 import DriversSection from './components/sections/DriversSection';
 import FinanceSection from './components/sections/FinanceSection';
+import HomeSection from './components/sections/HomeSection';
 import HQSection from './components/sections/HQSection';
 import InboxSection from './components/sections/InboxSection';
+import PitCrewSection from './components/sections/PitCrewSection';
 import ScoutingSection from './components/sections/ScoutingSection';
 import StaffSection from './components/sections/StaffSection';
+import TeamSection from './components/sections/TeamSection';
 import {
   CareerState,
   Driver,
@@ -29,7 +33,9 @@ import {
   applyPostRaceResults,
   createNewCareer,
   deleteCareer,
+  getExpiredPersonnel,
   getMaxMechanicSlots,
+  getPitCrewRoster,
   getPlayerTeam,
   getUsedMechanicSlots,
   loadCareer,
@@ -40,9 +46,10 @@ export default function App() {
   const [savedCareer, setSavedCareer] = useState<CareerState | null>(() => loadCareer());
   const [career, setCareer] = useState<CareerState | null>(null);
 
-  const [activeSection, setActiveSection] = useState<NavSection>(NavSection.INBOX);
-  const [carSubTab, setCarSubTab] = useState<CarSubTab>('SHOWROOM');
+  const [activeSection, setActiveSection] = useState<NavSection>(NavSection.HOME);
+  const [carSubTab, setCarSubTab] = useState<CarSubTab>('DESIGN');
   const [raceModalOpen, setRaceModalOpen] = useState(false);
+  const [contractBlockNotice, setContractBlockNotice] = useState<string | null>(null);
 
   // Auto-save active career to localStorage
   useEffect(() => {
@@ -72,14 +79,14 @@ export default function App() {
         : t
     );
     setCareer(fresh);
-    setActiveSection(NavSection.INBOX);
+    setActiveSection(NavSection.HOME);
   };
 
   const handleContinueCareer = () => {
     const loaded = loadCareer();
     if (loaded) {
       setCareer(loaded);
-      setActiveSection(NavSection.INBOX);
+      setActiveSection(NavSection.HOME);
     }
   };
 
@@ -90,7 +97,7 @@ export default function App() {
 
   const portraitOverlay = (
     <div className="portrait-lock-overlay fixed inset-0 z-[999] w-screen h-screen bg-zinc-950 text-zinc-100 flex-col items-center justify-center p-8 text-center gap-4">
-      <div className="w-16 h-16 rounded-2xl bg-rose-600/20 border border-rose-500/50 flex items-center justify-center text-rose-400">
+      <div className="w-16 h-16 rounded-2xl bg-orange-500/20 border border-orange-500/50 flex items-center justify-center text-orange-400">
         <RotateCw className="w-8 h-8" />
       </div>
       <h2 className="font-display text-3xl font-bold text-white">
@@ -150,13 +157,25 @@ export default function App() {
   // Determine exact background .webp per section & Car sub-tab
   const getSectionBackground = (): string => {
     if (activeSection === NavSection.HQ) return '/images/hq-campus.webp';
-    if (activeSection === NavSection.CHAMPIONSHIP) return '/images/menu-bg.webp';
+    if (
+      activeSection === NavSection.STANDINGS ||
+      activeSection === NavSection.CALENDAR ||
+      activeSection === NavSection.GMA ||
+      activeSection === NavSection.CHAMPIONSHIP
+    ) {
+      return '/images/menu-bg.webp';
+    }
     if (activeSection === NavSection.CAR) {
       return carSubTab === 'DESIGN' || carSubTab === 'FACTORY'
         ? '/images/factory-windtunnel.webp'
         : '/images/garage-hq.webp';
     }
-    if (activeSection === NavSection.DRIVERS || activeSection === NavSection.STAFF) {
+    if (
+      activeSection === NavSection.DRIVERS ||
+      activeSection === NavSection.STAFF ||
+      activeSection === NavSection.PITCREW ||
+      activeSection === NavSection.TEAM
+    ) {
       return '/images/garage-hq.webp';
     }
     return '/images/paddock-hospitality.webp';
@@ -214,7 +233,7 @@ export default function App() {
           specLevel,
           targetPerformance,
           targetMaxPerformance: targetPerformance + 40,
-          targetReliability: Math.max(38, Math.min(95, 74 + relPenalty)),
+          targetReliability: Math.max(60, Math.min(70, Math.round(66 + relPenalty * 0.22))),
           isIllegal,
           illegalRisk: isIllegal ? 38 : 0,
           daysTotal: days,
@@ -311,6 +330,7 @@ export default function App() {
     newRaces: number,
     bonusCost: number
   ) => {
+    setContractBlockNotice(null);
     setCareer((prev) => {
       if (!prev) return prev;
       return {
@@ -332,8 +352,65 @@ export default function App() {
     });
   };
 
+  const handleRenewStaffContract = (
+    staffId: string,
+    newSalary: number,
+    newRaces: number,
+    bonusCost: number
+  ) => {
+    setContractBlockNotice(null);
+    setCareer((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        teams: prev.teams.map((t) =>
+          t.id === prev.playerTeamId ? { ...t, budget: t.budget - bonusCost } : t
+        ),
+        staff: prev.staff.map((st) =>
+          st.id === staffId
+            ? { ...st, salaryPerRace: newSalary, contractRacesLeft: newRaces }
+            : st
+        ),
+      };
+    });
+  };
+
   const handleUpdatePitCrew = (patch: Partial<PitCrewConfig>) => {
     setCareer((prev) => (prev ? { ...prev, pitCrew: { ...prev.pitCrew, ...patch } } : prev));
+  };
+
+  const handleSwapPitCrewMember = (memberAId: string, memberBId: string) => {
+    setCareer((prev) => {
+      if (!prev) return prev;
+      const roster = getPitCrewRoster(prev);
+      const a = roster.find((m) => m.id === memberAId);
+      const b = roster.find((m) => m.id === memberBId);
+      if (!a || !b) return prev;
+
+      const updatedRoster = roster.map((m) => {
+        if (m.id === a.id) return { ...m, role: b.role };
+        if (m.id === b.id) return { ...m, role: a.role };
+        return m;
+      });
+
+      const active = updatedRoster.filter((m) => m.role !== 'RESERVE');
+      const avgSpd = active.reduce((s, m) => s + m.speed, 0) / Math.max(1, active.length);
+      const avgCons = active.reduce((s, m) => s + m.consistency, 0) / Math.max(1, active.length);
+      const avgStam = Math.round(
+        active.reduce((s, m) => s + m.stamina, 0) / Math.max(1, active.length)
+      );
+
+      return {
+        ...prev,
+        pitCrewRoster: updatedRoster,
+        pitCrew: {
+          ...prev.pitCrew,
+          speedRating: Math.min(99, Math.round(avgSpd * 4.7)),
+          consistencyRating: Math.min(99, Math.round(avgCons * 4.7)),
+          stamina: avgStam,
+        },
+      };
+    });
   };
 
   const handleUpgradeBuilding = (id: HQBuildingId) => {
@@ -504,8 +581,13 @@ export default function App() {
     });
   };
 
+  const openCarWithTab = (tab: CarSubTab) => {
+    setCarSubTab(tab);
+    setActiveSection(NavSection.CAR);
+  };
+
   return (
-    <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-zinc-950 text-zinc-100 flex">
+    <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-zinc-950 text-zinc-100 flex flex-col">
       {portraitOverlay}
       {/* Dynamic Section Background Image */}
       <img
@@ -513,20 +595,26 @@ export default function App() {
         alt="Sfondo sezione"
         className="absolute inset-0 w-full h-full object-cover pointer-events-none"
       />
-      <div className="absolute inset-0 bg-zinc-950/55 pointer-events-none" />
+      <div className="absolute inset-0 bg-zinc-950/60 pointer-events-none" />
 
-      {/* Left Sidebar Rail */}
-      <Sidebar
+      {/* Top Compact Bar (1:1 Motorsport Manager PC) */}
+      <TopBar
         career={career}
         activeSection={activeSection}
         onSelectSection={setActiveSection}
-        onAdvanceWeek={() => setCareer((prev) => (prev ? advanceCareerDays(prev, 7) : prev))}
-        onLaunchRaceWeekend={() => setRaceModalOpen(true)}
         onReturnToMenu={() => setCareer(null)}
       />
 
-      {/* Main Content Viewport */}
-      <main className="relative z-10 flex-1 min-w-0 h-full overflow-hidden">
+      {/* Full-Width Central Content Viewport */}
+      <main className="relative z-10 flex-1 min-h-0 w-full overflow-hidden">
+        {activeSection === NavSection.HOME && (
+          <HomeSection
+            career={career}
+            onNavigate={setActiveSection}
+            onOpenCarTab={openCarWithTab}
+          />
+        )}
+
         {activeSection === NavSection.INBOX && (
           <InboxSection
             career={career}
@@ -547,6 +635,18 @@ export default function App() {
           />
         )}
 
+        {activeSection === NavSection.HQ && (
+          <HQSection career={career} onUpgradeBuilding={handleUpgradeBuilding} />
+        )}
+
+        {activeSection === NavSection.TEAM && (
+          <TeamSection
+            career={career}
+            onNavigate={setActiveSection}
+            onOpenCarTab={openCarWithTab}
+          />
+        )}
+
         {activeSection === NavSection.DRIVERS && (
           <DriversSection
             career={career}
@@ -556,18 +656,18 @@ export default function App() {
         )}
 
         {activeSection === NavSection.STAFF && (
-          <StaffSection career={career} onUpdatePitCrew={handleUpdatePitCrew} />
-        )}
-
-        {activeSection === NavSection.HQ && (
-          <HQSection career={career} onUpgradeBuilding={handleUpgradeBuilding} />
-        )}
-
-        {activeSection === NavSection.FINANCE && (
-          <FinanceSection
+          <StaffSection
             career={career}
-            onSelectTargetPos={handleSelectTargetPos}
-            onSignSponsor={handleSignSponsor}
+            onNavigate={setActiveSection}
+            onRenewStaff={handleRenewStaffContract}
+          />
+        )}
+
+        {activeSection === NavSection.PITCREW && (
+          <PitCrewSection
+            career={career}
+            onUpdatePitCrew={handleUpdatePitCrew}
+            onSwapPitCrewMember={handleSwapPitCrewMember}
           />
         )}
 
@@ -581,10 +681,72 @@ export default function App() {
           />
         )}
 
-        {activeSection === NavSection.CHAMPIONSHIP && (
-          <ChampionshipSection career={career} onVoteGma={handleVoteGma} />
+        {(activeSection === NavSection.FINANCE || activeSection === NavSection.SPONSORS) && (
+          <FinanceSection
+            career={career}
+            viewMode={activeSection === NavSection.SPONSORS ? 'SPONSORS' : 'FINANCE'}
+            onSelectTargetPos={handleSelectTargetPos}
+            onSignSponsor={handleSignSponsor}
+          />
+        )}
+
+        {(activeSection === NavSection.STANDINGS ||
+          activeSection === NavSection.CALENDAR ||
+          activeSection === NavSection.GMA ||
+          activeSection === NavSection.CHAMPIONSHIP) && (
+          <ChampionshipSection
+            career={career}
+            initialTab={
+              activeSection === NavSection.CALENDAR
+                ? 'CALENDAR'
+                : activeSection === NavSection.GMA
+                  ? 'GMA'
+                  : 'STANDINGS'
+            }
+            onVoteGma={handleVoteGma}
+          />
         )}
       </main>
+
+      {/* Full-Width Central Content Viewport */}
+      {contractBlockNotice && (
+        <div className="relative z-20 mx-4 mt-2 px-4 py-2 rounded-xl bg-rose-950/95 border border-rose-500/60 text-rose-100 text-xs flex items-center justify-between gap-3 shrink-0">
+          <span>{contractBlockNotice}</span>
+          <button
+            onClick={() => setContractBlockNotice(null)}
+            className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+          >
+            OK
+          </button>
+        </div>
+      )}
+
+      {/* Fixed Bottom Navigation Dock + Orange CONTINUA / VAI AL GP CTA */}
+      <BottomDock
+        career={career}
+        activeSection={activeSection}
+        onSelectSection={setActiveSection}
+        onAdvanceWeek={() => setCareer((prev) => (prev ? advanceCareerDays(prev, 7) : prev))}
+        onLaunchRaceWeekend={() => {
+          const expired = getExpiredPersonnel(career);
+          if (expired.drivers.length > 0) {
+            setActiveSection(NavSection.DRIVERS);
+            setContractBlockNotice(
+              `Impossibile avviare il GP: contratto scaduto per ${expired.drivers.map((d) => d.name).join(', ')}. Rinnova o promuovi il Terzo Pilota.`
+            );
+            return;
+          }
+          if (expired.staff.length > 0) {
+            setActiveSection(NavSection.STAFF);
+            setContractBlockNotice(
+              `Impossibile avviare il GP: contratto scaduto per ${expired.staff.map((s) => s.name).join(', ')}. Rinnova o ingaggia un sostituto.`
+            );
+            return;
+          }
+          setContractBlockNotice(null);
+          setRaceModalOpen(true);
+        }}
+      />
 
       {/* Complete Race Weekend & 3D Broadcast Modal */}
       {raceModalOpen && (
@@ -593,7 +755,7 @@ export default function App() {
           onCompleteRace={(results: RaceCarTelemetry[]) => {
             setCareer((prev) => (prev ? applyPostRaceResults(prev, results) : prev));
             setRaceModalOpen(false);
-            setActiveSection(NavSection.INBOX);
+            setActiveSection(NavSection.HOME);
           }}
           onAbortToHQ={() => setRaceModalOpen(false)}
         />

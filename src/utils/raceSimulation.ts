@@ -1,0 +1,505 @@
+import {
+  CareerState,
+  PartType,
+  RaceCarTelemetry,
+  RaceWeekendSetupState,
+  TireCompound,
+  WeatherCondition,
+} from '../types/game';
+import {
+  calculatePitStopMetrics,
+  getCarRatingForSlot,
+  getCurrentCircuit,
+  getDriverOverall,
+  getPartLabel,
+  getPlayerDrivers,
+  getPlayerTeam,
+  isGmaRuleActive,
+} from './careerEngine';
+
+export interface RaceSimulationContext {
+  scLapsRemaining: number;
+  scEventsCount: number;
+  crashesCount: number;
+  raceTimeSec: number;
+}
+
+export function createInitialRaceCars(
+  career: CareerState,
+  weekend: RaceWeekendSetupState,
+  qualiCompound: TireCompound
+): RaceCarTelemetry[] {
+  const circuit = getCurrentCircuit(career);
+  const { starter1 } = getPlayerDrivers(career);
+  const refuelingAllowed = isGmaRuleActive(career, 'REFUELING_ALLOWED');
+  const startWeather = weekend.forecast[0];
+  const startCompound =
+    startWeather === WeatherCondition.HEAVY_RAIN
+      ? TireCompound.WET
+      : startWeather === WeatherCondition.LIGHT_RAIN
+        ? TireCompound.INTERMEDIATE
+        : qualiCompound;
+
+  const gridDrivers = weekend.gridOrder
+    .map((id) => career.drivers.find((d) => d.id === id))
+    .filter(Boolean);
+
+  const partKeys = Object.values(PartType);
+  const startFuel = refuelingAllowed
+    ? Math.min(circuit.laps + 1, Math.max(6, Math.ceil(circuit.laps * 0.64)))
+    : circuit.laps + 1.2;
+  const defaultPitFuel = refuelingAllowed ? Math.max(4, Math.ceil(circuit.laps * 0.48)) : 0;
+
+  return gridDrivers.map((d, idx) => {
+    const drv = d!;
+    const tm = career.teams.find((t) => t.id === drv.teamId)!;
+    const isP = tm.id === career.playerTeamId;
+    const slot = isP ? (drv.id === starter1.id ? 1 : 2) : null;
+    const pos = idx + 1;
+    const comp = isP
+      ? startCompound
+      : startWeather === WeatherCondition.HEAVY_RAIN
+        ? TireCompound.WET
+        : startWeather === WeatherCondition.LIGHT_RAIN
+          ? TireCompound.INTERMEDIATE
+          : idx % 3 === 0
+            ? TireCompound.MEDIUM
+            : TireCompound.SOFT;
+
+    const partHealth = {} as Record<PartType, number>;
+    if (isP && slot) {
+      const equipped = career.parts.filter((p) => p.equippedOn === slot);
+      partKeys.forEach((pt) => {
+        partHealth[pt] = equipped.find((p) => p.type === pt)?.reliability ?? 72;
+      });
+    } else {
+      const baseHealth = Math.max(70, Math.min(96, 74 + Math.round(tm.hqLevelAvg * 4.2)));
+      partKeys.forEach((pt, pIdx) => {
+        partHealth[pt] = Math.min(98, baseHealth + ((idx + pIdx) % 7) - 3);
+      });
+    }
+    const avgCondition = Math.round(
+      partKeys.reduce((sum, pt) => sum + partHealth[pt], 0) / partKeys.length
+    );
+
+    return {
+      driverId: drv.id,
+      driverName: drv.name,
+      shortName: drv.shortName,
+      teamId: tm.id,
+      teamName: tm.name,
+      teamShortCode: tm.shortCode,
+      livery: tm.livery,
+      isPlayer: isP,
+      playerSlot: slot,
+      position: pos,
+      lap: 1,
+      trackProgress: 0.992 - idx * 0.0085,
+      speedKmh: 225,
+      totalTimeSec: idx * 0.35,
+      lastLapSec: 0,
+      bestLapSec: 0,
+      compound: comp,
+      tireWear: 100,
+      tireTemp: 76,
+      fuelLaps: Number(startFuel.toFixed(2)),
+      carCondition: avgCondition,
+      paceMode: 'NEUTRO',
+      engineMode: 'NORMALE',
+      inPitLane: false,
+      pitPhase: 'NONE',
+      pitTimerSec: 0,
+      pitRequested: false,
+      nextCompound: comp,
+      nextFuelLaps: defaultPitFuel,
+      repairInPit: false,
+      pitStopsCount: 0,
+      retired: false,
+      partHealth,
+    };
+  });
+}
+
+export function stepRaceSimulationTick(
+  cars: RaceCarTelemetry[],
+  career: CareerState,
+  forecast: WeatherCondition[],
+  simCtx: RaceSimulationContext,
+  dt: number,
+  nowMs: number,
+  autoAiRefuel = true
+): {
+  sortedCars: RaceCarTelemetry[];
+  activeWeather: WeatherCondition;
+  leaderLap: number;
+  leaderFinished: boolean;
+} {
+  const circuit = getCurrentCircuit(career);
+  const playerTeam = getPlayerTeam(career);
+  const baseLapDuration = 14.5;
+  const baseRealLap = 74 + circuit.lengthKm * 2.2;
+
+  simCtx.raceTimeSec += dt;
+
+  const topCar = cars.find((c) => !c.retired) ?? cars[0];
+  const progressRatio = topCar
+    ? Math.min(0.99, (topCar.lap - 1 + topCar.trackProgress) / circuit.laps)
+    : 0;
+  const forecastIdx = Math.min(3, Math.floor(progressRatio * 4));
+  const activeWeather = forecast[forecastIdx] ?? forecast[0];
+  const isWetTrack =
+    activeWeather === WeatherCondition.LIGHT_RAIN ||
+    activeWeather === WeatherCondition.HEAVY_RAIN;
+
+  const refuelingAllowed = isGmaRuleActive(career, 'REFUELING_ALLOWED', playerTeam.tier);
+  const tyreWarmupBan = isGmaRuleActive(career, 'TYRE_WARMUP_BAN', playerTeam.tier);
+  const pitMetrics = calculatePitStopMetrics(career);
+  const raceEngineers = career.staff.filter(
+    (s) => s.teamId === career.playerTeamId && s.role === 'RACE_ENGINEER'
+  );
+
+  const p1Rating = getCarRatingForSlot(career, 1);
+  const p2Rating = getCarRatingForSlot(career, 2);
+  const partKeys = Object.values(PartType);
+
+  let maxLap = 1;
+  let leaderFinished = false;
+  const safetyCarActive = simCtx.scLapsRemaining > 0;
+
+  cars.forEach((car) => {
+    if (car.retired) return;
+
+    // 1. Handle Pit Stop States
+    if (car.inPitLane) {
+      car.totalTimeSec += dt * (baseRealLap / baseLapDuration);
+      if (car.pitPhase === 'ENTERING') {
+        car.trackProgress += (dt / baseLapDuration) * 0.55;
+        car.speedKmh = 80;
+        if (car.trackProgress >= 0.995 || car.trackProgress < 0.05) {
+          car.pitPhase = 'STOPPED';
+          const reForSlot =
+            car.playerSlot === 1 ? raceEngineers[0] : car.playerSlot === 2 ? raceEngineers[1] : undefined;
+          const reBonus = reForSlot ? (reForSlot.skillStrategy - 10) * 0.025 : 0;
+          const baseStop = car.isPlayer ? Math.max(1.85, Number(pitMetrics.estStopTime) - reBonus) : 2.9;
+          const errorChance = car.isPlayer ? pitMetrics.estErrorPct : 4;
+          const hadError = Math.random() * 100 < errorChance ? 2.1 : 0;
+          const fuelAddSec =
+            refuelingAllowed && car.nextFuelLaps > 0 ? Math.min(2.4, car.nextFuelLaps * 0.14) : 0;
+          car.pitTimerSec = baseStop + hadError + fuelAddSec + (car.repairInPit ? 3.2 : 0);
+        }
+      } else if (car.pitPhase === 'STOPPED') {
+        car.speedKmh = 0;
+        car.pitTimerSec -= dt;
+        if (car.pitTimerSec <= 0) {
+          car.compound = car.nextCompound;
+          car.tireWear = 100;
+          car.tireTemp = tyreWarmupBan ? 58 : 74;
+          if (refuelingAllowed && car.nextFuelLaps > 0) {
+            car.fuelLaps = Math.min(circuit.laps + 1.5, car.fuelLaps + car.nextFuelLaps);
+          }
+          if (car.repairInPit && car.partHealth) {
+            partKeys.forEach((pt) => {
+              if (car.partHealth![pt] < 75) {
+                car.partHealth![pt] = Math.min(100, car.partHealth![pt] + 32);
+              }
+            });
+            car.carCondition = Math.round(
+              partKeys.reduce((sum, pt) => sum + car.partHealth![pt], 0) / partKeys.length
+            );
+          } else if (car.repairInPit) {
+            car.carCondition = Math.min(100, car.carCondition + 32);
+          }
+          car.pitRequested = false;
+          car.repairInPit = false;
+          car.pitStopsCount += 1;
+          car.pitPhase = 'EXITING';
+        }
+      } else if (car.pitPhase === 'EXITING') {
+        car.trackProgress += (dt / baseLapDuration) * 0.65;
+        car.speedKmh = 80;
+        if (car.trackProgress >= 0.08 && car.trackProgress < 0.5) {
+          car.inPitLane = false;
+          car.pitPhase = 'NONE';
+        }
+      }
+      if (car.trackProgress >= 1) {
+        car.trackProgress -= 1;
+        car.lap += 1;
+        if (car.position === 1 && simCtx.scLapsRemaining > 0) {
+          simCtx.scLapsRemaining = Math.max(0, simCtx.scLapsRemaining - 1);
+        }
+      }
+      if (car.lap > maxLap) maxLap = car.lap;
+      return;
+    }
+
+    // 2. Calculate pace & reliability modifiers
+    const drv = career.drivers.find((d) => d.id === car.driverId);
+    const drvOvr = drv ? getDriverOverall(drv) : 12;
+    const tm = career.teams.find((t) => t.id === car.teamId)!;
+    const carPerf = car.isPlayer
+      ? car.playerSlot === 1
+        ? p1Rating
+        : p2Rating
+      : Math.round(Object.values(tm.carBaseStats).reduce((a, b) => a + b, 0) / 6);
+
+    const compoundGrip =
+      car.compound === TireCompound.SOFT
+        ? 1.012
+        : car.compound === TireCompound.MEDIUM
+          ? 1.004
+          : car.compound === TireCompound.HARD
+            ? 0.996
+            : car.compound === TireCompound.INTERMEDIATE
+              ? isWetTrack
+                ? 1.012
+                : 0.92
+              : isWetTrack
+                ? 1.015
+                : 0.86;
+
+    const wetPenalty =
+      isWetTrack &&
+      car.compound !== TireCompound.INTERMEDIATE &&
+      car.compound !== TireCompound.WET
+        ? 0.8
+        : 1.0;
+
+    // Balanced Pace + Engine delta: ~0.6s - 0.9s per lap spread between ATTACCO+SORPASSO and CONSERVATIVO+RISPARMIO
+    const paceMult =
+      car.paceMode === 'ATTACCO'
+        ? 1.0025
+        : car.paceMode === 'SPINGI'
+          ? 1.0012
+          : car.paceMode === 'CONSERVATIVO'
+            ? 0.9975
+            : 1.0;
+
+    const engMult =
+      car.engineMode === 'SORPASSO'
+        ? 1.0016
+        : car.engineMode === 'RISPARMIO'
+          ? 0.9984
+          : 1.0;
+
+    const tireDegPenalty = car.tireWear < 22 ? 0.91 : car.tireWear < 40 ? 0.96 : 1.0;
+    const coldTirePenalty = car.tireTemp < 62 ? 0.992 : 1.0;
+    const minPartHealth = car.partHealth
+      ? Math.min(...Object.values(car.partHealth))
+      : car.carCondition;
+    const partPerfPenalty =
+      minPartHealth < 35 ? Math.max(0.88, 1 - (35 - minPartHealth) * 0.0045) : 1.0;
+    const scCap = safetyCarActive ? 0.68 : 1.0;
+
+    const speedFactor =
+      (0.9 + carPerf * 0.00095 + drvOvr * 0.0028) *
+      compoundGrip *
+      wetPenalty *
+      paceMult *
+      engMult *
+      tireDegPenalty *
+      coldTirePenalty *
+      partPerfPenalty *
+      scCap;
+
+    const deltaProg = (dt / baseLapDuration) * speedFactor;
+    const prevProg = car.trackProgress;
+    car.trackProgress += deltaProg;
+    car.totalTimeSec += (dt / baseLapDuration) * (baseRealLap / Math.max(0.5, speedFactor));
+    car.speedKmh = Math.round(255 * speedFactor + Math.sin(nowMs * 0.003 + car.position) * 18);
+
+    // Tire wear & temp & fuel burn
+    const wearRate =
+      (car.compound === TireCompound.SOFT
+        ? 1.48
+        : car.compound === TireCompound.MEDIUM
+          ? 0.95
+          : 0.66) *
+      (car.paceMode === 'ATTACCO'
+        ? 1.42
+        : car.paceMode === 'SPINGI'
+          ? 1.2
+          : car.paceMode === 'CONSERVATIVO'
+            ? 0.72
+            : 1.0) *
+      (circuit.keyStats.usuraGomme * 0.3);
+
+    car.tireWear = Math.max(0, car.tireWear - deltaProg * 6.5 * wearRate);
+    const minTempFloor = car.tireTemp < 66 ? 66 : 66;
+    const targetTempDelta =
+      car.tireTemp < 66
+        ? 1.8
+        : car.paceMode === 'ATTACCO'
+          ? 4.0
+          : car.paceMode === 'CONSERVATIVO'
+            ? -1.8
+            : 0.4;
+    car.tireTemp = Math.min(118, Math.max(58, car.tireTemp + targetTempDelta * dt));
+    if (car.tireTemp < minTempFloor && car.paceMode === 'CONSERVATIVO' && targetTempDelta < 0) {
+      car.tireTemp = minTempFloor;
+    }
+    car.fuelLaps = Math.max(
+      0,
+      car.fuelLaps -
+        deltaProg * (car.engineMode === 'SORPASSO' ? 1.22 : car.engineMode === 'RISPARMIO' ? 0.8 : 1.0)
+    );
+
+    // Immediate Out-of-Fuel DNF
+    if (car.fuelLaps <= 0) {
+      car.retired = true;
+      car.retireReason = 'Ritirato (Senza Carburante)';
+      car.speedKmh = 0;
+      return;
+    }
+
+    // AI Pit Request logic (tires, wet mismatch, or low fuel when refueling allowed)
+    if (!car.isPlayer && !car.pitRequested && car.lap < circuit.laps - 1) {
+      const wrongWetTire =
+        (activeWeather === WeatherCondition.HEAVY_RAIN && car.compound !== TireCompound.WET) ||
+        (activeWeather === WeatherCondition.LIGHT_RAIN &&
+          car.compound !== TireCompound.INTERMEDIATE &&
+          car.compound !== TireCompound.WET) ||
+        (!isWetTrack &&
+          (car.compound === TireCompound.INTERMEDIATE || car.compound === TireCompound.WET));
+      const lowFuelPit = refuelingAllowed && autoAiRefuel && car.fuelLaps < 2.2;
+
+      if (car.tireWear < 28 || wrongWetTire || lowFuelPit) {
+        car.pitRequested = true;
+        car.nextCompound =
+          activeWeather === WeatherCondition.HEAVY_RAIN
+            ? TireCompound.WET
+            : activeWeather === WeatherCondition.LIGHT_RAIN
+              ? TireCompound.INTERMEDIATE
+              : TireCompound.MEDIUM;
+        if (refuelingAllowed) {
+          car.nextFuelLaps = Math.max(2, circuit.laps - car.lap + 1);
+        }
+      }
+    }
+
+    // Enter pit lane near end of lap
+    if (car.pitRequested && !car.inPitLane && car.trackProgress >= 0.88 && car.trackProgress < 0.94) {
+      car.inPitLane = true;
+      car.pitPhase = 'ENTERING';
+    }
+
+    // 3. Lap Completed: record lap time, 6-part wear, mechanical failure check & incident check
+    if (car.trackProgress >= 1) {
+      car.trackProgress -= 1;
+      const lapTime = baseRealLap / Math.max(0.6, speedFactor) + (Math.random() - 0.5) * 0.35;
+      car.lastLapSec = Number(lapTime.toFixed(3));
+      if (car.bestLapSec === 0 || car.lastLapSec < car.bestLapSec) {
+        car.bestLapSec = car.lastLapSec;
+      }
+      car.lap += 1;
+
+      if (car.position === 1 && simCtx.scLapsRemaining > 0) {
+        simCtx.scLapsRemaining = Math.max(0, simCtx.scLapsRemaining - 1);
+      }
+
+      // 6-Component Wear
+      const engWear =
+        (car.engineMode === 'SORPASSO' ? 3.2 : car.engineMode === 'RISPARMIO' ? 1.0 : 1.7) +
+        (circuit.keyStats.motore - 3) * 0.25;
+      const brakeWear =
+        (car.paceMode === 'ATTACCO' ? 2.8 : car.paceMode === 'CONSERVATIVO' ? 1.0 : 1.6) +
+        (circuit.keyStats.freni - 3) * 0.25;
+      const aeroWear =
+        (car.paceMode === 'ATTACCO' ? 2.4 : car.paceMode === 'CONSERVATIVO' ? 0.9 : 1.4) +
+        (circuit.keyStats.aerodinamica - 3) * 0.2;
+
+      if (car.partHealth) {
+        car.partHealth[PartType.MOTORE] = Math.max(5, car.partHealth[PartType.MOTORE] - engWear);
+        car.partHealth[PartType.CAMBIO] = Math.max(5, car.partHealth[PartType.CAMBIO] - engWear * 0.92);
+        car.partHealth[PartType.FRENI] = Math.max(5, car.partHealth[PartType.FRENI] - brakeWear);
+        car.partHealth[PartType.SOSPENSIONI] = Math.max(5, car.partHealth[PartType.SOSPENSIONI] - brakeWear * 0.9);
+        car.partHealth[PartType.ALETTONE_ANT] = Math.max(5, car.partHealth[PartType.ALETTONE_ANT] - aeroWear);
+        car.partHealth[PartType.ALETTONE_POST] = Math.max(5, car.partHealth[PartType.ALETTONE_POST] - aeroWear * 0.88);
+        car.carCondition = Math.round(
+          partKeys.reduce((sum, pt) => sum + car.partHealth![pt], 0) / partKeys.length
+        );
+
+        // Mechanical failure under 20% guaranteed, probabilistic under 30%
+        let worstPart: PartType = PartType.MOTORE;
+        let worstVal = 100;
+        partKeys.forEach((pt) => {
+          if (car.partHealth![pt] < worstVal) {
+            worstVal = car.partHealth![pt];
+            worstPart = pt;
+          }
+        });
+        if (worstVal < 20 || (worstVal < 30 && Math.random() < (30 - worstVal) * 0.045)) {
+          car.retired = true;
+          car.retireReason = `Ritirato: Guasto ${getPartLabel(worstPart)}`;
+          car.speedKmh = 0;
+          return;
+        }
+      }
+
+      // Realistic Driver Incidents / Crashes (target ~1-2 per race across 20 cars)
+      if (!safetyCarActive && simCtx.crashesCount < 3 && car.lap <= circuit.laps) {
+        const drvCostanza = drv?.attributes.costanza ?? 12;
+        const drvFrenata = drv?.attributes.frenata ?? 12;
+        const rainMult =
+          activeWeather === WeatherCondition.HEAVY_RAIN
+            ? 2.2
+            : activeWeather === WeatherCondition.LIGHT_RAIN
+              ? 1.55
+              : 1.0;
+        const paceCrashMult =
+          car.paceMode === 'ATTACCO'
+            ? 1.85
+            : car.paceMode === 'SPINGI'
+              ? 1.25
+              : car.paceMode === 'CONSERVATIVO'
+                ? 0.45
+                : 1.0;
+        const skillFactor = Math.max(0.45, 1.4 - ((drvCostanza + drvFrenata) / 2) * 0.045);
+        const crashProb = 0.0042 * rainMult * paceCrashMult * skillFactor;
+        if (Math.random() < crashProb) {
+          car.retired = true;
+          car.retireReason = 'Incidente di Gara';
+          car.speedKmh = 0;
+          simCtx.crashesCount += 1;
+          if (simCtx.scEventsCount < 2 && simCtx.scLapsRemaining === 0) {
+            simCtx.scLapsRemaining = 2;
+            simCtx.scEventsCount += 1;
+          }
+          return;
+        }
+      }
+    }
+
+    if (prevProg < 0.99 && car.lap > circuit.laps) {
+      leaderFinished = true;
+    }
+    if (car.lap > maxLap) maxLap = car.lap;
+  });
+
+  // Heavy rain mid-race Safety Car trigger (lap-synchronized, max 2 SC events)
+  if (
+    simCtx.scLapsRemaining === 0 &&
+    simCtx.scEventsCount < 2 &&
+    activeWeather === WeatherCondition.HEAVY_RAIN &&
+    maxLap === Math.floor(circuit.laps / 2)
+  ) {
+    simCtx.scLapsRemaining = 2;
+    simCtx.scEventsCount += 1;
+  }
+
+  const sortedCars = [...cars].sort((a, b) => {
+    if (a.retired && !b.retired) return 1;
+    if (!a.retired && b.retired) return -1;
+    return b.lap + b.trackProgress - (a.lap + a.trackProgress);
+  });
+  sortedCars.forEach((c, idx) => {
+    c.position = idx + 1;
+  });
+
+  return {
+    sortedCars,
+    activeWeather,
+    leaderLap: Math.min(circuit.laps, maxLap),
+    leaderFinished,
+  };
+}

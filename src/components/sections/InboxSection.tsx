@@ -7,6 +7,7 @@ import {
   getNextRaceDay,
   getPlayerTeam,
 } from '../../utils/careerEngine';
+import DriverAvatar from '../DriverAvatar';
 
 interface InboxSectionProps {
   career: CareerState;
@@ -83,17 +84,29 @@ export default function InboxSection({
                     <span className="font-semibold text-rose-400">{mail.category}</span>
                     <span className="text-zinc-400 font-mono-tabular">G{mail.day}</span>
                   </div>
-                  <div className="flex items-center gap-1.5 mt-1">
-                    {!mail.read ? (
-                      <Mail className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    ) : (
-                      <MailOpen className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                    )}
-                    <span className={`text-xs truncate ${!mail.read ? 'font-bold text-white' : 'font-medium text-zinc-200'}`}>
-                      {mail.subject}
-                    </span>
+                  <div className="flex items-center gap-2 mt-1">
+                    <DriverAvatar
+                      variant={mail.category === 'PILOTI' ? 'DRIVER' : 'STAFF'}
+                      name={mail.from}
+                      primaryColor={team.livery.primaryColor}
+                      secondaryColor={team.livery.secondaryColor}
+                      accentColor={team.livery.accentColor}
+                      size="xs"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        {!mail.read ? (
+                          <Mail className="w-3 h-3 text-amber-400 shrink-0" />
+                        ) : (
+                          <MailOpen className="w-3 h-3 text-zinc-500 shrink-0" />
+                        )}
+                        <span className={`text-xs truncate ${!mail.read ? 'font-bold text-white' : 'font-medium text-zinc-200'}`}>
+                          {mail.subject}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-zinc-400 truncate">{mail.from}</div>
+                    </div>
                   </div>
-                  <div className="text-[11px] text-zinc-400 truncate mt-0.5">{mail.from}</div>
                 </button>
               );
             })}
@@ -105,12 +118,20 @@ export default function InboxSection({
           {selectedMail ? (
             <>
               <div className="space-y-3 overflow-y-auto panel-scroll pr-1">
-                <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                  <div>
+                <div className="flex items-center gap-3 border-b border-white/10 pb-3">
+                  <DriverAvatar
+                    variant={selectedMail.category === 'PILOTI' ? 'DRIVER' : 'STAFF'}
+                    name={selectedMail.from}
+                    primaryColor={team.livery.primaryColor}
+                    secondaryColor={team.livery.secondaryColor}
+                    accentColor={team.livery.accentColor}
+                    size="lg"
+                  />
+                  <div className="min-w-0">
                     <div className="text-xs text-rose-400 font-medium">
                       {selectedMail.category} · {selectedMail.role}
                     </div>
-                    <h2 className="text-lg font-bold text-white mt-0.5">{selectedMail.subject}</h2>
+                    <h2 className="text-lg font-bold text-white mt-0.5 leading-snug">{selectedMail.subject}</h2>
                     <div className="text-xs text-zinc-400 mt-0.5">
                       Da: <span className="text-zinc-200">{selectedMail.from}</span> · Giorno {selectedMail.day}
                     </div>

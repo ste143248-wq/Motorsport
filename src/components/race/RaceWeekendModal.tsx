@@ -27,14 +27,18 @@ import {
   formatLapTime,
   generateSetupFeedback,
   getBuildingLevel,
-  getCarRatingForSlot,
   getCurrentCircuit,
-  getDriverOverall,
   getPlayerDrivers,
   getPlayerTeam,
+  isGmaRuleActive,
   POINTS_TABLE,
   simulateQualifyingGrid,
 } from '../../utils/careerEngine';
+import {
+  createInitialRaceCars,
+  RaceSimulationContext,
+  stepRaceSimulationTick,
+} from '../../utils/raceSimulation';
 import { getTireCompoundColor } from '../../utils/liveryTexture';
 import RaceCircuit3D, { BroadcastCameraMode } from '../three/RaceCircuit3D';
 
@@ -81,10 +85,11 @@ export default function RaceWeekendModal({
   onCompleteRace,
   onAbortToHQ,
 }: RaceWeekendModalProps) {
-  const circuit = getCurrentCircuit(career);
   const playerTeam = getPlayerTeam(career);
+  const circuit = getCurrentCircuit(career);
   const { starter1, starter2 } = getPlayerDrivers(career);
   const simBonus = (getBuildingLevel(career, 'simulatore') - 1) * 2;
+  const refuelingAllowed = isGmaRuleActive(career, 'REFUELING_ALLOWED');
 
   const [phase, setPhase] = useState<Phase>('PRACTICE');
   const [weekend, setWeekend] = useState<RaceWeekendSetupState>(() =>
@@ -101,11 +106,17 @@ export default function RaceWeekendModal({
   // Live Race State
   const carsRef = useRef<RaceCarTelemetry[]>([]);
   const safetyCarProgressRef = useRef<number>(0.15);
+  const simCtxRef = useRef<RaceSimulationContext>({
+    scLapsRemaining: 0,
+    scEventsCount: 0,
+    crashesCount: 0,
+    raceTimeSec: 0,
+  });
   const [hudTick, setHudTick] = useState(0);
   const [raceSpeed, setRaceSpeed] = useState<0 | 1 | 2 | 4>(1);
   const [cameraMode, setCameraMode] = useState<BroadcastCameraMode>('OVERVIEW');
   const [currentWeather, setCurrentWeather] = useState<WeatherCondition>(weekend.forecast[0]);
-  const [safetyCarActive, setSafetyCarActive] = useState(false);
+  const [safetyCarLaps, setSafetyCarLaps] = useState(0);
   const [leaderLap, setLeaderLap] = useState(1);
   const [raceTimeSec, setRaceTimeSec] = useState(0);
   const [finalResults, setFinalResults] = useState<RaceCarTelemetry[]>([]);
@@ -145,79 +156,22 @@ export default function RaceWeekendModal({
 
   const startRace3D = () => {
     const startWeather = weekend.forecast[0];
-    const startCompound =
-      startWeather === WeatherCondition.HEAVY_RAIN
-        ? TireCompound.WET
-        : startWeather === WeatherCondition.LIGHT_RAIN
-          ? TireCompound.INTERMEDIATE
-          : qualiCompound;
-
-    const gridDrivers = weekend.gridOrder
-      .map((id) => career.drivers.find((d) => d.id === id))
-      .filter(Boolean);
-
-    const initialCars: RaceCarTelemetry[] = gridDrivers.map((d, idx) => {
-      const drv = d!;
-      const tm = career.teams.find((t) => t.id === drv.teamId)!;
-      const isP = tm.id === career.playerTeamId;
-      const slot = isP ? (drv.id === starter1.id ? 1 : 2) : null;
-      const pos = idx + 1;
-      const comp = isP
-        ? startCompound
-        : startWeather === WeatherCondition.HEAVY_RAIN
-          ? TireCompound.WET
-          : startWeather === WeatherCondition.LIGHT_RAIN
-            ? TireCompound.INTERMEDIATE
-            : idx % 3 === 0
-              ? TireCompound.MEDIUM
-              : TireCompound.SOFT;
-
-      return {
-        driverId: drv.id,
-        driverName: drv.name,
-        shortName: drv.shortName,
-        teamId: tm.id,
-        teamName: tm.name,
-        teamShortCode: tm.shortCode,
-        livery: tm.livery,
-        isPlayer: isP,
-        playerSlot: slot,
-        position: pos,
-        lap: 1,
-        trackProgress: 0.992 - idx * 0.0085,
-        speedKmh: 225,
-        totalTimeSec: idx * 0.35,
-        lastLapSec: 0,
-        bestLapSec: 0,
-        compound: comp,
-        tireWear: 100,
-        tireTemp: 76,
-        fuelLaps: circuit.laps + 1,
-        carCondition: 98,
-        paceMode: 'NEUTRO',
-        engineMode: 'NORMALE',
-        inPitLane: false,
-        pitPhase: 'NONE',
-        pitTimerSec: 0,
-        pitRequested: false,
-        nextCompound: comp,
-        nextFuelLaps: circuit.laps,
-        repairInPit: false,
-        pitStopsCount: 0,
-        retired: false,
-      };
-    });
-
-    carsRef.current = initialCars;
+    carsRef.current = createInitialRaceCars(career, weekend, qualiCompound);
+    simCtxRef.current = {
+      scLapsRemaining: 0,
+      scEventsCount: 0,
+      crashesCount: 0,
+      raceTimeSec: 0,
+    };
     setCurrentWeather(startWeather);
-    setSafetyCarActive(false);
+    setSafetyCarLaps(0);
     setLeaderLap(1);
     setRaceTimeSec(0);
     setRaceSpeed(1);
     setPhase('RACE_3D');
   };
 
-  // Race Physics Loop when in RACE_3D
+  // Race Physics Loop when in RACE_3D (uses shared raceSimulation.ts)
   useEffect(() => {
     if (phase !== 'RACE_3D') return;
 
@@ -231,251 +185,30 @@ export default function RaceWeekendModal({
 
       if (raceSpeed > 0) {
         const dt = rawDt * raceSpeed;
-        const cars = carsRef.current;
-        const baseLapDuration = 14.5; // ~14.5s real time per lap at 1x speed (~3.8 mins full GP, ~55s at 4x!)
+        const simCtx = simCtxRef.current;
 
-        setRaceTimeSec((prev) => prev + dt);
-
-        // Determine current weather based on leader progress
-        const topCar = cars[0];
-        const progressRatio = topCar ? Math.min(0.99, (topCar.lap - 1 + topCar.trackProgress) / circuit.laps) : 0;
-        const forecastIdx = Math.min(3, Math.floor(progressRatio * 4));
-        const activeWeather = weekend.forecast[forecastIdx] ?? weekend.forecast[0];
-        setCurrentWeather(activeWeather);
-
-        const isWetTrack =
-          activeWeather === WeatherCondition.LIGHT_RAIN ||
-          activeWeather === WeatherCondition.HEAVY_RAIN;
-
-        // Safety car toggle chance on heavy rain / mid-race incident
-        if (safetyCarActive) {
-          safetyCarProgressRef.current = (safetyCarProgressRef.current + (dt / baseLapDuration) * 0.72) % 1;
+        if (simCtx.scLapsRemaining > 0) {
+          safetyCarProgressRef.current = (safetyCarProgressRef.current + (dt / 14.5) * 0.68) % 1;
         }
 
-        let maxLap = 1;
-        let leaderFinished = false;
+        const tickOut = stepRaceSimulationTick(
+          carsRef.current,
+          career,
+          weekend.forecast,
+          simCtx,
+          dt,
+          now,
+          true
+        );
 
-        const p1Rating = getCarRatingForSlot(career, 1);
-        const p2Rating = getCarRatingForSlot(career, 2);
+        carsRef.current = tickOut.sortedCars;
+        setCurrentWeather(tickOut.activeWeather);
+        setSafetyCarLaps(simCtx.scLapsRemaining);
+        setLeaderLap(tickOut.leaderLap);
+        setRaceTimeSec(simCtx.raceTimeSec);
 
-        cars.forEach((car) => {
-          if (car.retired) return;
-
-          // Handle Pit Stop States
-          if (car.inPitLane) {
-            if (car.pitPhase === 'ENTERING') {
-              car.trackProgress += (dt / baseLapDuration) * 0.55;
-              car.speedKmh = 80;
-              if (car.trackProgress >= 0.995 || car.trackProgress < 0.05) {
-                car.pitPhase = 'STOPPED';
-                const crewSpeed = career.pitCrew.speedRating;
-                const modeBonus =
-                  career.pitCrew.strategyMode === 'AGGRESSIVO'
-                    ? -0.3
-                    : career.pitCrew.strategyMode === 'PRUDENTE'
-                      ? 0.4
-                      : 0;
-                const baseStop = car.isPlayer ? Math.max(2.1, 4.1 - crewSpeed * 0.018 + modeBonus) : 2.9;
-                const errorChance = car.isPlayer ? Math.max(1, 18 - career.pitCrew.consistencyRating * 0.16) : 4;
-                const hadError = Math.random() * 100 < errorChance ? 2.1 : 0;
-                car.pitTimerSec = baseStop + hadError + (car.repairInPit ? 3.2 : 0);
-              }
-            } else if (car.pitPhase === 'STOPPED') {
-              car.speedKmh = 0;
-              car.pitTimerSec -= dt;
-              if (car.pitTimerSec <= 0) {
-                car.compound = car.nextCompound;
-                car.tireWear = 100;
-                car.tireTemp = 72;
-                car.fuelLaps = Math.max(car.fuelLaps, car.nextFuelLaps);
-                if (car.repairInPit) {
-                  car.carCondition = Math.min(100, car.carCondition + 32);
-                }
-                car.pitRequested = false;
-                car.repairInPit = false;
-                car.pitStopsCount += 1;
-                car.pitPhase = 'EXITING';
-              }
-            } else if (car.pitPhase === 'EXITING') {
-              car.trackProgress += (dt / baseLapDuration) * 0.65;
-              car.speedKmh = 80;
-              if (car.trackProgress >= 0.08 && car.trackProgress < 0.5) {
-                car.inPitLane = false;
-                car.pitPhase = 'NONE';
-              }
-            }
-            if (car.trackProgress >= 1) {
-              car.trackProgress -= 1;
-              car.lap += 1;
-            }
-            return;
-          }
-
-          // Calculate pace factors
-          const drv = career.drivers.find((d) => d.id === car.driverId);
-          const drvOvr = drv ? getDriverOverall(drv) : 12;
-          const tm = career.teams.find((t) => t.id === car.teamId)!;
-          const carPerf = car.isPlayer
-            ? car.playerSlot === 1
-              ? p1Rating
-              : p2Rating
-            : Math.round(Object.values(tm.carBaseStats).reduce((a, b) => a + b, 0) / 6);
-
-          const compoundGrip =
-            car.compound === TireCompound.SOFT
-              ? 1.045
-              : car.compound === TireCompound.MEDIUM
-                ? 1.018
-                : car.compound === TireCompound.HARD
-                  ? 0.992
-                  : car.compound === TireCompound.INTERMEDIATE
-                    ? isWetTrack
-                      ? 1.03
-                      : 0.91
-                    : isWetTrack
-                      ? 1.04
-                      : 0.85;
-
-          const wetPenalty =
-            isWetTrack &&
-            car.compound !== TireCompound.INTERMEDIATE &&
-            car.compound !== TireCompound.WET
-              ? 0.78
-              : 1.0;
-
-          const paceMult =
-            car.paceMode === 'ATTACCO'
-              ? 1.035
-              : car.paceMode === 'SPINGI'
-                ? 1.018
-                : car.paceMode === 'CONSERVATIVO'
-                  ? 0.975
-                  : 1.0;
-
-          const engMult =
-            car.engineMode === 'SORPASSO'
-              ? 1.028
-              : car.engineMode === 'RISPARMIO'
-                ? 0.972
-                : 1.0;
-
-          const tireDegPenalty = car.tireWear < 22 ? 0.88 : car.tireWear < 40 ? 0.95 : 1.0;
-          const scCap = safetyCarActive ? 0.68 : 1.0;
-
-          const speedFactor =
-            (0.88 + carPerf * 0.0012 + drvOvr * 0.0038) *
-            compoundGrip *
-            wetPenalty *
-            paceMult *
-            engMult *
-            tireDegPenalty *
-            scCap;
-
-          const deltaProg = (dt / baseLapDuration) * speedFactor;
-          const prevProg = car.trackProgress;
-          car.trackProgress += deltaProg;
-          car.speedKmh = Math.round(255 * speedFactor + (Math.sin(now * 0.003 + car.position) * 18));
-
-          // Tire wear & fuel burn
-          const wearRate =
-            (car.compound === TireCompound.SOFT
-              ? 1.45
-              : car.compound === TireCompound.MEDIUM
-                ? 0.95
-                : 0.65) *
-            (car.paceMode === 'ATTACCO' ? 1.4 : car.paceMode === 'SPINGI' ? 1.2 : car.paceMode === 'CONSERVATIVO' ? 0.75 : 1.0) *
-            (circuit.keyStats.usuraGomme * 0.28);
-
-          car.tireWear = Math.max(0, car.tireWear - deltaProg * 6.5 * wearRate);
-          car.tireTemp = Math.min(
-            118,
-            Math.max(
-              62,
-              car.tireTemp +
-                (car.paceMode === 'ATTACCO' ? 4 : car.paceMode === 'CONSERVATIVO' ? -3 : 0.2) * dt
-            )
-          );
-          car.fuelLaps = Math.max(
-            0,
-            car.fuelLaps - deltaProg * (car.engineMode === 'SORPASSO' ? 1.15 : car.engineMode === 'RISPARMIO' ? 0.82 : 1.0)
-          );
-
-          // AI Pit Request logic
-          if (!car.isPlayer && !car.pitRequested && car.lap < circuit.laps - 1) {
-            const wrongWetTire =
-              (activeWeather === WeatherCondition.HEAVY_RAIN && car.compound !== TireCompound.WET) ||
-              (activeWeather === WeatherCondition.LIGHT_RAIN &&
-                car.compound !== TireCompound.INTERMEDIATE &&
-                car.compound !== TireCompound.WET) ||
-              (!isWetTrack &&
-                (car.compound === TireCompound.INTERMEDIATE || car.compound === TireCompound.WET));
-
-            if (car.tireWear < 28 || wrongWetTire) {
-              car.pitRequested = true;
-              car.nextCompound =
-                activeWeather === WeatherCondition.HEAVY_RAIN
-                  ? TireCompound.WET
-                  : activeWeather === WeatherCondition.LIGHT_RAIN
-                    ? TireCompound.INTERMEDIATE
-                    : TireCompound.MEDIUM;
-            }
-          }
-
-          // Enter pit lane near end of lap
-          if (car.pitRequested && !car.inPitLane && car.trackProgress >= 0.88 && car.trackProgress < 0.94) {
-            car.inPitLane = true;
-            car.pitPhase = 'ENTERING';
-          }
-
-          // Completed a lap
-          if (car.trackProgress >= 1) {
-            car.trackProgress -= 1;
-            const lapTime = 78 + (1 / speedFactor) * 14 + (Math.random() - 0.5) * 0.6;
-            car.lastLapSec = Number(lapTime.toFixed(3));
-            if (car.bestLapSec === 0 || car.lastLapSec < car.bestLapSec) {
-              car.bestLapSec = car.lastLapSec;
-            }
-            car.lap += 1;
-
-            // Mechanical wear
-            car.carCondition = Math.max(
-              10,
-              car.carCondition - (car.engineMode === 'SORPASSO' ? 2.8 : 1.2)
-            );
-            if (car.carCondition < 15 && Math.random() < 0.35) {
-              car.retired = true;
-              car.retireReason = 'Guasto Meccanico';
-            }
-          }
-
-          if (prevProg < 0.99 && car.lap > circuit.laps) {
-            leaderFinished = true;
-          }
-          if (car.lap > maxLap) maxLap = car.lap;
-        });
-
-        // Sort positions by total progress (lap + trackProgress)
-        const sorted = [...cars].sort((a, b) => {
-          if (a.retired && !b.retired) return 1;
-          if (!a.retired && b.retired) return -1;
-          const progA = a.lap + a.trackProgress;
-          const progB = b.lap + b.trackProgress;
-          return progB - progA;
-        });
-        sorted.forEach((c, idx) => {
-          c.position = idx + 1;
-        });
-        carsRef.current = sorted;
-        setLeaderLap(Math.min(circuit.laps, maxLap));
-
-        // Rare Safety Car event on heavy rain or mid race
-        if (!safetyCarActive && activeWeather === WeatherCondition.HEAVY_RAIN && maxLap === Math.floor(circuit.laps / 2)) {
-          setSafetyCarActive(true);
-          setTimeout(() => setSafetyCarActive(false), 9000);
-        }
-
-        if (leaderFinished) {
-          setFinalResults(sorted);
+        if (tickOut.leaderFinished) {
+          setFinalResults(tickOut.sortedCars);
           setRaceSpeed(0);
           setPhase('PODIUM');
           return;
@@ -489,7 +222,9 @@ export default function RaceWeekendModal({
 
     timerId = window.setTimeout(step, 50);
     return () => clearTimeout(timerId);
-  }, [phase, raceSpeed, circuit, weekend.forecast, career, safetyCarActive]);
+  }, [phase, raceSpeed, circuit, weekend.forecast, career]);
+
+
 
   const updatePlayerCar = (
     slot: 1 | 2,
@@ -857,6 +592,9 @@ export default function RaceWeekendModal({
                       />
                       <span className="font-semibold truncate">{car.driverName}</span>
                       <span className="text-[11px] text-zinc-400">{car.teamShortCode}</span>
+                      {car.retired && car.retireReason && (
+                        <span className="text-[10px] text-rose-400 truncate">· {car.retireReason}</span>
+                      )}
                     </div>
                     <div className="flex items-center gap-3 font-mono-tabular">
                       <span className="text-zinc-400">Pit: {car.pitStopsCount}</span>
@@ -888,7 +626,7 @@ export default function RaceWeekendModal({
           carsRef={carsRef}
           cameraMode={cameraMode}
           weather={currentWeather}
-          safetyCarActive={safetyCarActive}
+          safetyCarActive={safetyCarLaps > 0}
           safetyCarProgressRef={safetyCarProgressRef}
         />
       </div>
@@ -917,10 +655,10 @@ export default function RaceWeekendModal({
             <span className="font-medium text-zinc-200">{weatherLabel(currentWeather)}</span>
           </div>
 
-          {safetyCarActive && (
+          {safetyCarLaps > 0 && (
             <div className="px-2.5 py-1 rounded-lg bg-amber-500 text-zinc-950 font-bold text-[11px] flex items-center gap-1">
               <AlertTriangle className="w-3.5 h-3.5" />
-              SAFETY CAR
+              SAFETY CAR ({safetyCarLaps}g)
             </div>
           )}
         </div>
@@ -1101,16 +839,53 @@ export default function RaceWeekendModal({
                       </button>
                     ))}
                   </div>
-                  <button
-                    onClick={() => updatePlayerCar(slot, (c) => ({ ...c, repairInPit: !c.repairInPit }))}
-                    className={`px-1.5 py-0.5 rounded text-[9px] font-medium border cursor-pointer ${
-                      car.repairInPit
-                        ? 'bg-amber-600/30 border-amber-500 text-amber-300'
-                        : 'bg-zinc-900 border-white/10 text-zinc-400'
-                    }`}
-                  >
-                    {car.repairInPit ? 'Ripara: SÌ' : 'Ripara: NO'}
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => updatePlayerCar(slot, (c) => ({ ...c, repairInPit: !c.repairInPit }))}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-medium border cursor-pointer ${
+                        car.repairInPit
+                          ? 'bg-amber-600/30 border-amber-500 text-amber-300'
+                          : 'bg-zinc-900 border-white/10 text-zinc-400'
+                      }`}
+                    >
+                      {car.repairInPit ? 'Ripara: SÌ' : 'Ripara: NO'}
+                    </button>
+
+                    {refuelingAllowed ? (
+                      <div className="flex items-center gap-0.5 bg-zinc-900 border border-white/10 rounded px-1 py-0.5 text-[9px] font-mono-tabular">
+                        <button
+                          onClick={() =>
+                            updatePlayerCar(slot, (c) => ({
+                              ...c,
+                              nextFuelLaps: Math.max(0, c.nextFuelLaps - 1),
+                            }))
+                          }
+                          className="px-1 text-zinc-300 hover:text-white cursor-pointer"
+                        >
+                          -
+                        </button>
+                        <span className="text-amber-300 font-bold">+{car.nextFuelLaps}g</span>
+                        <button
+                          onClick={() =>
+                            updatePlayerCar(slot, (c) => ({
+                              ...c,
+                              nextFuelLaps: Math.min(circuit.laps, c.nextFuelLaps + 1),
+                            }))
+                          }
+                          className="px-1 text-zinc-300 hover:text-white cursor-pointer"
+                        >
+                          +
+                        </button>
+                      </div>
+                    ) : (
+                      <span
+                        title="Rifornimenti bloccati dal regolamento GMA"
+                        className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-zinc-900/70 border border-white/5 text-zinc-500"
+                      >
+                        Carb: GMA Off
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <button
@@ -1119,12 +894,20 @@ export default function RaceWeekendModal({
                     updatePlayerCar(slot, (c) => ({ ...c, pitRequested: !c.pitRequested }))
                   }
                   className={`px-3 py-2.5 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer disabled:opacity-45 flex items-center gap-1 ${
-                    car.pitRequested
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-rose-600 hover:bg-rose-500 text-white'
+                    car.retired
+                      ? 'bg-zinc-800 text-rose-400'
+                      : car.pitRequested
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-rose-600 hover:bg-rose-500 text-white'
                   }`}
                 >
-                  {car.pitRequested ? (
+                  {car.retired ? (
+                    car.retireReason?.includes('Carburante')
+                      ? 'NO FUEL'
+                      : car.retireReason?.includes('Incidente')
+                        ? 'CRASH'
+                        : 'GUASTO'
+                  ) : car.pitRequested ? (
                     <>
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       BOX OK

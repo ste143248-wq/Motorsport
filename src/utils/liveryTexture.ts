@@ -18,99 +18,118 @@ export function getTireCompoundColor(compound: TireCompound): string {
 
 export function createLiveryTexture(
   livery: LiveryConfig,
-  teamShortCode = 'APX',
-  maxAnisotropy = 4
+  teamShortCode = 'FER',
+  maxAnisotropy = 8
 ): THREE.CanvasTexture {
+  const size = 1024;
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  // Base primary coat
-  ctx.fillStyle = livery.primaryColor;
-  ctx.fillRect(0, 0, 512, 512);
+  // Smooth automotive metallic base coat (zero grid/blocky pattern)
+  const baseGrad = ctx.createLinearGradient(0, 0, 0, size);
+  baseGrad.addColorStop(0, livery.primaryColor);
+  baseGrad.addColorStop(0.75, livery.primaryColor);
+  baseGrad.addColorStop(1, '#09090b');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, size, size);
 
-  // Subtle carbon weave overlay
-  ctx.fillStyle = 'rgba(0,0,0,0.08)';
-  for (let y = 0; y < 512; y += 8) {
-    ctx.fillRect(0, y, 512, 2);
-  }
+  // Sleek aerodynamic highlight sheen
+  const sheen = ctx.createRadialGradient(size * 0.5, size * 0.3, 40, size * 0.5, size * 0.45, size * 0.65);
+  sheen.addColorStop(0, 'rgba(255,255,255,0.14)');
+  sheen.addColorStop(1, 'rgba(0,0,0,0.08)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, size, size);
 
-  // Pattern rendering
+  // High-resolution smooth patterns
   if (livery.pattern === LiveryPattern.STRIPES) {
     ctx.fillStyle = livery.secondaryColor;
-    ctx.fillRect(180, 0, 152, 512);
+    ctx.fillRect(368, 0, 288, size);
     ctx.fillStyle = livery.accentColor;
-    ctx.fillRect(166, 0, 14, 512);
-    ctx.fillRect(332, 0, 14, 512);
+    ctx.fillRect(344, 0, 24, size);
+    ctx.fillRect(656, 0, 24, size);
   } else if (livery.pattern === LiveryPattern.DIAGONAL) {
     ctx.fillStyle = livery.secondaryColor;
     ctx.beginPath();
-    ctx.moveTo(0, 512);
-    ctx.lineTo(512, 120);
-    ctx.lineTo(512, 512);
+    ctx.moveTo(0, size);
+    ctx.bezierCurveTo(size * 0.32, size * 0.62, size * 0.68, size * 0.42, size, size * 0.18);
+    ctx.lineTo(size, size);
     ctx.closePath();
     ctx.fill();
 
     ctx.strokeStyle = livery.accentColor;
-    ctx.lineWidth = 22;
+    ctx.lineWidth = 34;
     ctx.beginPath();
-    ctx.moveTo(0, 500);
-    ctx.lineTo(512, 108);
+    ctx.moveTo(0, size * 0.96);
+    ctx.bezierCurveTo(size * 0.32, size * 0.58, size * 0.68, size * 0.38, size, size * 0.14);
     ctx.stroke();
   } else if (livery.pattern === LiveryPattern.ARROW) {
     ctx.fillStyle = livery.secondaryColor;
     ctx.beginPath();
-    ctx.moveTo(256, 40);
-    ctx.lineTo(480, 460);
-    ctx.lineTo(256, 360);
-    ctx.lineTo(32, 460);
+    ctx.moveTo(size * 0.5, 48);
+    ctx.bezierCurveTo(size * 0.72, 260, size * 0.92, 620, size * 0.96, 980);
+    ctx.lineTo(size * 0.5, 780);
+    ctx.lineTo(size * 0.04, 980);
+    ctx.bezierCurveTo(size * 0.08, 620, size * 0.28, 260, size * 0.5, 48);
     ctx.closePath();
     ctx.fill();
 
     ctx.strokeStyle = livery.accentColor;
-    ctx.lineWidth = 16;
+    ctx.lineWidth = 26;
     ctx.stroke();
   } else if (livery.pattern === LiveryPattern.CHEVRON) {
+    // Sleek sweeping aerodynamic V-curves
     ctx.fillStyle = livery.secondaryColor;
-    for (let i = 0; i < 4; i++) {
-      const y = i * 130;
+    for (let i = 0; i < 3; i++) {
+      const y = 120 + i * 260;
       ctx.beginPath();
-      ctx.moveTo(0, y + 60);
-      ctx.lineTo(256, y);
-      ctx.lineTo(512, y + 60);
-      ctx.lineTo(512, y + 100);
-      ctx.lineTo(256, y + 40);
-      ctx.lineTo(0, y + 100);
+      ctx.moveTo(0, y + 110);
+      ctx.quadraticCurveTo(size * 0.5, y - 35, size, y + 110);
+      ctx.lineTo(size, y + 195);
+      ctx.quadraticCurveTo(size * 0.5, y + 50, 0, y + 195);
       ctx.closePath();
       ctx.fill();
     }
-    ctx.fillStyle = livery.accentColor;
-    ctx.fillRect(0, 240, 512, 18);
+    ctx.strokeStyle = livery.accentColor;
+    ctx.lineWidth = 22;
+    ctx.beginPath();
+    ctx.moveTo(0, 560);
+    ctx.quadraticCurveTo(size * 0.5, 415, size, 560);
+    ctx.stroke();
   } else {
-    // CARBON_FADE
-    const grad = ctx.createLinearGradient(0, 0, 0, 512);
+    // CARBON_FADE smooth flow
+    const grad = ctx.createLinearGradient(0, 0, 0, size);
     grad.addColorStop(0, livery.primaryColor);
-    grad.addColorStop(0.55, livery.secondaryColor);
-    grad.addColorStop(1, '#111114');
+    grad.addColorStop(0.58, livery.secondaryColor);
+    grad.addColorStop(1, '#0c0c0f');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 512, 512);
+    ctx.fillRect(0, 0, size, size);
+
     ctx.fillStyle = livery.accentColor;
-    ctx.fillRect(0, 250, 512, 16);
-    ctx.fillRect(246, 0, 20, 512);
+    ctx.fillRect(size * 0.482, 0, size * 0.036, size);
+    ctx.fillRect(0, size * 0.54, size, 24);
   }
 
-  // Team emblem mark
-  ctx.fillStyle = 'rgba(255,255,255,0.88)';
-  ctx.font = 'bold 54px sans-serif';
+  // Crisp subtle sponsor racing pinstripes on side edge
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  ctx.fillRect(28, 0, 6, size);
+  ctx.fillRect(size - 34, 0, 6, size);
+
+  // Team crest emblem mark
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.font = 'bold 104px "Barlow Condensed", sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText(teamShortCode, 256, 275);
+  ctx.textBaseline = 'middle';
+  ctx.fillText(teamShortCode, size * 0.5, size * 0.42);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = maxAnisotropy;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
   texture.needsUpdate = true;
   return texture;
 }
@@ -138,7 +157,6 @@ export function createAsphaltTexture(isWet: boolean, maxAnisotropy = 4): THREE.C
   ctx.fillRect(10, 0, 12, 512);
   ctx.fillRect(490, 0, 12, 512);
 
-  // Subtle racing line darker rubber
   const rubber = ctx.createLinearGradient(0, 0, 512, 0);
   rubber.addColorStop(0, 'rgba(0,0,0,0)');
   rubber.addColorStop(0.35, 'rgba(0,0,0,0.22)');

@@ -1,28 +1,162 @@
-import { createNewCareer } from '../data/initialDatabase';
+import { createInitialPitCrewRoster, createNewCareer, REAL_F1_PRESETS, SEASONAL_GMA_TEMPLATES } from '../data/initialDatabase';
 import {
   CarPart,
   CarSetup,
   CareerState,
   Circuit,
   Driver,
+  GMARule,
   HQBuilding,
   NavSection,
   PartType,
+  PitCrewMember,
   RaceCarTelemetry,
   RaceWeekendSetupState,
   SeriesTier,
+  StaffMember,
   Team,
   WeatherCondition,
 } from '../types/game';
 
 const STORAGE_KEY = 'apex_principal_career_v1';
-const CUSTOM_DB_KEY = 'apex_principal_custom_db_v1';
+const CUSTOM_DB_KEY = 'apex_principal_custom_db_v2';
 
 export const POINTS_TABLE = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 
 export interface CustomDatabaseData {
   teams: Team[];
   drivers: Driver[];
+}
+
+export function migrateCustomDatabaseToRealF1(data: CustomDatabaseData): CustomDatabaseData {
+  const realNames = new Set(REAL_F1_PRESETS.map((p) => p.name));
+  const wmcTeams = data.teams.filter((t) => t.tier === SeriesTier.WMC || t.id.startsWith('wmc_'));
+  let changed = false;
+
+  const teamPresetByTeamId = new Map<string, (typeof REAL_F1_PRESETS)[number]>();
+  const nextTeams = data.teams.map((t) => {
+    const idLower = t.id.toLowerCase();
+    const nameLower = t.name.toLowerCase();
+    let preset = REAL_F1_PRESETS.find(
+      (p) => p.id === t.id || p.legacyKeywords.some((kw) => idLower.includes(kw) || nameLower.includes(kw))
+    );
+    if (!preset && t.tier === SeriesTier.WMC) {
+      const idx = wmcTeams.findIndex((wt) => wt.id === t.id);
+      if (idx >= 0 && idx < REAL_F1_PRESETS.length) preset = REAL_F1_PRESETS[idx];
+    }
+    if (!preset) return t;
+    teamPresetByTeamId.set(t.id, preset);
+    if (realNames.has(t.name)) return t;
+    changed = true;
+    return {
+      ...t,
+      name: preset.name,
+      shortCode: preset.shortCode,
+      livery: {
+        pattern: preset.pattern,
+        primaryColor: preset.primary,
+        secondaryColor: preset.secondary,
+        accentColor: preset.accent,
+      },
+    };
+  });
+
+  const realDriverNames = new Set(
+    REAL_F1_PRESETS.flatMap((p) => [p.driver1.name, p.driver2.name])
+  );
+
+  const nextDrivers = data.drivers.map((d) => {
+    if (!d.teamId) return d;
+    const preset = teamPresetByTeamId.get(d.teamId);
+    if (!preset) return d;
+    if (realDriverNames.has(d.name)) return d;
+    const target = d.role === 'STARTER_1' ? preset.driver1 : d.role === 'STARTER_2' ? preset.driver2 : null;
+    if (!target) return d;
+    changed = true;
+    return {
+      ...d,
+      name: target.name,
+      shortName: target.shortName,
+      nationality: target.nationality,
+      age: target.age,
+    };
+  });
+
+  return changed ? { teams: nextTeams, drivers: nextDrivers } : data;
+}
+
+export function migrateCareerToRealF1(state: CareerState): CareerState {
+  if ((state.version ?? 1) >= 3 && state.pitCrewRoster && state.pitCrewRoster.length >= 8) {
+    return state;
+  }
+
+  const realTeamNames = new Set(REAL_F1_PRESETS.map((p) => p.name));
+  const realDriverNames = new Set(
+    REAL_F1_PRESETS.flatMap((p) => [p.driver1.name, p.driver2.name])
+  );
+
+  const wmcTeams = state.teams.filter((t) => t.tier === SeriesTier.WMC || t.id.startsWith('wmc_'));
+  const teamPresetByTeamId = new Map<string, (typeof REAL_F1_PRESETS)[number]>();
+
+  const teams = state.teams.map((t) => {
+    const idLower = t.id.toLowerCase();
+    const nameLower = t.name.toLowerCase();
+    let preset = REAL_F1_PRESETS.find(
+      (p) => p.id === t.id || p.legacyKeywords.some((kw) => idLower.includes(kw) || nameLower.includes(kw))
+    );
+    if (!preset && t.tier === SeriesTier.WMC) {
+      const idx = wmcTeams.findIndex((wt) => wt.id === t.id);
+      if (idx >= 0 && idx < REAL_F1_PRESETS.length) preset = REAL_F1_PRESETS[idx];
+    }
+    if (!preset) return t;
+    teamPresetByTeamId.set(t.id, preset);
+    if (realTeamNames.has(t.name)) return t;
+
+    const isPlayer = t.id === state.playerTeamId;
+    return {
+      ...t,
+      name: preset.name,
+      shortCode: preset.shortCode,
+      livery: isPlayer
+        ? t.livery
+        : {
+            pattern: preset.pattern,
+            primaryColor: preset.primary,
+            secondaryColor: preset.secondary,
+            accentColor: preset.accent,
+          },
+    };
+  });
+
+  const drivers = state.drivers.map((d) => {
+    if (!d.teamId) return d;
+    const preset = teamPresetByTeamId.get(d.teamId);
+    if (!preset) return d;
+    if (realDriverNames.has(d.name)) return d;
+    const target = d.role === 'STARTER_1' ? preset.driver1 : d.role === 'STARTER_2' ? preset.driver2 : null;
+    if (!target) return d;
+    return {
+      ...d,
+      name: target.name,
+      shortName: target.shortName,
+      nationality: target.nationality,
+      age: target.age,
+    };
+  });
+
+  const playerTeam = teams.find((t) => t.id === state.playerTeamId) ?? teams[0];
+  const pitCrewRoster =
+    state.pitCrewRoster && state.pitCrewRoster.length >= 8
+      ? state.pitCrewRoster
+      : createInitialPitCrewRoster(playerTeam.tier);
+
+  return {
+    ...state,
+    version: 3,
+    teams,
+    drivers,
+    pitCrewRoster,
+  };
 }
 
 export function saveCustomDatabase(data: CustomDatabaseData): void {
@@ -39,7 +173,7 @@ export function loadCustomDatabase(): CustomDatabaseData | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CustomDatabaseData;
     if (!parsed || !Array.isArray(parsed.teams) || !Array.isArray(parsed.drivers)) return null;
-    return parsed;
+    return migrateCustomDatabaseToRealF1(parsed);
   } catch {
     return null;
   }
@@ -63,7 +197,11 @@ export function loadCareer(): CareerState | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CareerState;
     if (!parsed || !parsed.playerTeamId || !Array.isArray(parsed.teams)) return null;
-    return parsed;
+    const migrated = migrateCareerToRealF1(parsed);
+    if (migrated !== parsed) {
+      saveCareer(migrated);
+    }
+    return migrated;
   } catch {
     return null;
   }
@@ -155,6 +293,40 @@ export function isRaceWeekReady(state: CareerState): boolean {
   return state.day >= getNextRaceDay(state);
 }
 
+export function isGmaRuleActive(
+  state: CareerState,
+  ruleKey: NonNullable<GMARule['ruleKey']>,
+  tier?: SeriesTier
+): boolean {
+  const targetTier = tier ?? getPlayerTeam(state).tier;
+  return state.gmaRules.some(
+    (r) =>
+      r.status === 'PASSED' &&
+      (r.targetSeries === 'ALL' || r.targetSeries === targetTier) &&
+      (r.ruleKey === ruleKey ||
+        (ruleKey === 'FASTEST_LAP' && r.id === 'gma_1') ||
+        (ruleKey === 'REVERSE_GRID_TOP_8' && r.id === 'gma_2') ||
+        (ruleKey === 'DESIGN_COST_CAP' && r.id === 'gma_3') ||
+        (ruleKey === 'REFUELING_ALLOWED' && r.id === 'gma_4'))
+  );
+}
+
+export function getExpiredPersonnel(state: CareerState): {
+  drivers: Driver[];
+  staff: StaffMember[];
+} {
+  const drivers = state.drivers.filter(
+    (d) =>
+      d.teamId === state.playerTeamId &&
+      (d.role === 'STARTER_1' || d.role === 'STARTER_2') &&
+      d.contractRacesLeft <= 0
+  );
+  const staff = state.staff.filter(
+    (s) => s.teamId === state.playerTeamId && s.contractRacesLeft <= 0
+  );
+  return { drivers, staff };
+}
+
 export function getPartLabel(type: PartType): string {
   switch (type) {
     case PartType.MOTORE:
@@ -179,8 +351,8 @@ export function calculateWeeklyFinancePreview(state: CareerState) {
 
   const fixedSponsors = state.sponsors.reduce((sum, s) => sum + s.offer.fixedPerRace, 0);
   const tourBoxLevel = getBuildingLevel(state, 'tourBox');
-  const tourIncome = tourBoxLevel * 140000;
-  const basePrizeEst = team.tier === SeriesTier.WMC ? 850000 : team.tier === SeriesTier.APSC ? 460000 : 240000;
+  const tourIncome = tourBoxLevel * 75000;
+  const basePrizeEst = team.tier === SeriesTier.WMC ? 950000 : team.tier === SeriesTier.APSC ? 480000 : 210000;
 
   const driverWages = teamDrivers.reduce((sum, d) => sum + d.salaryPerRace, 0);
   const staffWages = teamStaff.reduce((sum, s) => sum + s.salaryPerRace, 0);
@@ -245,11 +417,19 @@ export function advanceCareerDays(state: CareerState, daysToAdvance: number): Ca
     }
   }
 
-  // 2. Advance Factory Upgrades on parts
-  const factoryBonus = 1 + (getBuildingLevel(next, 'fabbrica') - 1) * 0.18;
+  // 2. Advance Factory Upgrades on parts (Fabbrica + Centro Design + Chief Engineer skills)
+  const chief = next.staff.find((s) => s.teamId === next.playerTeamId && s.role === 'CHIEF_ENGINEER');
+  const factoryBaseBonus =
+    1 +
+    (getBuildingLevel(next, 'fabbrica') - 1) * 0.22 +
+    (getBuildingLevel(next, 'centroDesign') - 1) * 0.12;
+  const chiefPerfFactor = chief ? 1 + (chief.skillDesign - 10) * 0.025 : 1;
+  const chiefRelFactor = chief ? 1 + (chief.skillReliability - 10) * 0.03 : 1;
+
   next.parts = next.parts.map((part) => {
     if (!part.upgradeTarget || part.assignedMechanics <= 0) return part;
-    const gain = Math.round(elapsed * part.assignedMechanics * 0.75 * factoryBonus);
+    const staffFactor = part.upgradeTarget === 'PERFORMANCE' ? chiefPerfFactor : chiefRelFactor;
+    const gain = Math.max(1, Math.round(elapsed * part.assignedMechanics * 0.9 * factoryBaseBonus * staffFactor));
     if (part.upgradeTarget === 'PERFORMANCE') {
       const nextPerf = Math.min(part.maxPerformance, part.performance + gain);
       return {
@@ -297,15 +477,39 @@ export function advanceCareerDays(state: CareerState, daysToAdvance: number): Ca
     return { ...b, upgradingDaysLeft: rem };
   });
 
-  // 4. Update Pit Crew training
-  if (next.pitCrew.trainingFocus === 'VELOCITA') {
-    next.pitCrew.speedRating = Math.min(99, next.pitCrew.speedRating + Math.round(elapsed * 0.25));
-    next.pitCrew.stamina = Math.max(40, next.pitCrew.stamina - Math.round(elapsed * 0.35));
-  } else if (next.pitCrew.trainingFocus === 'AFFIDABILITA') {
-    next.pitCrew.consistencyRating = Math.min(99, next.pitCrew.consistencyRating + Math.round(elapsed * 0.25));
-    next.pitCrew.stamina = Math.max(40, next.pitCrew.stamina - Math.round(elapsed * 0.35));
-  } else {
-    next.pitCrew.stamina = Math.min(100, next.pitCrew.stamina + Math.round(elapsed * 0.9));
+  // 4. Update Pit Crew training AND synchronize individual pitCrewRoster mechanics
+  const roster = getPitCrewRoster(next);
+  const trainGain = elapsed >= 5 ? 1 : 0;
+  const updatedRoster = roster.map((m) => {
+    if (m.role === 'RESERVE') {
+      return { ...m, stamina: Math.min(100, m.stamina + Math.round(elapsed * 1.3)) };
+    }
+    if (next.pitCrew.trainingFocus === 'VELOCITA') {
+      return {
+        ...m,
+        speed: Math.min(20, m.speed + trainGain),
+        stamina: Math.max(35, m.stamina - Math.round(elapsed * 0.4)),
+      };
+    }
+    if (next.pitCrew.trainingFocus === 'AFFIDABILITA') {
+      return {
+        ...m,
+        consistency: Math.min(20, m.consistency + trainGain),
+        stamina: Math.max(35, m.stamina - Math.round(elapsed * 0.4)),
+      };
+    }
+    return { ...m, stamina: Math.min(100, m.stamina + Math.round(elapsed * 1.4)) };
+  });
+  next.pitCrewRoster = updatedRoster;
+
+  const activeCrew = updatedRoster.filter((m) => m.role !== 'RESERVE');
+  if (activeCrew.length > 0) {
+    const avgSpd = activeCrew.reduce((sum, m) => sum + m.speed, 0) / activeCrew.length;
+    const avgCons = activeCrew.reduce((sum, m) => sum + m.consistency, 0) / activeCrew.length;
+    const avgStam = Math.round(activeCrew.reduce((sum, m) => sum + m.stamina, 0) / activeCrew.length);
+    next.pitCrew.speedRating = Math.min(99, Math.max(20, Math.round(avgSpd * 4.7)));
+    next.pitCrew.consistencyRating = Math.min(99, Math.max(20, Math.round(avgCons * 4.7)));
+    next.pitCrew.stamina = avgStam;
   }
 
   // 5. Medical center boosts fitness slightly
@@ -386,6 +590,10 @@ export function createRaceWeekendSetup(state: CareerState): RaceWeekendSetupStat
   };
 
   const simBonus = (getBuildingLevel(state, 'simulatore') - 1) * 2;
+  const raceEngineers = state.staff.filter((s) => s.teamId === state.playerTeamId && s.role === 'RACE_ENGINEER');
+  const re1SetupBonus = raceEngineers[0] ? Math.max(-2, Math.round((raceEngineers[0].skillSetup - 8) * 0.6)) : 0;
+  const re2SetupBonus = raceEngineers[1] ? Math.max(-2, Math.round((raceEngineers[1].skillSetup - 8) * 0.6)) : 0;
+
   const initial1: CarSetup = { downforce: 50, gearRatio: 50, suspension: 50 };
   const initial2: CarSetup = { downforce: 52, gearRatio: 48, suspension: 52 };
 
@@ -410,6 +618,9 @@ export function createRaceWeekendSetup(state: CareerState): RaceWeekendSetupStat
       state.teams.find((t) => t.id === d.teamId)?.tier === team.tier
   );
 
+  const feel1 = calculateSetupFeeling(initial1, ideal1, simBonus + re1SetupBonus);
+  const feel2 = calculateSetupFeeling(initial2, ideal2, simBonus + re2SetupBonus);
+
   return {
     circuitId: circuit.id,
     forecast,
@@ -419,10 +630,10 @@ export function createRaceWeekendSetup(state: CareerState): RaceWeekendSetupStat
     driver2Setup: initial2,
     driver1Ideal: ideal1,
     driver2Ideal: ideal2,
-    driver1Knowledge: calculateSetupFeeling(initial1, ideal1, simBonus),
-    driver2Knowledge: calculateSetupFeeling(initial2, ideal2, simBonus),
-    driver1FeedbackText: generateSetupFeedback(initial1, ideal1, calculateSetupFeeling(initial1, ideal1, simBonus)),
-    driver2FeedbackText: generateSetupFeedback(initial2, ideal2, calculateSetupFeeling(initial2, ideal2, simBonus)),
+    driver1Knowledge: feel1,
+    driver2Knowledge: feel2,
+    driver1FeedbackText: generateSetupFeedback(initial1, ideal1, feel1),
+    driver2FeedbackText: generateSetupFeedback(initial2, ideal2, feel2),
     gridOrder: tierDrivers.slice(0, 20).map((d) => d.id),
     qualifyingTimes: {},
   };
@@ -462,9 +673,14 @@ export function simulateQualifyingGrid(state: CareerState, weekend: RaceWeekendS
     times[d.id] = Number(lapSec.toFixed(3));
   });
 
-  const sortedIds = [...starters]
+  let sortedIds = [...starters]
     .sort((a, b) => (times[a.id] ?? 999) - (times[b.id] ?? 999))
     .map((d) => d.id);
+
+  // Apply GMA Reverse Grid Top 8 if passed for this series
+  if (isGmaRuleActive(state, 'REVERSE_GRID_TOP_8', team.tier) && sortedIds.length >= 8) {
+    sortedIds = [...sortedIds.slice(0, 8).reverse(), ...sortedIds.slice(8)];
+  }
 
   return {
     ...weekend,
@@ -519,8 +735,12 @@ export function applyPostRaceResults(
     sortedResults.sort((a, b) => a.position - b.position);
   }
 
-  // Fastest lap bonus if GMA rule passed
-  const fastestRule = next.gmaRules.find((r) => r.id === 'gma_1' && r.status === 'PASSED');
+  // Fastest lap & double points finale GMA rules
+  const fastestRule = isGmaRuleActive(next, 'FASTEST_LAP', playerTeam.tier);
+  const seasonCalendarLen = next.calendars[playerTeam.tier].length;
+  const isSeasonFinale = next.currentRoundIndex + 1 >= seasonCalendarLen;
+  const pointsMult = isSeasonFinale && isGmaRuleActive(next, 'DOUBLE_POINTS_FINALE', playerTeam.tier) ? 2 : 1;
+
   let fastestDriverId: string | null = null;
   let bestLap = 9999;
   sortedResults.forEach((c) => {
@@ -538,8 +758,9 @@ export function applyPostRaceResults(
 
   sortedResults.forEach((car, idx) => {
     const pos = idx + 1;
-    const pts = (!car.retired && pos <= 10 ? POINTS_TABLE[pos - 1] : 0) +
-      (fastestRule && car.driverId === fastestDriverId && pos <= 10 ? 1 : 0);
+    const basePts = !car.retired && pos <= 10 ? POINTS_TABLE[pos - 1] : 0;
+    const flBonus = fastestRule && car.driverId === fastestDriverId && !car.retired && pos <= 10 ? 1 : 0;
+    const pts = basePts * pointsMult + flBonus;
 
     const drv = next.drivers.find((d) => d.id === car.driverId);
     const tm = next.teams.find((t) => t.id === car.teamId);
@@ -573,6 +794,11 @@ export function applyPostRaceResults(
     const tierDrivers = next.drivers.filter(
       (d) => (d.role === 'STARTER_1' || d.role === 'STARTER_2') && tierTeams.some((t) => t.id === d.teamId)
     );
+    const otherFinaleMult =
+      next.currentRoundIndex + 1 >= next.calendars[tier].length &&
+      isGmaRuleActive(next, 'DOUBLE_POINTS_FINALE', tier)
+        ? 2
+        : 1;
     const scored = tierDrivers
       .map((d) => {
         const tm = tierTeams.find((t) => t.id === d.teamId)!;
@@ -583,13 +809,49 @@ export function applyPostRaceResults(
       .sort((a, b) => b.score - a.score);
 
     scored.forEach((entry, idx) => {
-      const pts = idx < 10 ? POINTS_TABLE[idx] : 0;
+      const pts = (idx < 10 ? POINTS_TABLE[idx] : 0) * otherFinaleMult;
       entry.driver.seasonPoints += pts;
       entry.team.seasonPoints += pts;
     });
   });
 
-  // Finances settlement
+  // AI Team Active In-Season Development (all 29 AI teams invest budget & HQ in car upgrades)
+  const tierCap: Record<SeriesTier, number> = {
+    [SeriesTier.ERS]: 58,
+    [SeriesTier.APSC]: 74,
+    [SeriesTier.WMC]: 96,
+  };
+  const partKeys = Object.values(PartType);
+  next.teams = next.teams.map((tm) => {
+    if (tm.id === next.playerTeamId) return tm;
+    const tierNet =
+      tm.tier === SeriesTier.WMC ? 520000 : tm.tier === SeriesTier.APSC ? 220000 : 110000;
+    const nextBudget = tm.budget + tierNet;
+    const upgradedStats = { ...tm.carBaseStats };
+    const cap = tierCap[tm.tier];
+    const targetPart = partKeys[Math.floor(Math.random() * partKeys.length)];
+    const devRate =
+      (tm.tier === SeriesTier.WMC ? 0.42 : tm.tier === SeriesTier.APSC ? 0.46 : 0.44) +
+      tm.hqLevelAvg * 0.06;
+    if (nextBudget > 3100000) {
+      upgradedStats[targetPart] = Math.min(
+        cap,
+        Number((upgradedStats[targetPart] + devRate * (0.6 + Math.random() * 0.5)).toFixed(1))
+      );
+    }
+    const nextHqAvg =
+      nextBudget > 5500000 && Math.random() < 0.14
+        ? Math.min(5, Number((tm.hqLevelAvg + 0.1).toFixed(2)))
+        : tm.hqLevelAvg;
+    return {
+      ...tm,
+      budget: Math.max(800000, nextBudget - (nextBudget > 3100000 ? 180000 : 0)),
+      carBaseStats: upgradedStats,
+      hqLevelAvg: nextHqAvg,
+    };
+  });
+
+  // Finances settlement (scaled realistically by category & Hospitality)
   const bestPlayerPos = Math.min(p1Pos, p2Pos);
   let sponsorFixedIncome = 0;
   let sponsorBonusIncome = 0;
@@ -604,9 +866,15 @@ export function applyPostRaceResults(
     })
     .filter((sp) => sp.racesRemaining > 0);
 
-  const tourBoxIncome = getBuildingLevel(next, 'tourBox') * 140000;
-  const tierPrizeBase = playerTeam.tier === SeriesTier.WMC ? 1500000 : playerTeam.tier === SeriesTier.APSC ? 850000 : 450000;
-  const positionPrize = Math.max(150000, tierPrizeBase - (bestPlayerPos - 1) * (tierPrizeBase * 0.04));
+  const tourBoxIncome = getBuildingLevel(next, 'tourBox') * 75000;
+  const tierPrizeBase =
+    playerTeam.tier === SeriesTier.WMC ? 1950000 : playerTeam.tier === SeriesTier.APSC ? 950000 : 390000;
+  const tierPrizeFloor =
+    playerTeam.tier === SeriesTier.WMC ? 650000 : playerTeam.tier === SeriesTier.APSC ? 320000 : 140000;
+  const positionPrize = Math.max(
+    tierPrizeFloor,
+    Math.round(tierPrizeBase - (bestPlayerPos - 1) * (tierPrizeBase * 0.036))
+  );
   const totalIncome = Math.round(sponsorFixedIncome + sponsorBonusIncome + tourBoxIncome + positionPrize);
 
   const fin = calculateWeeklyFinancePreview(next);
@@ -622,11 +890,30 @@ export function applyPostRaceResults(
     Math.min(100, next.teams[pTeamIdx].chairmanConfidence + confDelta)
   );
 
-  // Part wear and contract countdown
+  // Sync part wear from real race telemetry (or standard wear fallback) & drain Pit Crew stamina
   next.parts = next.parts.map((p) => {
     if (p.equippedOn === null) return p;
-    return { ...p, reliability: Math.max(20, p.reliability - (8 + Math.floor(Math.random() * 7))) };
+    const raceCar = sortedResults.find((c) => c.isPlayer && c.playerSlot === p.equippedOn);
+    const endHealth = raceCar?.partHealth?.[p.type];
+    if (typeof endHealth === 'number' && Number.isFinite(endHealth)) {
+      return { ...p, reliability: Math.max(22, Math.min(100, Math.round(endHealth))) };
+    }
+    return { ...p, reliability: Math.max(22, p.reliability - (8 + Math.floor(Math.random() * 7))) };
   });
+
+  if (next.pitCrewRoster && next.pitCrewRoster.length > 0) {
+    next.pitCrewRoster = next.pitCrewRoster.map((m) =>
+      m.role === 'RESERVE'
+        ? { ...m, stamina: Math.min(100, m.stamina + 4) }
+        : { ...m, stamina: Math.max(35, m.stamina - 7) }
+    );
+    const activeCrew = next.pitCrewRoster.filter((m) => m.role !== 'RESERVE');
+    if (activeCrew.length > 0) {
+      next.pitCrew.stamina = Math.round(activeCrew.reduce((sum, m) => sum + m.stamina, 0) / activeCrew.length);
+    }
+  } else {
+    next.pitCrew.stamina = Math.max(35, next.pitCrew.stamina - 7);
+  }
 
   next.drivers = next.drivers.map((d) => {
     if (d.teamId !== next.playerTeamId) return d;
@@ -675,45 +962,204 @@ export function applyPostRaceResults(
     });
   }
 
-  // Advance round or handle End-of-Season Promotion/Relegation!
-  const seasonCalendarLen = next.calendars[playerTeam.tier].length;
-  if (next.currentRoundIndex + 1 >= seasonCalendarLen) {
-    // End of Season! Process Promotions & Relegations
+  // Advance round or handle End-of-Season Promotion/Relegation & Chassis Compression!
+  if (isSeasonFinale) {
     const wmcStandings = next.teams.filter((t) => t.tier === SeriesTier.WMC).sort((a, b) => b.seasonPoints - a.seasonPoints);
     const apscStandings = next.teams.filter((t) => t.tier === SeriesTier.APSC).sort((a, b) => b.seasonPoints - a.seasonPoints);
     const ersStandings = next.teams.filter((t) => t.tier === SeriesTier.ERS).sort((a, b) => b.seasonPoints - a.seasonPoints);
+
+    const playerStandingsList =
+      playerTeam.tier === SeriesTier.WMC
+        ? wmcStandings
+        : playerTeam.tier === SeriesTier.APSC
+          ? apscStandings
+          : ersStandings;
+    const playerStandingPos = Math.max(1, playerStandingsList.findIndex((t) => t.id === next.playerTeamId) + 1);
 
     const wmcLast = wmcStandings[wmcStandings.length - 1];
     const apscFirst = apscStandings[0];
     const apscLast = apscStandings[apscStandings.length - 1];
     const ersFirst = ersStandings[0];
 
+    const promotedIds = new Set<string>();
+    const relegatedIds = new Set<string>();
+
     if (wmcLast && apscFirst) {
       wmcLast.tier = SeriesTier.APSC;
       apscFirst.tier = SeriesTier.WMC;
+      relegatedIds.add(wmcLast.id);
+      promotedIds.add(apscFirst.id);
     }
     if (apscLast && ersFirst) {
       apscLast.tier = SeriesTier.ERS;
       ersFirst.tier = SeriesTier.APSC;
+      relegatedIds.add(apscLast.id);
+      promotedIds.add(ersFirst.id);
     }
 
-    const seasonBonus = playerTeam.tier === SeriesTier.WMC ? 8500000 : playerTeam.tier === SeriesTier.APSC ? 4200000 : 2100000;
+    // End-of-season Constructor Prize scaled by tier & finishing position
+    const topSeasonBonus =
+      playerTeam.tier === SeriesTier.WMC ? 9000000 : playerTeam.tier === SeriesTier.APSC ? 4500000 : 2200000;
+    const minSeasonBonus =
+      playerTeam.tier === SeriesTier.WMC ? 3800000 : playerTeam.tier === SeriesTier.APSC ? 1800000 : 900000;
+    const seasonBonus = Math.max(
+      minSeasonBonus,
+      Math.round(topSeasonBonus - (playerStandingPos - 1) * ((topSeasonBonus - minSeasonBonus) / 9))
+    );
     next.teams[pTeamIdx].budget += seasonBonus;
 
-    // Reset points for new season
+    // Classic MM Chassis Reset / Compression for next season across ALL 30 teams
+    const tierBaseRating: Record<SeriesTier, number> = {
+      [SeriesTier.ERS]: 40,
+      [SeriesTier.APSC]: 56,
+      [SeriesTier.WMC]: 74,
+    };
+    const tierRange: Record<SeriesTier, [number, number]> = {
+      [SeriesTier.ERS]: [35, 58],
+      [SeriesTier.APSC]: [50, 72],
+      [SeriesTier.WMC]: [69, 94],
+    };
+
+    next.teams.forEach((tm) => {
+      const baseTarget = tierBaseRating[tm.tier];
+      const [minR, maxR] = tierRange[tm.tier];
+      const hqBonus = Math.max(0, (tm.hqLevelAvg - 1) * 1.4);
+
+      partKeys.forEach((pt) => {
+        const oldVal = tm.carBaseStats[pt] ?? baseTarget;
+        let compressed = baseTarget + (oldVal - baseTarget) * 0.45 + hqBonus;
+        if (promotedIds.has(tm.id)) {
+          compressed = minR + 2 + Math.random() * 3;
+        } else if (relegatedIds.has(tm.id)) {
+          compressed = maxR - 6 + Math.random() * 3;
+        }
+        tm.carBaseStats[pt] = Math.round(Math.max(minR, Math.min(maxR, compressed)));
+      });
+
+      if (promotedIds.has(tm.id)) tm.seasonTargetPos = 9;
+      else if (relegatedIds.has(tm.id)) tm.seasonTargetPos = 2;
+      tm.gmaVotePoints = tm.tier === SeriesTier.WMC ? 3 : tm.tier === SeriesTier.APSC ? 2 : 1;
+    });
+
+    // Compress Player Chassis into fresh Spec-Base next-season parts keeping HQ & Chief Engineer permanent gains
+    const newPlayerTier = next.teams[pTeamIdx].tier;
+    const [pMinR, pMaxR] = tierRange[newPlayerTier];
+    const chiefEng = next.staff.find((s) => s.teamId === next.playerTeamId && s.role === 'CHIEF_ENGINEER');
+    const chiefSkillBonus = chiefEng ? Math.max(0, (chiefEng.skillDesign - 7) * 4.5) : 0;
+    const windLv = getBuildingLevel(next, 'galleriaVento');
+    const telLv = getBuildingLevel(next, 'centroTelemetria');
+    const testLv = getBuildingLevel(next, 'pistaTest');
+    const designLv = getBuildingLevel(next, 'centroDesign');
+    const factoryLv = getBuildingLevel(next, 'fabbrica');
+
+    const newSeasonParts: CarPart[] = [];
+    partKeys.forEach((pt) => {
+      const existingOfType = next.parts.filter((p) => p.type === pt);
+      const prevBest = existingOfType.length > 0 ? Math.max(...existingOfType.map((p) => p.performance)) : 450;
+      const tierAnchor = tierBaseRating[newPlayerTier] * 10;
+      const hqPartBonus =
+        pt === PartType.ALETTONE_ANT || pt === PartType.ALETTONE_POST
+          ? (windLv - 1) * 18
+          : pt === PartType.MOTORE || pt === PartType.CAMBIO
+            ? (telLv - 1) * 18
+            : (testLv - 1) * 15;
+      const designFloorBonus = (designLv - 1) * 18 + (factoryLv - 1) * 14;
+      const carryRetention = prevBest >= tierAnchor ? 0.58 : 0.42;
+
+      let compressedPerf = Math.round(
+        Math.max(prevBest * 0.88, tierAnchor + (prevBest - tierAnchor) * carryRetention) +
+          hqPartBonus +
+          designFloorBonus +
+          chiefSkillBonus
+      );
+      if (promotedIds.has(next.playerTeamId)) {
+        compressedPerf = Math.max(compressedPerf, pMinR * 10 + 30);
+      }
+      compressedPerf = Math.max(pMinR * 10, Math.min(pMaxR * 10, compressedPerf));
+      const car2Perf = Math.max(pMinR * 10 - 15, compressedPerf - 14);
+      const label = getPartLabel(pt);
+
+      newSeasonParts.push({
+        id: `part_s${next.season + 1}_${pt}_1`,
+        type: pt,
+        name: `${label} Telaio S${next.season + 1} A`,
+        specLevel: 1,
+        performance: compressedPerf,
+        maxPerformance: compressedPerf + 45,
+        reliability: 68,
+        isIllegal: false,
+        illegalRisk: 0,
+        equippedOn: 1,
+        upgradeTarget: null,
+        assignedMechanics: 0,
+      });
+      newSeasonParts.push({
+        id: `part_s${next.season + 1}_${pt}_2`,
+        type: pt,
+        name: `${label} Telaio S${next.season + 1} B`,
+        specLevel: 1,
+        performance: car2Perf,
+        maxPerformance: car2Perf + 40,
+        reliability: 72,
+        isIllegal: false,
+        illegalRisk: 0,
+        equippedOn: 2,
+        upgradeTarget: null,
+        assignedMechanics: 0,
+      });
+    });
+    next.parts = newSeasonParts;
+    next.activeDesignJob = null;
+
+    // Driver attribute natural multi-season evolution
+    next.drivers.forEach((d) => {
+      if (d.age <= 24) {
+        if (d.attributes.curva < d.potential) d.attributes.curva = Math.min(20, d.attributes.curva + 1);
+        if (d.attributes.sorpasso < d.potential) d.attributes.sorpasso = Math.min(20, d.attributes.sorpasso + 1);
+      } else if (d.age >= 35) {
+        d.attributes.formaFisica = Math.max(6, d.attributes.formaFisica - 1);
+      }
+      d.age += 1;
+      d.seasonPoints = 0;
+    });
+
+    // Reset team season points & advance calendar
     next.teams.forEach((t) => (t.seasonPoints = 0));
-    next.drivers.forEach((d) => (d.seasonPoints = 0));
     next.season += 1;
     next.currentRoundIndex = 0;
     next.day = 1;
     next.pendingPreSeasonSetup = true;
 
-    // Resolve open GMA proposals
-    next.gmaRules = next.gmaRules.map((r) => {
+    // Resolve open GMA proposals and generate 3 NEW GMA proposals for the upcoming season!
+    const resolvedRules = next.gmaRules.map((r) => {
       if (r.status !== 'PROPOSED') return r;
       const passed = r.votesFor > r.votesAgainst;
-      return { ...r, status: passed ? 'PASSED' : 'REJECTED' };
+      return { ...r, status: passed ? ('PASSED' as const) : ('REJECTED' as const) };
     });
+
+    const activePassedByKey = new Map<string, GMARule>();
+    resolvedRules
+      .filter((r) => r.status === 'PASSED' && r.ruleKey)
+      .forEach((r) => activePassedByKey.set(r.ruleKey!, r));
+
+    const inactiveTemplates = SEASONAL_GMA_TEMPLATES.filter(
+      (tmpl) => !tmpl.ruleKey || !activePassedByKey.has(tmpl.ruleKey)
+    );
+    const pool = inactiveTemplates.length >= 3 ? inactiveTemplates : SEASONAL_GMA_TEMPLATES;
+    const freshProposals: GMARule[] = [];
+    for (let k = 0; k < 3; k++) {
+      const tmpl = pool[(next.season * 3 + k) % pool.length];
+      freshProposals.push({
+        id: `gma_s${next.season}_${k + 1}`,
+        ...tmpl,
+        targetSeries: k === 0 ? newPlayerTier : 'ALL',
+        status: 'PROPOSED',
+        votesFor: 2 + ((next.season + k) % 4),
+        votesAgainst: 2 + ((next.season + k + 1) % 3),
+        playerVoted: null,
+      });
+    }
+    next.gmaRules = [...Array.from(activePassedByKey.values()), ...freshProposals];
 
     next.inbox.unshift({
       id: `mail_newseason_${next.season}`,
@@ -721,10 +1167,10 @@ export function applyPostRaceResults(
       role: 'Fine Stagione',
       category: 'PRESIDENTE',
       subject: `Stagione ${next.season} al via! Serie attuale: ${next.teams[pTeamIdx].tier}`,
-      body: `La stagione precedente si è conclusa con un premio costruttori di ${formatMoney(seasonBonus)}. Promozioni e retrocessioni tra WMC, APSC ed ERS sono state applicate.`,
+      body: `La stagione si è chiusa al ${playerStandingPos}° posto con un premio costruttori di ${formatMoney(seasonBonus)}. Nuovo telaio compresso in base a HQ e Ingegnere Capo; 3 nuove proposte GMA aperte al voto.`,
       day: 1,
       read: false,
-      actionLabel: 'Classifiche Campionati',
+      actionLabel: 'Classifiche & GMA',
       actionSection: NavSection.CHAMPIONSHIP,
     });
   } else {
@@ -734,6 +1180,103 @@ export function applyPostRaceResults(
   next.activeRaceWeekend = null;
   next.inbox = next.inbox.slice(0, 35);
   return next;
+}
+
+export function getPitCrewRoster(state: CareerState): PitCrewMember[] {
+  if (state.pitCrewRoster && state.pitCrewRoster.length >= 8) {
+    return state.pitCrewRoster;
+  }
+  const team = getPlayerTeam(state);
+  return createInitialPitCrewRoster(team.tier);
+}
+
+export function calculatePitStopMetrics(state: CareerState) {
+  const roster = getPitCrewRoster(state);
+  const active = roster.filter((m) => m.role !== 'RESERVE');
+  const rosterSpeed =
+    active.length > 0 ? active.reduce((s, m) => s + m.speed, 0) / active.length : 12;
+  const rosterCons =
+    active.length > 0 ? active.reduce((s, m) => s + m.consistency, 0) / active.length : 12;
+  const avgStamina =
+    active.length > 0
+      ? Math.round(active.reduce((s, m) => s + m.stamina, 0) / active.length)
+      : state.pitCrew.stamina;
+
+  const raceEngineers = state.staff.filter(
+    (s) => s.teamId === state.playerTeamId && s.role === 'RACE_ENGINEER'
+  );
+  const avgReStrategy =
+    raceEngineers.length > 0
+      ? raceEngineers.reduce((sum, s) => sum + s.skillStrategy, 0) / raceEngineers.length
+      : 10;
+  const strategySkillBonus = (avgReStrategy - 10) * 0.025;
+  const strategyErrorBonus = (avgReStrategy - 10) * 0.35;
+
+  const speedCombined = Math.round(state.pitCrew.speedRating * 0.55 + rosterSpeed * 2.25);
+  const consCombined = Math.round(state.pitCrew.consistencyRating * 0.55 + rosterCons * 2.25);
+
+  const fatiguePenalty = avgStamina < 65 ? (65 - avgStamina) * 0.015 : 0;
+  const strategySpeedMod =
+    state.pitCrew.strategyMode === 'AGGRESSIVO'
+      ? -0.28
+      : state.pitCrew.strategyMode === 'PRUDENTE'
+        ? 0.32
+        : 0;
+  const estStopTime = Math.max(
+    1.85,
+    3.95 - (speedCombined / 100) * 1.5 + strategySpeedMod + fatiguePenalty - strategySkillBonus
+  );
+
+  const strategyRiskMod =
+    state.pitCrew.strategyMode === 'AGGRESSIVO'
+      ? 6
+      : state.pitCrew.strategyMode === 'PRUDENTE'
+        ? -3
+        : 0;
+  const baseErrorPct = Math.max(1, Math.round((100 - consCombined) * 0.22));
+  const estErrorPct = Math.max(
+    1,
+    Math.min(35, Math.round(baseErrorPct + strategyRiskMod + (avgStamina < 55 ? 5 : 0) - strategyErrorBonus))
+  );
+
+  return {
+    estStopTime: estStopTime.toFixed(2),
+    estErrorPct,
+    speedCombined: Math.min(100, speedCombined),
+    consCombined: Math.min(100, consCombined),
+    avgStamina,
+  };
+}
+
+export interface CarRadarStats {
+  velMax: number;
+  accelerazione: number;
+  frenata: number;
+  curveLente: number;
+  curveMedie: number;
+  curveVeloci: number;
+}
+
+export function getCarRadarStats(state: CareerState, slot: 1 | 2): CarRadarStats {
+  const byType = (t: PartType) =>
+    state.parts.find((p) => p.type === t && p.equippedOn === slot)?.performance ?? 500;
+  const norm = (val: number) => Math.max(25, Math.min(100, Math.round(val / 10.5)));
+
+  const motore = byType(PartType.MOTORE);
+  const cambio = byType(PartType.CAMBIO);
+  const freni = byType(PartType.FRENI);
+  const sosp = byType(PartType.SOSPENSIONI);
+  const alaAnt = byType(PartType.ALETTONE_ANT);
+  const alaPost = byType(PartType.ALETTONE_POST);
+
+  return {
+    velMax: norm(motore * 0.72 + alaPost * 0.28),
+    accelerazione: norm(cambio * 0.65 + motore * 0.35),
+    frenata: norm(freni * 0.75 + sosp * 0.25),
+    curveLente: norm(alaAnt * 0.55 + sosp * 0.45),
+    curveMedie: norm(sosp * 0.4 + alaAnt * 0.3 + alaPost * 0.3),
+    curveVeloci: norm(alaPost * 0.55 + alaAnt * 0.25 + motore * 0.2),
+  };
 }
 
 export { createNewCareer };
