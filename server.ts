@@ -113,6 +113,23 @@ const isProd = process.env.NODE_ENV === 'production';
 async function startServer() {
   const app = express();
 
+  // Serve compressed local 3D .glb circuits directly with binary MIME type (zero CORS, instant load!)
+  const modelsDir = isProd
+    ? path.resolve(__dirname, 'dist', 'models')
+    : path.resolve(__dirname, 'public', 'models');
+  app.use(
+    '/models',
+    express.static(modelsDir, {
+      maxAge: '365d',
+      immutable: true,
+      setHeaders: (res, filePath) => {
+        if (filePath.toLowerCase().endsWith('.glb')) {
+          res.setHeader('Content-Type', 'model/gltf-binary');
+        }
+      },
+    })
+  );
+
   // Lists all .glb assets dynamically from the official v1.0-tracks GitHub Release (10-min cache)
   app.get('/api/tracks-manifest', async (_req: Request, res: Response) => {
     try {

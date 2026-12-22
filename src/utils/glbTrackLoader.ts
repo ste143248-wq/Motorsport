@@ -39,8 +39,8 @@ export interface LoadedGlbTrack {
   dispose: () => void;
 }
 
-const CACHE_NAME = 'motorsport-tracks-v1';
-const DRACO_DECODER_PATH = 'https://www.gstatic.com/draco/versioned/decoders/1.5.6/';
+const CACHE_NAME = 'motorsport-tracks-v2';
+const DRACO_DECODER_PATH = 'https://www.gstatic.com/draco/versioned/decoders/1.5.7/';
 
 // Reusable zero-GC raycast helpers
 const _down = new THREE.Vector3(0, -1, 0);
@@ -57,6 +57,8 @@ function getDracoLoader(): DRACOLoader {
   if (!sharedDracoLoader) {
     sharedDracoLoader = new DRACOLoader();
     sharedDracoLoader.setDecoderPath(DRACO_DECODER_PATH);
+    sharedDracoLoader.setWorkerLimit(2);
+    sharedDracoLoader.preload();
   }
   return sharedDracoLoader;
 }
@@ -194,7 +196,7 @@ async function fetchGlbWithCache(
   signal: AbortSignal,
   onStatus: (s: GlbLoadStatus) => void
 ): Promise<{ buffer: ArrayBuffer; fromCache: boolean }> {
-  const cacheKey = def.directUrl;
+  const cacheKey = def.localUrl;
   onStatus({
     phase: 'CHECKING_CACHE',
     trackLabel: def.label,
@@ -229,8 +231,10 @@ async function fetchGlbWithCache(
     }
   }
 
-  // Cascade: same-origin proxy (zero CORS) -> corsproxy.io -> allorigins.win -> direct GitHub Release URL
+  // Load compressed local model first (./models/<key>.glb -> zero CORS!), keeping remote fallbacks only if missing
   const candidateUrls: string[] = [
+    def.localUrl,
+    `/models/${def.key}.glb`,
     def.proxyUrl,
     ...buildCorsFallbackUrls(def.directUrl),
   ];
