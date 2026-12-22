@@ -10,6 +10,7 @@ import {
 } from '../../types/game';
 import { buildFormulaCar, BuiltCarHandle } from '../../utils/carMeshBuilder';
 import {
+  BASE_LAP_SECONDS,
   RaceSimulationContext,
   stepRaceSimulationTick,
 } from '../../utils/raceSimulation';
@@ -556,6 +557,8 @@ const _currentLook = new THREE.Vector3(0, 0, 147);
 const _occRaycaster = new THREE.Raycaster();
 const _occDir = new THREE.Vector3();
 const _occTarget = new THREE.Vector3();
+const _prevTan = new THREE.Vector3();
+const _nextTan = new THREE.Vector3();
 
 export default function RaceCircuit3D({
   circuit,
@@ -639,7 +642,7 @@ export default function RaceCircuit3D({
       ? 1
       : graphicsQuality === 'MEDIUM'
         ? Math.min(window.devicePixelRatio, 1.25)
-        : Math.min(window.devicePixelRatio, 2);
+        : Math.min(window.devicePixelRatio, 1.85);
     refs.renderer.setPixelRatio(dpr);
     const shadowsEnabled = !refs.isSoftwareGl && graphicsQuality !== 'LOW';
     refs.renderer.shadowMap.enabled = shadowsEnabled;
@@ -673,7 +676,7 @@ export default function RaceCircuit3D({
     refs.sunLight.color.set(pal.sunCol);
     refs.sunLight.intensity = pal.sunInt;
     refs.hemiLight.intensity = pal.hemiInt;
-    refs.renderer.toneMappingExposure = pal.exposure;
+    refs.renderer.toneMappingExposure = 1.15;
 
     const glossy = isWet || biome === 'NIGHT';
     refs.asphaltMat.map = isWet ? refs.wetTex : refs.dryTex;
@@ -704,7 +707,7 @@ export default function RaceCircuit3D({
       ? 1
       : qInit === 'MEDIUM'
         ? Math.min(window.devicePixelRatio, 1.25)
-        : Math.min(window.devicePixelRatio, 2);
+        : Math.min(window.devicePixelRatio, 1.85);
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isLowInit,
@@ -712,7 +715,7 @@ export default function RaceCircuit3D({
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = pal.exposure;
+    renderer.toneMappingExposure = 1.15;
     renderer.setPixelRatio(dprInit);
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = !isLowInit;
@@ -1333,6 +1336,10 @@ export default function RaceCircuit3D({
 
     initialCars.forEach((c) => {
       const handle = buildFormulaCar(c.livery, c.teamShortCode, c.compound, maxAniso, CAR_SCALE);
+      // Prevent any car mesh from popping/disappearing near viewport edges
+      handle.group.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) obj.frustumCulled = false;
+      });
       scene.add(handle.group);
       carHandles.set(c.driverId, handle);
       carCompounds.set(c.driverId, c.compound);
@@ -1357,6 +1364,9 @@ export default function RaceCircuit3D({
       maxAniso,
       CAR_SCALE * 1.08
     );
+    scHandle.group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) obj.frustumCulled = false;
+    });
     scHandle.group.visible = false;
     scene.add(scHandle.group);
 
@@ -1393,7 +1403,6 @@ export default function RaceCircuit3D({
     }
     const fadedMeshes = new Set<THREE.Mesh>();
     const savedTreeMatState = new Map<THREE.Mesh, SavedMatState[]>();
-    let lastOcclusionCheckMs = 0;
 
     const restoreFadedTrees = () => {
       fadedMeshes.forEach((mesh) => {
@@ -1520,10 +1529,19 @@ export default function RaceCircuit3D({
         const simCtx = simCtxRef.current;
         let lastTickOut: ReturnType<typeof stepRaceSimulationTick> | null = null;
 
+        const getCornerBrakeFactor = (rawProgress: number): number => {
+          const tPrev = (((rawProgress - 0.012) % 1) + 1) % 1;
+          const tNext = (((rawProgress + 0.022) % 1) + 1) % 1;
+          activeCurve.getTangentAt(tPrev, _prevTan).normalize();
+          activeCurve.getTangentAt(tNext, _nextTan).normalize();
+          const straightness = THREE.MathUtils.clamp(_prevTan.dot(_nextTan), 0, 1);
+          return 0.56 + 0.5 * Math.pow(straightness, 1.35);
+        };
+
         for (let s = 0; s < subSteps; s++) {
           if (simCtx.scLapsRemaining > 0) {
             safetyCarProgressRef.current =
-              (safetyCarProgressRef.current + (stepDt / 22.0) * 0.68) % 1;
+              (safetyCarProgressRef.current + (stepDt / BASE_LAP_SECONDS) * 0.68) % 1;
           }
           lastTickOut = stepRaceSimulationTick(
             carsRef.current,
@@ -1532,7 +1550,8 @@ export default function RaceCircuit3D({
             simCtx,
             stepDt,
             now,
-            true
+            true,
+            getCornerBrakeFactor
           );
           carsRef.current = lastTickOut.sortedCars;
 
@@ -1600,8 +1619,8 @@ export default function RaceCircuit3D({
             activeCurve.getTangentAt(pNorm, _tan).normalize();
             _side.crossVectors(_up, _tan).normalize();
             _carPos.copy(_pt).addScaledVector(_side, 10.5);
-            const ry = activeGlb.sampleGroundY(_carPos.x, _carPos.z, _pt.y);
-            _carPos.y = ry + 0.06;
+            const ry = activeGlb.sampleGroundYNear(_carPos.x, _pt.y, _carPos.z, _pt.y);
+            _carPos.y = ry + 0.16;
           } else {
             const pNorm =
               car.pitPhase === 'ENTERING' ? 0.22 : car.pitPhase === 'STOPPED' ? 0.5 : 0.78;
@@ -1628,21 +1647,26 @@ export default function RaceCircuit3D({
           _carPos.copy(_pt).addScaledVector(_side, lateral);
 
           if (activeGlb) {
-            // Downward THREE.Raycaster grounding: player cars every frame, AI cars round-robin for locked 60 FPS
-            let targetY = carGroundYCache.get(car.driverId) ?? _pt.y;
+            // Close-range vertical raycaster (y + 2.2 -> down, far = 5.0, normal.y > 0.7) at y_asfalto + 0.16
+            // Prevents cars sinking under Spa/Imola/Suzuka elevation changes or snapping onto overhead bridges/trees
+            let targetY = carGroundYCache.get(car.driverId) ?? (_pt.y + 0.16);
             const shouldRaycast =
               car.isPlayer ||
               graphicsQualityRef.current === 'HIGH' ||
-              (idx % 4 === frameCounter % 4);
+              (idx % 3 === frameCounter % 3);
             if (shouldRaycast) {
-              const hitY = activeGlb.sampleGroundY(_carPos.x, _carPos.z, _pt.y);
-              targetY = hitY + 0.05;
+              const hitY = activeGlb.sampleGroundYNear(_carPos.x, _pt.y, _carPos.z, _pt.y);
+              targetY = hitY + 0.16;
               carGroundYCache.set(car.driverId, targetY);
             } else {
-              targetY = _pt.y;
+              targetY = _pt.y + 0.16;
             }
-            const prevY = handle.group.position.y || targetY;
-            _carPos.y = Math.abs(prevY - targetY) > 12 ? targetY : THREE.MathUtils.lerp(prevY, targetY, 0.35);
+            const prevY = handle.group.position.y;
+            const smoothY =
+              !Number.isFinite(prevY) || Math.abs(prevY - targetY) > 6
+                ? targetY
+                : THREE.MathUtils.lerp(prevY, targetY, 0.3);
+            _carPos.y = smoothY;
           } else {
             _carPos.y = Y_CARS;
           }
@@ -1652,7 +1676,7 @@ export default function RaceCircuit3D({
         _lookTarget.copy(_carPos).add(_tan);
         handle.group.lookAt(_lookTarget);
 
-        const spin = (car.speedKmh / 35) * frameDelta * Math.max(1, speed) * 8;
+        const spin = (car.speedKmh / 48) * frameDelta * Math.max(1, speed) * 4.5;
         for (let w = 0; w < handle.wheels.length; w++) {
           handle.wheels[w].rotation.x += spin;
         }
@@ -1680,7 +1704,9 @@ export default function RaceCircuit3D({
         const scT = ((safetyCarProgressRef.current % 1) + 1) % 1;
         activeCurve.getPointAt(scT, _pt);
         activeCurve.getTangentAt(scT, _tan).normalize();
-        const scY = activeGlb ? activeGlb.sampleGroundY(_pt.x, _pt.z, _pt.y) + 0.05 : Y_CARS;
+        const scY = activeGlb
+          ? activeGlb.sampleGroundYNear(_pt.x, _pt.y, _pt.z, _pt.y) + 0.16
+          : Y_CARS;
         scHandle.group.position.set(_pt.x, scY, _pt.z);
         _lookTarget.copy(_pt).add(_tan).setY(scY + _tan.y);
         scHandle.group.lookAt(_lookTarget);
@@ -1742,9 +1768,8 @@ export default function RaceCircuit3D({
       _currentLook.lerp(_lookTarget, dampAlpha);
       camera.lookAt(_currentLook);
 
-      // Fade any tree foliage meshes directly between the camera and the followed P1/P2 car (opacity = 0.25)
-      if (activeGlb && activeGlb.treeMeshes.length > 0 && now - lastOcclusionCheckMs >= 110) {
-        lastOcclusionCheckMs = now;
+      // Per-frame tree occlusion raycast: fade blocking crowns to opacity = 0.25 and restore to 1.0 immediately once clear
+      if (activeGlb && activeGlb.treeMeshes.length > 0) {
         restoreFadedTrees();
         if (followedCarPos && (effectiveMode === 'P1' || effectiveMode === 'P2' || effectiveMode === 'PIT_ZOOM')) {
           _occTarget.set(followedCarPos.x, followedCarPos.y + 1.2, followedCarPos.z);

@@ -3,6 +3,15 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { GITHUB_RELEASE_API_URL, GlbTrackDefinition } from '../data/glbTracks';
 import verifiedSplinesData from '../data/glbTrackSplines.json';
+import {
+  collectRoadAndTreeMeshes,
+  enforceOfficialDirection,
+  extractClosedLoopFromRoadMeshes,
+  getMeshMaterialNames,
+  readCachedSplineV4,
+  TARGET_SPLINE_POINTS,
+  writeCachedSplineV4,
+} from './trackSplineExtractor';
 
 interface VerifiedSplineEntry {
   scale: number;
@@ -15,7 +24,6 @@ interface VerifiedSplineEntry {
 }
 
 const VERIFIED_SPLINES = verifiedSplinesData as unknown as Record<string, VerifiedSplineEntry>;
-const SPLINE_STORAGE_PREFIX = 'mm_glb_spline_v3_';
 
 export type GraphicsQuality = 'HIGH' | 'MEDIUM' | 'LOW';
 
@@ -50,7 +58,9 @@ export interface LoadedGlbTrack {
   minRoadY: number;
   usedAutoLoop: boolean;
   fromCache: boolean;
+  direction: 'CW' | 'CCW';
   sampleGroundY: (x: number, z: number, fallbackY: number) => number;
+  sampleGroundYNear: (x: number, refY: number, z: number, fallbackY: number) => number;
   dispose: () => void;
 }
 
@@ -61,9 +71,8 @@ const DRACO_DECODER_PATH = 'https://www.gstatic.com/draco/versioned/decoders/1.5
 const _down = new THREE.Vector3(0, -1, 0);
 const _rayOrigin = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
-const _tmpV = new THREE.Vector3();
 const _tmpNormal = new THREE.Vector3();
-const _tmpBox = new THREE.Box3();
+const _hitNormalMat = new THREE.Matrix3();
 const _tmpSize = new THREE.Vector3();
 const _tmpCenter = new THREE.Vector3();
 
@@ -379,465 +388,6 @@ async function fetchGlbWithCache(
   throw lastError ?? new Error('Impossibile scaricare il circuito 3D');
 }
 
-function getMeshMaterialNames(mesh: THREE.Mesh): string[] {
-  const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-  return mats.map((m) => (m && 'name' in m ? String(m.name || '') : ''));
-}
-
-const TREE_NAME_PATTERN = /(tree|trees|foliage|leaf|leaves|bush|bushes|hedge|pine|pines|branch|palm|forest|shrub)/i;
-const ROAD_NAME_PATTERN = /(road|asphalt|apsh-shader|asph|track|tarmac|pista|groove)/i;
-
-/**
- * Samples average RGB (0..1) of a textured material via a tiny 16x16 offscreen canvas.
- * Falls back to material.color when no texture image is accessible.
- */
-function sampleMaterialAvgRgb(mat: THREE.Material | null | undefined): [number, number, number] {
-  const std = mat as THREE.MeshStandardMaterial | null | undefined;
-  const col = std?.color;
-  const br = col ? col.r : 1;
-  const bg = col ? col.g : 1;
-  const bb = col ? col.b : 1;
-
-  const img = std?.map?.image as CanvasImageSource | { width?: number; height?: number } | undefined;
-  if (img && typeof document !== 'undefined') {
-    const w = (img as { width?: number }).width ?? 0;
-    const h = (img as { height?: number }).height ?? 0;
-    if (w > 0 && h > 0) {
-      try {
-        const cv = document.createElement('canvas');
-        cv.width = 16;
-        cv.height = 16;
-        const ctx = cv.getContext('2d', { willReadFrequently: true });
-        if (ctx) {
-          ctx.drawImage(img as CanvasImageSource, 0, 0, 16, 16);
-          const data = ctx.getImageData(0, 0, 16, 16).data;
-          let sr = 0;
-          let sg = 0;
-          let sb = 0;
-          const n = 256;
-          for (let i = 0; i < data.length; i += 4) {
-            sr += data[i];
-            sg += data[i + 1];
-            sb += data[i + 2];
-          }
-          return [(sr / n / 255) * br, (sg / n / 255) * bg, (sb / n / 255) * bb];
-        }
-      } catch {
-        // Cross-origin or unsupported bitmap — fall through to base color
-      }
-    }
-  }
-  return [br, bg, bb];
-}
-
-function isDarkAsphaltColor(rgb: [number, number, number]): boolean {
-  const [r, g, b] = rgb;
-  // Strictly dark neutral gray/blue-black road color (rejects green grass/trees where g > r + 0.05)
-  const sat = Math.max(r, g, b) - Math.min(r, g, b);
-  return r < 0.38 && g < 0.38 && b < 0.38 && g <= r + 0.05 && sat < 0.12;
-}
-
-function collectRoadAndTreeMeshes(
-  root: THREE.Object3D,
-  def: GlbTrackDefinition,
-  verifiedRoadMats: string[] | null
-): { roadMeshes: THREE.Mesh[]; treeMeshes: THREE.Mesh[]; isStrictNamedRoad: boolean } {
-  const allMeshes: THREE.Mesh[] = [];
-  root.traverse((obj) => {
-    if ((obj as THREE.Mesh).isMesh) {
-      allMeshes.push(obj as THREE.Mesh);
-    }
-  });
-
-  // Collect tree/foliage meshes so the P1/P2 camera can fade blocking crowns to opacity = 0.25
-  const treeMeshes: THREE.Mesh[] = [];
-  for (const mesh of allMeshes) {
-    const matNames = getMeshMaterialNames(mesh);
-    const combined = `${mesh.name} ${matNames.join(' ')}`;
-    if (TREE_NAME_PATTERN.test(combined)) {
-      treeMeshes.push(mesh);
-    }
-  }
-
-  // Pass 0: Exact verified asphalt + racing-groove material list (100% locked onto real road triangles)
-  if (verifiedRoadMats && verifiedRoadMats.length > 0) {
-    const matSet = new Set(verifiedRoadMats);
-    const verifiedMatches = allMeshes.filter((mesh) => {
-      const matNames = getMeshMaterialNames(mesh);
-      return matNames.some((mn) => matSet.has(mn));
-    });
-    if (verifiedMatches.length > 0) {
-      return { roadMeshes: verifiedMatches, treeMeshes, isStrictNamedRoad: true };
-    }
-  }
-
-  // Pass 1: Strict named asphalt/road material or mesh match (includes Monza "apsh-shader" & racing "groove")
-  const strictMatches: THREE.Mesh[] = [];
-  for (const mesh of allMeshes) {
-    const matNames = getMeshMaterialNames(mesh);
-    const combined = `${mesh.name} ${matNames.join(' ')}`;
-    if (
-      (def.preferredRoadMaterialPattern.test(combined) || ROAD_NAME_PATTERN.test(combined)) &&
-      !def.excludedRoadMaterialPattern.test(combined) &&
-      !TREE_NAME_PATTERN.test(combined) &&
-      !/(grass|grs|sand|roof|stand|gstand|building|wall|fence|water|lake)/i.test(combined)
-    ) {
-      strictMatches.push(mesh);
-    }
-  }
-
-  if (strictMatches.length > 0) {
-    const filtered = strictMatches.filter((m) => {
-      _tmpBox.setFromObject(m);
-      _tmpBox.getSize(_tmpSize);
-      return Math.max(_tmpSize.x, _tmpSize.z) > 120;
-    });
-    return {
-      roadMeshes: filtered.length > 0 ? filtered : strictMatches,
-      treeMeshes,
-      isStrictNamedRoad: true,
-    };
-  }
-
-  // Pass 2: Flat horizontal meshes with verified dark-grey/black road texture RGB (rejects grass/trees/stands)
-  const colorMatched: THREE.Mesh[] = [];
-  const flatCandidates: { mesh: THREE.Mesh; areaScore: number }[] = [];
-
-  for (const mesh of allMeshes) {
-    const matNames = getMeshMaterialNames(mesh);
-    const combined = `${mesh.name} ${matNames.join(' ')}`;
-    if (TREE_NAME_PATTERN.test(combined) || /(grass|grs|sand|water|lake|gstand|building|roof)/i.test(combined)) {
-      continue;
-    }
-    const pos = mesh.geometry?.getAttribute('position');
-    if (!pos || pos.count < 80) continue;
-    _tmpBox.setFromObject(mesh);
-    _tmpBox.getSize(_tmpSize);
-    const maxSpan = Math.max(_tmpSize.x, _tmpSize.z);
-    if (maxSpan < 300 || maxSpan > 12000) continue;
-    if (_tmpSize.y / maxSpan > 0.14) continue;
-
-    // Check upward normals
-    const nrm = mesh.geometry.getAttribute('normal');
-    let upRatio = 1;
-    if (nrm && nrm.count > 0) {
-      const step = Math.max(1, Math.floor(nrm.count / 120));
-      let upCount = 0;
-      let total = 0;
-      const nMat = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
-      for (let i = 0; i < nrm.count; i += step) {
-        _tmpNormal.fromBufferAttribute(nrm, i).applyMatrix3(nMat).normalize();
-        if (_tmpNormal.y > 0.65) upCount++;
-        total++;
-      }
-      upRatio = total > 0 ? upCount / total : 0;
-    }
-    if (upRatio < 0.55) continue;
-
-    flatCandidates.push({ mesh, areaScore: pos.count });
-
-    const primaryMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
-    const rgb = sampleMaterialAvgRgb(primaryMat);
-    if (isDarkAsphaltColor(rgb)) {
-      colorMatched.push(mesh);
-    }
-  }
-
-  if (colorMatched.length > 0) {
-    return { roadMeshes: colorMatched, treeMeshes, isStrictNamedRoad: true };
-  }
-
-  if (flatCandidates.length > 0) {
-    flatCandidates.sort((a, b) => b.areaScore - a.areaScore);
-    return {
-      roadMeshes: flatCandidates.slice(0, 12).map((c) => c.mesh),
-      treeMeshes,
-      isStrictNamedRoad: false,
-    };
-  }
-
-  return { roadMeshes: allMeshes, treeMeshes, isStrictNamedRoad: false };
-}
-
-interface GridCell {
-  key: string;
-  gx: number;
-  gz: number;
-  sumX: number;
-  sumY: number;
-  sumZ: number;
-  count: number;
-  x: number;
-  y: number;
-  z: number;
-}
-
-/**
- * Extracts a clean ordered closed loop directly from road mesh world vertices via spatial grid binning +
- * connected-component BFS + heading-guided nearest-neighbor loop tracing.
- */
-function extractClosedLoopFromRoadMeshes(
-  roadMeshes: THREE.Mesh[],
-  roadBox: THREE.Box3
-): [number, number, number][] | null {
-  roadBox.getSize(_tmpSize);
-  const maxSpan = Math.max(_tmpSize.x, _tmpSize.z);
-  if (maxSpan < 100) return null;
-
-  const cellSize = Math.max(16, Math.min(48, maxSpan / 62));
-  const cells = new Map<string, GridCell>();
-
-  // Prefer the single largest road mesh if it has plenty of vertices (avoids side-road/patch noise)
-  const sorted = [...roadMeshes].sort((a, b) => {
-    const ca = a.geometry?.getAttribute('position')?.count ?? 0;
-    const cb = b.geometry?.getAttribute('position')?.count ?? 0;
-    return cb - ca;
-  });
-  const primaryMesh = sorted[0];
-  const primaryCount = primaryMesh?.geometry?.getAttribute('position')?.count ?? 0;
-  const sourceMeshes = primaryCount >= 2000 ? [primaryMesh] : sorted;
-
-  for (const mesh of sourceMeshes) {
-    const pos = mesh.geometry?.getAttribute('position');
-    if (!pos || pos.count === 0) continue;
-    const step = Math.max(1, Math.floor(pos.count / 9000));
-    const mw = mesh.matrixWorld;
-
-    for (let i = 0; i < pos.count; i += step) {
-      _tmpV.fromBufferAttribute(pos, i).applyMatrix4(mw);
-      const gx = Math.round(_tmpV.x / cellSize);
-      const gz = Math.round(_tmpV.z / cellSize);
-      const key = `${gx},${gz}`;
-      let c = cells.get(key);
-      if (!c) {
-        c = { key, gx, gz, sumX: 0, sumY: 0, sumZ: 0, count: 0, x: 0, y: 0, z: 0 };
-        cells.set(key, c);
-      }
-      c.sumX += _tmpV.x;
-      c.sumY += _tmpV.y;
-      c.sumZ += _tmpV.z;
-      c.count++;
-    }
-  }
-
-  if (cells.size < 25) return null;
-
-  cells.forEach((c) => {
-    c.x = c.sumX / c.count;
-    c.y = c.sumY / c.count;
-    c.z = c.sumZ / c.count;
-  });
-
-  // Find the largest 8-connected component (filters out detached parking lots / islands)
-  const visitedComp = new Set<string>();
-  let bestComp: GridCell[] = [];
-
-  for (const cell of cells.values()) {
-    if (visitedComp.has(cell.key)) continue;
-    const queue: GridCell[] = [cell];
-    const comp: GridCell[] = [];
-    visitedComp.add(cell.key);
-
-    while (queue.length > 0) {
-      const curr = queue.shift()!;
-      comp.push(curr);
-      for (let dx = -2; dx <= 2; dx++) {
-        for (let dz = -2; dz <= 2; dz++) {
-          if (dx === 0 && dz === 0) continue;
-          const nk = `${curr.gx + dx},${curr.gz + dz}`;
-          if (!visitedComp.has(nk)) {
-            const nb = cells.get(nk);
-            if (nb) {
-              visitedComp.add(nk);
-              queue.push(nb);
-            }
-          }
-        }
-      }
-    }
-
-    if (comp.length > bestComp.length) {
-      bestComp = comp;
-    }
-  }
-
-  if (bestComp.length < 24) return null;
-
-  // Start at the cell closest to the average horizontal min-Z extreme (consistent, clean start)
-  let startIdx = 0;
-  for (let i = 1; i < bestComp.length; i++) {
-    if (bestComp[i].z < bestComp[startIdx].z) {
-      startIdx = i;
-    }
-  }
-
-  // Heading-guided nearest-neighbor walk along the asphalt ribbon
-  const used = new Uint8Array(bestComp.length);
-  const path: GridCell[] = [bestComp[startIdx]];
-  used[startIdx] = 1;
-  let dirX = 1;
-  let dirZ = 0;
-
-  // Pick best initial neighbor to establish starting heading
-  let bestInit = -1;
-  let bestInitDist = Infinity;
-  for (let i = 0; i < bestComp.length; i++) {
-    if (used[i]) continue;
-    const dx = bestComp[i].x - path[0].x;
-    const dz = bestComp[i].z - path[0].z;
-    const d = Math.hypot(dx, dz);
-    if (d > cellSize * 0.6 && d < bestInitDist) {
-      bestInitDist = d;
-      bestInit = i;
-    }
-  }
-  if (bestInit >= 0) {
-    const next = bestComp[bestInit];
-    const d = Math.hypot(next.x - path[0].x, next.z - path[0].z) || 1;
-    dirX = (next.x - path[0].x) / d;
-    dirZ = (next.z - path[0].z) / d;
-    used[bestInit] = 1;
-    path.push(next);
-  }
-
-  const maxWalkSteps = Math.min(bestComp.length + 10, 420);
-  const maxStepDist = cellSize * 4.2;
-
-  for (let step = 0; step < maxWalkSteps; step++) {
-    const curr = path[path.length - 1];
-
-    // Check clean loop closure after walking a substantial distance
-    if (path.length >= Math.max(18, Math.floor(bestComp.length * 0.35))) {
-      const distHome = Math.hypot(path[0].x - curr.x, path[0].z - curr.z);
-      if (distHome < cellSize * 3.0) {
-        break;
-      }
-    }
-
-    let bestIdx = -1;
-    let bestScore = Infinity;
-
-    for (let i = 0; i < bestComp.length; i++) {
-      if (used[i]) continue;
-      const cand = bestComp[i];
-      const dx = cand.x - curr.x;
-      const dz = cand.z - curr.z;
-      const d = Math.hypot(dx, dz);
-      if (d < cellSize * 0.35 || d > maxStepDist) continue;
-      const dot = (dx * dirX + dz * dirZ) / d;
-      // Strongly favor forward continuation along the track ribbon rather than jumping across corners
-      const penalty = dot < -0.25 ? 2.4 : (1 - dot) * 1.15;
-      const score = d * (1 + penalty);
-      if (score < bestScore) {
-        bestScore = score;
-        bestIdx = i;
-      }
-    }
-
-    if (bestIdx === -1) break;
-
-    const chosen = bestComp[bestIdx];
-    const segDx = chosen.x - curr.x;
-    const segDz = chosen.z - curr.z;
-    const segLen = Math.hypot(segDx, segDz) || 1;
-    // Smooth heading memory
-    dirX = dirX * 0.45 + (segDx / segLen) * 0.55;
-    dirZ = dirZ * 0.45 + (segDz / segLen) * 0.55;
-    const dn = Math.hypot(dirX, dirZ) || 1;
-    dirX /= dn;
-    dirZ /= dn;
-
-    used[bestIdx] = 1;
-    path.push(chosen);
-  }
-
-  if (path.length < 18) return null;
-
-  // Validate loop closure and coverage
-  const closureGap = Math.hypot(
-    path[0].x - path[path.length - 1].x,
-    path[0].z - path[path.length - 1].z
-  );
-  if (closureGap > maxSpan * 0.28) return null;
-
-  let totalLen = 0;
-  let minPX = Infinity;
-  let maxPX = -Infinity;
-  let minPZ = Infinity;
-  let maxPZ = -Infinity;
-  for (let i = 0; i < path.length; i++) {
-    const a = path[i];
-    const b = path[(i + 1) % path.length];
-    totalLen += Math.hypot(b.x - a.x, b.z - a.z);
-    if (a.x < minPX) minPX = a.x;
-    if (a.x > maxPX) maxPX = a.x;
-    if (a.z < minPZ) minPZ = a.z;
-    if (a.z > maxPZ) maxPZ = a.z;
-  }
-
-  const coverageX = (maxPX - minPX) / Math.max(1, _tmpSize.x);
-  const coverageZ = (maxPZ - minPZ) / Math.max(1, _tmpSize.z);
-  if (totalLen < maxSpan * 1.65 || (coverageX < 0.48 && coverageZ < 0.48)) {
-    return null;
-  }
-
-  // Smooth the closed polyline with 2 passes of Chaikin corner-cutting (eliminates jumps & sharp kinks)
-  let pts: [number, number, number][] = path.map((c) => [c.x, c.y, c.z]);
-  for (let pass = 0; pass < 2; pass++) {
-    const nextPts: [number, number, number][] = [];
-    const n = pts.length;
-    for (let i = 0; i < n; i++) {
-      const a = pts[i];
-      const b = pts[(i + 1) % n];
-      nextPts.push([
-        a[0] * 0.75 + b[0] * 0.25,
-        a[1] * 0.75 + b[1] * 0.25,
-        a[2] * 0.75 + b[2] * 0.25,
-      ]);
-      nextPts.push([
-        a[0] * 0.25 + b[0] * 0.75,
-        a[1] * 0.25 + b[1] * 0.75,
-        a[2] * 0.25 + b[2] * 0.75,
-      ]);
-    }
-    pts = nextPts;
-  }
-
-  return pts;
-}
-
-interface CachedSplinePayload {
-  points: [number, number, number][];
-  roadMats: string[];
-  scale: number;
-}
-
-function readCachedSpline(key: string): CachedSplinePayload | null {
-  try {
-    const raw = localStorage.getItem(`${SPLINE_STORAGE_PREFIX}${key}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<CachedSplinePayload>;
-    if (
-      Array.isArray(parsed.points) &&
-      parsed.points.length >= 32 &&
-      Array.isArray(parsed.roadMats) &&
-      typeof parsed.scale === 'number'
-    ) {
-      return parsed as CachedSplinePayload;
-    }
-  } catch {
-    // Ignore storage read errors
-  }
-  return null;
-}
-
-function writeCachedSpline(key: string, payload: CachedSplinePayload): void {
-  try {
-    localStorage.setItem(`${SPLINE_STORAGE_PREFIX}${key}`, JSON.stringify(payload));
-  } catch {
-    // Ignore QuotaExceededError on low-storage devices
-  }
-}
 
 /**
  * Fallback normalized outline scaled cleanly onto the GLB's detected road footprint (used only when
@@ -864,7 +414,12 @@ function optimizeGlbMaterials(
   quality: GraphicsQuality,
   maxAnisotropy: number
 ): void {
-  const targetAniso = quality === 'HIGH' ? Math.min(8, maxAnisotropy) : quality === 'MEDIUM' ? 2 : 1;
+  const targetAniso =
+    quality === 'HIGH'
+      ? Math.min(8, maxAnisotropy)
+      : quality === 'MEDIUM'
+        ? Math.min(4, maxAnisotropy)
+        : 1;
 
   root.traverse((obj) => {
     if (!(obj as THREE.Mesh).isMesh) return;
@@ -880,8 +435,11 @@ function optimizeGlbMaterials(
         std.map.anisotropy = targetAniso;
         std.map.colorSpace = THREE.SRGBColorSpace;
       }
+      if (std.normalMap) std.normalMap.anisotropy = targetAniso;
+      if (std.roughnessMap) std.roughnessMap.anisotropy = targetAniso;
+      if (std.metalnessMap) std.metalnessMap.anisotropy = targetAniso;
+
       if (quality === 'LOW') {
-        // Reduce GPU memory bandwidth & shader cost dramatically on <= 4GB phones
         if ('clearcoat' in std) {
           (std as THREE.MeshPhysicalMaterial).clearcoat = 0;
         }
@@ -890,7 +448,6 @@ function optimizeGlbMaterials(
         std.metalnessMap = null;
         std.needsUpdate = true;
       }
-      // Keep double-sided off unless already set by GLTF so draw speed stays max
     });
   });
 }
@@ -968,7 +525,7 @@ export async function loadAndPrepareGlbTrack(
   root.updateMatrixWorld(true);
 
   const verified = VERIFIED_SPLINES[def.key] ?? null;
-  const cachedSpline = readCachedSpline(def.key);
+  const cachedSpline = readCachedSplineV4(def.key);
 
   // Normalize millimeter-scale exports (e.g., Motegi authored in mm = ~980,000 units -> 0.001x)
   let modelScale = verified?.scale ?? 1.0;
@@ -1021,92 +578,121 @@ export async function loadAndPrepareGlbTrack(
   const rayStartY = maxRoadY + 180;
   const rayTargets = roadMeshes.length > 0 ? roadMeshes : [root];
 
+  const isUpwardWalkableHit = (hit: THREE.Intersection): boolean => {
+    if (!hit.face) return true;
+    _hitNormalMat.getNormalMatrix(hit.object.matrixWorld);
+    _tmpNormal.copy(hit.face.normal).applyMatrix3(_hitNormalMat).normalize();
+    return Math.abs(_tmpNormal.y) > 0.7;
+  };
+
+  // Full-column vertical raycaster (used during initial spline snapping onto real asphalt)
   const sampleGroundY = (x: number, z: number, fallbackY: number): number => {
     _rayOrigin.set(x, rayStartY, z);
     _raycaster.set(_rayOrigin, _down);
     _raycaster.near = 0.5;
     _raycaster.far = maxRoadY - minRoadY + 380;
     const hits = _raycaster.intersectObjects(rayTargets, true);
-    if (hits.length > 0) {
-      for (let i = 0; i < hits.length; i++) {
-        const y = hits[i].point.y;
-        if (y >= minRoadY - 4 && y <= maxRoadY + 10) {
-          return y;
-        }
+    for (let i = 0; i < hits.length; i++) {
+      const y = hits[i].point.y;
+      if (y >= minRoadY - 4 && y <= maxRoadY + 10 && isUpwardWalkableHit(hits[i])) {
+        return y;
       }
-      return hits[0].point.y;
+    }
+    return fallbackY;
+  };
+
+  // Close-range vertical raycaster (y + 2.2 -> down, far = 5.0, normal.y > 0.7)
+  // Ignores overhead trees, cables, bridges above, and walls so cars never jump or sink under Spa/Imola/Suzuka!
+  const sampleGroundYNear = (x: number, refY: number, z: number, fallbackY: number): number => {
+    _rayOrigin.set(x, refY + 2.2, z);
+    _raycaster.set(_rayOrigin, _down);
+    _raycaster.near = 0.1;
+    _raycaster.far = 5.0;
+    const hits = _raycaster.intersectObjects(rayTargets, true);
+    for (let i = 0; i < hits.length; i++) {
+      if (isUpwardWalkableHit(hits[i])) {
+        return hits[i].point.y;
+      }
     }
     return fallbackY;
   };
 
   // Priority order for closed asphalt centerline:
-  // 1) localStorage cached centerline (already centered)
+  // 1) localStorage apex_track_spline_v4_<key> (instant 0ms load, already 220 pts & direction-checked)
   // 2) Pre-verified 100%-asphalt triangle-audited spline (glbTrackSplines.json, shifted to match root)
-  // 3) Live road-mesh Chaikin loop extraction
+  // 3) Live road-mesh tangent-pursuit + Chaikin loop extraction
   // 4) Outline fallback
   let rawLoop: [number, number, number][] | null = null;
   let usedAutoLoop = false;
+  let direction: 'CW' | 'CCW' = 'CW';
+  let smoothedPts: THREE.Vector3[];
 
   if (cachedSpline && Math.abs(cachedSpline.scale - modelScale) < 1e-6) {
-    rawLoop = cachedSpline.points;
+    smoothedPts = cachedSpline.points.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+    direction = cachedSpline.direction;
     usedAutoLoop = true;
-  } else if (verified && verified.points.length >= 32) {
-    rawLoop = verified.points.map(([x, y, z]) => [x + shiftX, y + shiftY, z + shiftZ]);
-    usedAutoLoop = true;
-  } else if (isStrictNamedRoad) {
-    rawLoop = extractClosedLoopFromRoadMeshes(roadMeshes, roadBox);
-    if (rawLoop) {
+  } else {
+    if (verified && verified.points.length >= 32) {
+      rawLoop = verified.points.map(([x, y, z]) => [x + shiftX, y + shiftY, z + shiftZ]);
       usedAutoLoop = true;
+    } else if (isStrictNamedRoad) {
+      rawLoop = extractClosedLoopFromRoadMeshes(roadMeshes, roadBox);
+      if (rawLoop) {
+        usedAutoLoop = true;
+      }
+    }
+
+    if (!rawLoop) {
+      rawLoop = buildFallbackOutlineOnBox(def, roadBox);
+      usedAutoLoop = false;
+    }
+
+    // Enforce official real-world racing direction (CCW: imola, marina_bay, yas_marina; CW: all others; north tangent check for suzuka)
+    const directed = enforceOfficialDirection(def.key, rawLoop);
+    direction = directed.direction;
+
+    const roughCurve = new THREE.CatmullRomCurve3(
+      directed.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])),
+      true,
+      'catmullrom',
+      0.5
+    );
+
+    const snappedPts: THREE.Vector3[] = [];
+    for (let i = 0; i < TARGET_SPLINE_POINTS; i++) {
+      const pt = roughCurve.getPointAt(i / TARGET_SPLINE_POINTS);
+      const groundY = sampleGroundY(pt.x, pt.z, pt.y);
+      snappedPts.push(new THREE.Vector3(pt.x, groundY + 0.05, pt.z));
+    }
+
+    // Smooth elevation slightly so single-ray seam spikes never jitter cars
+    smoothedPts = snappedPts.map((p, i) => {
+      const prev = snappedPts[(i - 1 + TARGET_SPLINE_POINTS) % TARGET_SPLINE_POINTS];
+      const next = snappedPts[(i + 1) % TARGET_SPLINE_POINTS];
+      return new THREE.Vector3(p.x, prev.y * 0.2 + p.y * 0.6 + next.y * 0.2, p.z);
+    });
+
+    // Save 220 resampled direction-verified points into localStorage (apex_track_spline_v4_<key>)
+    if (usedAutoLoop) {
+      const matNamesUsed =
+        preferredRoadMats ??
+        Array.from(new Set(roadMeshes.flatMap((m) => getMeshMaterialNames(m)).filter(Boolean)));
+      writeCachedSplineV4(def.key, {
+        points: smoothedPts.map((p) => [
+          Number(p.x.toFixed(2)),
+          Number(p.y.toFixed(2)),
+          Number(p.z.toFixed(2)),
+        ]),
+        roadMats: matNamesUsed,
+        scale: modelScale,
+        direction,
+      });
     }
   }
-
-  if (!rawLoop) {
-    rawLoop = buildFallbackOutlineOnBox(def, roadBox);
-    usedAutoLoop = false;
-  }
-
-  // Resample evenly along CatmullRomCurve3 and raycast-snap every sample onto REAL asphalt at y_asfalto + 0.05!
-  const roughCurve = new THREE.CatmullRomCurve3(
-    rawLoop.map((p) => new THREE.Vector3(p[0], p[1], p[2])),
-    true,
-    'catmullrom',
-    0.5
-  );
-
-  const sampleCount = 160;
-  const snappedPts: THREE.Vector3[] = [];
-  for (let i = 0; i < sampleCount; i++) {
-    const pt = roughCurve.getPointAt(i / sampleCount);
-    const groundY = sampleGroundY(pt.x, pt.z, pt.y);
-    snappedPts.push(new THREE.Vector3(pt.x, groundY + 0.05, pt.z));
-  }
-
-  // Smooth elevation slightly so single-ray seam spikes never jitter cars
-  const smoothedPts: THREE.Vector3[] = snappedPts.map((p, i) => {
-    const prev = snappedPts[(i - 1 + sampleCount) % sampleCount];
-    const next = snappedPts[(i + 1) % sampleCount];
-    return new THREE.Vector3(p.x, prev.y * 0.2 + p.y * 0.6 + next.y * 0.2, p.z);
-  });
 
   const finalCurve = new THREE.CatmullRomCurve3(smoothedPts, true, 'catmullrom', 0.45);
   const trackLengthMeters = finalCurve.getLength();
   const splinePoints: [number, number, number][] = smoothedPts.map((p) => [p.x, p.y, p.z]);
-
-  // Persist extracted centerline in localStorage per circuit so future loads are instant
-  if (usedAutoLoop && !cachedSpline) {
-    const matNamesUsed =
-      preferredRoadMats ??
-      Array.from(new Set(roadMeshes.flatMap((m) => getMeshMaterialNames(m)).filter(Boolean)));
-    writeCachedSpline(def.key, {
-      points: splinePoints.map(([x, y, z]) => [
-        Number(x.toFixed(2)),
-        Number(y.toFixed(2)),
-        Number(z.toFixed(2)),
-      ]),
-      roadMats: matNamesUsed,
-      scale: modelScale,
-    });
-  }
 
   optimizeGlbMaterials(root, quality, maxAnisotropy);
 
@@ -1132,7 +718,9 @@ export async function loadAndPrepareGlbTrack(
     minRoadY,
     usedAutoLoop,
     fromCache,
+    direction,
     sampleGroundY,
+    sampleGroundYNear,
     dispose: () => disposeObjectTree(root),
   };
 }

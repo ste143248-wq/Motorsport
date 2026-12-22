@@ -121,6 +121,8 @@ export function createInitialRaceCars(
   });
 }
 
+export const BASE_LAP_SECONDS = 78.0;
+
 export function stepRaceSimulationTick(
   cars: RaceCarTelemetry[],
   career: CareerState,
@@ -128,7 +130,8 @@ export function stepRaceSimulationTick(
   simCtx: RaceSimulationContext,
   dt: number,
   nowMs: number,
-  autoAiRefuel = true
+  autoAiRefuel = true,
+  getCornerBrakeFactor?: (trackProgress: number) => number
 ): {
   sortedCars: RaceCarTelemetry[];
   activeWeather: WeatherCondition;
@@ -137,7 +140,7 @@ export function stepRaceSimulationTick(
 } {
   const circuit = getCurrentCircuit(career);
   const playerTeam = getPlayerTeam(career);
-  const baseLapDuration = 22.0;
+  const baseLapDuration = BASE_LAP_SECONDS;
   const baseRealLap = 74 + circuit.lengthKm * 2.2;
 
   simCtx.raceTimeSec += dt;
@@ -308,11 +311,19 @@ export function stepRaceSimulationTick(
       partPerfPenalty *
       scCap;
 
-    const deltaProg = (dt / baseLapDuration) * speedFactor;
+    const cornerMult = getCornerBrakeFactor
+      ? Math.max(0.45, Math.min(1.12, getCornerBrakeFactor(car.trackProgress)))
+      : 1.0;
+    const deltaProg = (dt / baseLapDuration) * speedFactor * cornerMult;
     const prevProg = car.trackProgress;
     car.trackProgress += deltaProg;
     car.totalTimeSec += (dt / baseLapDuration) * (baseRealLap / Math.max(0.5, speedFactor));
-    car.speedKmh = Math.round(255 * speedFactor + Math.sin(nowMs * 0.003 + car.position) * 18);
+    car.speedKmh = Math.round(
+      Math.max(
+        75,
+        Math.min(342, 302 * speedFactor * (cornerMult / 1.06) + Math.sin(nowMs * 0.003 + car.position) * 8)
+      )
+    );
 
     // Tire wear & temp & fuel burn
     const wearRate =
