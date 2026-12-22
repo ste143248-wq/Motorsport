@@ -569,6 +569,10 @@ const _lookMat = new THREE.Matrix4();
 const _targetQuat = new THREE.Quaternion();
 const _sampleFront = new THREE.Vector3();
 const _sampleRear = new THREE.Vector3();
+const _pitCenterPt = new THREE.Vector3();
+const _pitOffset = new THREE.Vector3();
+const _pitLatDir = new THREE.Vector3();
+const _moveDir = new THREE.Vector3();
 
 // Exact TV Broadcast 3/4 camera constants relative to followed car (forward = tangent, right = (-tangent.z, 0, tangent.x))
 const P_CAM_BACK = 4.5;
@@ -1357,6 +1361,17 @@ function RaceCircuit3D({
     const carCompounds = new Map<string, TireCompound>();
     const gridSlotMap = new Map<string, number>();
     const overtakeLaneMap = new Map<string, { lane: -1 | 1; untilMs: number }>();
+    const pitMotionMap = new Map<
+      string,
+      {
+        phase: 'ENTERING' | 'STOPPED' | 'EXITING';
+        startProg: number;
+        startCenterPt: THREE.Vector3;
+        lateral: number;
+        exitSimSec: number;
+      }
+    >();
+    const prevCarPosMap = new Map<string, THREE.Vector3>();
     const initializedQuatSet = new Set<string>();
     const initializedHeightSet = new Set<string>();
 
@@ -1426,7 +1441,7 @@ function RaceCircuit3D({
     let pitStraightMidY = 0;
     let pitStraightSlopePerUnit = 0;
     let pitSide: 1 | -1 = 1;
-    let pitLateralDist = 11.0;
+    let pitLateralDist = 6.8;
     let hasRealGlbPitAsphalt = false;
     const pitStallHeights: number[] = [];
     const pitBoxPosition = new THREE.Vector3(0, 0, 0);
@@ -1684,7 +1699,7 @@ function RaceCircuit3D({
       }
 
       pitSide = best.side;
-      pitLateralDist = best.dist + 3.5;
+      pitLateralDist = 6.8;
       hasRealGlbPitAsphalt = best.asphaltHits >= 4;
     };
 
@@ -1888,11 +1903,7 @@ function RaceCircuit3D({
     };
 
     const clock = new THREE.Clock();
-    let smoothDelta = 1 / 60;
     const _camForward = new THREE.Vector3(0, 0, 1);
-    let camBasisInitialized = false;
-    let lastCamMode: BroadcastCameraMode | null = null;
-    let lastFollowedId: string | null = null;
     let frameId = 0;
     let disposed = false;
     let overviewAngle = 0;
@@ -1917,6 +1928,8 @@ function RaceCircuit3D({
       initializedQuatSet.clear();
       initializedHeightSet.clear();
       overtakeLaneMap.clear();
+      pitMotionMap.clear();
+      prevCarPosMap.clear();
       onStartLightsRef.current?.(0, false);
     };
     resetStartLightsFnRef.current = resetStartLights;
@@ -1953,6 +1966,7 @@ function RaceCircuit3D({
           carGroundYCache.clear();
           initializedHeightSet.clear();
           initializedQuatSet.clear();
+          prevCarPosMap.clear();
           scene.add(loaded.root);
           proceduralGroup.visible = false;
 
@@ -2013,30 +2027,11 @@ function RaceCircuit3D({
         });
     }
 
-    const afterDraw = (cb: () => void) => {
-      const gl = renderer.getContext() as WebGL2RenderingContext;
-      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
-      const poll = () => {
-        if (disposed) return;
-        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (state === gl.UNSIGNALED) {
-          frameId = window.setTimeout(poll, 5);
-        } else {
-          if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
-        }
-      };
-      frameId = window.setTimeout(poll, 5);
-    };
-
-    // Decoupled 60 FPS requestAnimationFrame loop: trackProgress integrated strictly here with smoothed 33ms delta cap
+    // Decoupled 60 FPS requestAnimationFrame loop: trackProgress integrated strictly here with 50ms delta cap
     const tick = () => {
       if (disposed) return;
       const now = performance.now();
-      const rawDelta = Math.min(0.033, clock.getDelta());
-      smoothDelta = THREE.MathUtils.lerp(smoothDelta, rawDelta > 0 ? rawDelta : 1 / 60, 0.25);
-      const frameDelta = smoothDelta;
+      const frameDelta = Math.min(0.05, clock.getDelta());
       const speed = raceSpeedRef.current;
       const curSession = sessionModeRef.current;
       const totalTrackLength = Math.max(500, activeCurve.getLength());
@@ -2067,8 +2062,8 @@ function RaceCircuit3D({
           const getCornerBrakeFactor = (rawProgress: number): number => {
             const uNow = ((rawProgress % 1) + 1) % 1;
             const uLook = (uNow + 0.015) % 1;
-            activeCurve.getTangent(uNow, _prevTan).normalize();
-            activeCurve.getTangent(uLook, _nextTan).normalize();
+            activeCurve.getTangentAt(uNow, _prevTan).normalize();
+            activeCurve.getTangentAt(uLook, _nextTan).normalize();
             const straightness = THREE.MathUtils.clamp(_prevTan.dot(_nextTan), 0, 1);
             return 0.56 + 0.5 * Math.pow(straightness, 1.35);
           };
@@ -2159,45 +2154,159 @@ function RaceCircuit3D({
             : gridSlot % 10;
 
           if (activeGlb && glbPitLaneGroup) {
-            // Real detected pit lane straight in front of garages (pitSide = ±1, pitLateralDist ≈ 5.5..11.5)
+            // Open pit lane asphalt between track curb and garage canopy (pitLateralDist = 6.8)
             const stallAlong = -18 + (stallIdx / 9) * 36;
             const pitLat = pitSide * pitLateralDist;
             const subLat = car.isPlayer
               ? 0
               : (gridSlot >= 10 ? 0.9 : -0.9) * pitSide;
-
-            let along = stallAlong;
-            let lateral = pitLat + subLat;
+            const stallLat = pitLat + subLat;
+            const pitEndClearAlong = PIT_LANE_LENGTH * 0.5 + 4.0;
+            const pitWallEntryAlong = -(PIT_LANE_LENGTH * 0.5 + 1.0);
+            const speedScale = Math.max(1, speed);
+            let pitMotion = pitMotionMap.get(car.driverId);
 
             if (car.pitPhase === 'ENTERING') {
-              const pRel =
-                car.trackProgress >= 0.85
-                  ? THREE.MathUtils.clamp((car.trackProgress - 0.88) / 0.115, 0, 1)
-                  : 1;
-              along = THREE.MathUtils.lerp(-34, stallAlong, pRel);
-              lateral =
-                pitLat * Math.min(1, pRel * 2.1) +
-                subLat * Math.max(0, (pRel - 0.45) / 0.55);
-            } else if (car.pitPhase === 'EXITING') {
-              const prog = car.trackProgress >= 0.5 ? 0 : car.trackProgress;
-              const exitT = THREE.MathUtils.clamp(prog / 0.08, 0, 1);
-              along = THREE.MathUtils.lerp(stallAlong, 35, exitT);
-              if (exitT > 0.62) {
-                const mergeT = THREE.MathUtils.clamp((exitT - 0.62) / 0.38, 0, 1);
-                lateral = (pitLat + subLat) * (1 - mergeT);
+              if (!pitMotion || pitMotion.phase !== 'ENTERING') {
+                const startProg = car.trackProgress;
+                activeCurve.getPointAt(startProg, _pt);
+                pitMotion = {
+                  phase: 'ENTERING',
+                  startProg,
+                  startCenterPt: _pt.clone(),
+                  lateral: -(car.smoothLateral ?? 0),
+                  exitSimSec: 0,
+                };
+                pitMotionMap.set(car.driverId, pitMotion);
               }
-            }
+              const prog = car.trackProgress;
+              const pRel =
+                prog >= 0.85
+                  ? THREE.MathUtils.clamp((prog - pitMotion.startProg) / Math.max(0.02, 0.995 - pitMotion.startProg), 0, 1)
+                  : 1;
+              activeCurve.getPointAt(prog, _pt);
+              activeCurve.getTangentAt(prog, _nextTan).normalize();
+              activeCurve.getPointAt(0.995, _sampleRear);
+              _pitCenterPt.copy(pitStraightOrigin).addScaledVector(pitStraightTan, stallAlong);
+              _pitOffset.subVectors(_pitCenterPt, _sampleRear);
+              _pitCenterPt.copy(_pt).addScaledVector(_pitOffset, pRel);
 
-            const wx = pitStraightOrigin.x + pitStraightTan.x * along + pitStraightRight.x * lateral;
-            const wz = pitStraightOrigin.z + pitStraightTan.z * along + pitStraightRight.z * lateral;
-            // Pre-baked pit lane height (zero raycasts during animation loop!)
-            const basePitY =
-              pitStraightMidY + along * pitStraightSlopePerUnit + (hasRealGlbPitAsphalt ? 0.34 : PIT_SURFACE_LIFT + 0.34);
-            const bakedY = pitStallHeights[stallIdx] ?? basePitY;
-            const finalY =
-              car.pitPhase === 'STOPPED' ? bakedY : basePitY;
-            _carPos.set(wx, finalY, wz);
-            _tan.set(pitStraightTan.x, pitStraightSlopePerUnit, pitStraightTan.z).normalize();
+              const alongFromOrigin =
+                (_pitCenterPt.x - pitStraightOrigin.x) * pitStraightTan.x +
+                (_pitCenterPt.z - pitStraightOrigin.z) * pitStraightTan.z;
+              const startAlong =
+                (pitMotion.startCenterPt.x - pitStraightOrigin.x) * pitStraightTan.x +
+                (pitMotion.startCenterPt.z - pitStraightOrigin.z) * pitStraightTan.z;
+              const decelStartAlong = Math.min(-28.0, Math.max(startAlong, -42.0));
+              const entryT =
+                alongFromOrigin >= pitWallEntryAlong
+                  ? 1
+                  : THREE.MathUtils.clamp(
+                      (alongFromOrigin - decelStartAlong) / Math.max(4.0, pitWallEntryAlong - decelStartAlong),
+                      0,
+                      1
+                    );
+              const smoothEntry = entryT * entryT * (3 - 2 * entryT);
+              const subT = THREE.MathUtils.clamp((pRel - 0.5) / 0.38, 0, 1);
+              const targetEntryLat = pitLat * smoothEntry + subLat * subT;
+              pitMotion.lateral = THREE.MathUtils.lerp(
+                pitMotion.lateral,
+                targetEntryLat,
+                1 - Math.exp(-8.5 * frameDelta * speedScale)
+              );
+
+              _side.crossVectors(_up, _nextTan).normalize();
+              _pitLatDir.set(-_side.x, 0, -_side.z).lerp(pitStraightRight, pRel).normalize();
+              _carPos.copy(_pitCenterPt).addScaledVector(_pitLatDir, pitMotion.lateral);
+
+              const basePitY =
+                pitStraightMidY +
+                alongFromOrigin * pitStraightSlopePerUnit +
+                (hasRealGlbPitAsphalt ? 0.34 : PIT_SURFACE_LIFT + 0.34);
+              const pitYBlend = THREE.MathUtils.clamp((alongFromOrigin - -28.0) / 8.0, 0, 1);
+              _carPos.y = THREE.MathUtils.lerp(_pt.y, basePitY, pitYBlend);
+              _sampleFront.set(pitStraightTan.x, pitStraightSlopePerUnit, pitStraightTan.z).normalize();
+              _tan.copy(_nextTan).lerp(_sampleFront, smoothEntry).normalize();
+              car.smoothLateral = -pitMotion.lateral;
+            } else if (car.pitPhase === 'EXITING') {
+              if (!pitMotion || pitMotion.phase !== 'EXITING') {
+                const startProg = car.trackProgress >= 0.5 ? 0 : car.trackProgress;
+                pitMotion = {
+                  phase: 'EXITING',
+                  startProg,
+                  startCenterPt: pitStraightOrigin.clone().addScaledVector(pitStraightTan, stallAlong),
+                  lateral: stallLat,
+                  exitSimSec: 0,
+                };
+                pitMotionMap.set(car.driverId, pitMotion);
+              }
+              pitMotion.exitSimSec += frameDelta * speedScale;
+              const prog = car.trackProgress >= 0.5 ? 0 : car.trackProgress;
+              const exitT = THREE.MathUtils.clamp(
+                (prog - pitMotion.startProg) / Math.max(0.02, 0.08 - pitMotion.startProg),
+                0,
+                1
+              );
+              activeCurve.getPointAt(pitMotion.startProg, _sampleRear);
+              activeCurve.getPointAt(prog, _pt);
+              activeCurve.getTangentAt(prog, _nextTan).normalize();
+              _pitOffset.subVectors(pitMotion.startCenterPt, _sampleRear);
+              _pitCenterPt.copy(_pt).addScaledVector(_pitOffset, 1 - exitT);
+
+              const alongFromOrigin =
+                (_pitCenterPt.x - pitStraightOrigin.x) * pitStraightTan.x +
+                (_pitCenterPt.z - pitStraightOrigin.z) * pitStraightTan.z;
+              // Accelerate straight down pit lane at stallLat (±6.8) until completely past pit wall end (PIT_LANE_LENGTH * 0.5 + 4.0)
+              const pastPitWall = alongFromOrigin >= pitEndClearAlong;
+              if (pastPitWall) {
+                const mergeAlpha = 1 - Math.exp(-2.2 * frameDelta * speedScale);
+                pitMotion.lateral = THREE.MathUtils.lerp(pitMotion.lateral, 0, mergeAlpha);
+              } else {
+                pitMotion.lateral = stallLat;
+              }
+
+              _side.crossVectors(_up, _nextTan).normalize();
+              _pitLatDir.copy(pitStraightRight).lerp(_sampleFront.set(-_side.x, 0, -_side.z), exitT).normalize();
+              _carPos.copy(_pitCenterPt).addScaledVector(_pitLatDir, pitMotion.lateral);
+
+              const basePitY =
+                pitStraightMidY +
+                alongFromOrigin * pitStraightSlopePerUnit +
+                (hasRealGlbPitAsphalt ? 0.34 : PIT_SURFACE_LIFT + 0.34);
+              const onTrackBlend = pastPitWall
+                ? THREE.MathUtils.clamp((alongFromOrigin - pitEndClearAlong) / 10.0, 0, 1)
+                : 0;
+              _carPos.y = THREE.MathUtils.lerp(basePitY, _pt.y, onTrackBlend);
+
+              const straightTan = _sampleFront.set(pitStraightTan.x, pitStraightSlopePerUnit, pitStraightTan.z).normalize();
+              const mergeTanT = pastPitWall
+                ? THREE.MathUtils.clamp(1 - Math.abs(pitMotion.lateral) / Math.max(0.1, Math.abs(stallLat)), 0, 1)
+                : 0;
+              _tan.copy(straightTan).lerp(_nextTan, mergeTanT).normalize();
+              car.smoothLateral = -pitMotion.lateral;
+            } else {
+              if (!pitMotion || pitMotion.phase !== 'STOPPED') {
+                pitMotion = {
+                  phase: 'STOPPED',
+                  startProg: 0,
+                  startCenterPt: pitStraightOrigin.clone().addScaledVector(pitStraightTan, stallAlong),
+                  lateral: stallLat,
+                  exitSimSec: 0,
+                };
+                pitMotionMap.set(car.driverId, pitMotion);
+              } else {
+                pitMotion.lateral = stallLat;
+                pitMotion.exitSimSec = 0;
+              }
+              const wx = pitStraightOrigin.x + pitStraightTan.x * stallAlong + pitStraightRight.x * stallLat;
+              const wz = pitStraightOrigin.z + pitStraightTan.z * stallAlong + pitStraightRight.z * stallLat;
+              const basePitY =
+                pitStraightMidY + stallAlong * pitStraightSlopePerUnit + (hasRealGlbPitAsphalt ? 0.34 : PIT_SURFACE_LIFT + 0.34);
+              const bakedY = pitStallHeights[stallIdx] ?? basePitY;
+              _carPos.set(wx, bakedY, wz);
+              _tan.set(pitStraightTan.x, pitStraightSlopePerUnit, pitStraightTan.z).normalize();
+              car.smoothLateral = -stallLat;
+            }
           } else {
             const pNorm = Math.min(0.95, Math.max(0.05, 0.1 + (stallIdx / 9) * 0.8));
             pitCurve.getPoint(pNorm, _pt);
@@ -2205,11 +2314,12 @@ function RaceCircuit3D({
             _carPos.set(_pt.x, Y_CARS, _pt.z);
           }
         } else {
+          pitMotionMap.delete(car.driverId);
           const u = ((car.trackProgress % 1) + 1) % 1;
           const uAhead = (u + 0.005) % 1;
-          activeCurve.getPoint(u, _pt);
-          activeCurve.getTangent(u, _tan).normalize();
-          activeCurve.getTangent(uAhead, _nextTan).normalize();
+          activeCurve.getPointAt(u, _pt);
+          activeCurve.getTangentAt(u, _tan).normalize();
+          activeCurve.getTangentAt(uAhead, _nextTan).normalize();
           _tan.add(_nextTan).normalize();
           _side.crossVectors(_up, _tan).normalize();
 
@@ -2242,7 +2352,9 @@ function RaceCircuit3D({
           }
 
           const prevLat = car.smoothLateral ?? targetLateral;
-          const latAlpha = 1 - Math.exp(-4.5 * frameDelta);
+          const mergingFromPit = Math.abs(prevLat) > 0.7;
+          const latRate = mergingFromPit ? 2.2 * Math.max(1, speed) : 4.5;
+          const latAlpha = 1 - Math.exp(-latRate * frameDelta);
           car.smoothLateral =
             curSession === 'RACE' && !raceStarted
               ? targetLateral
@@ -2260,6 +2372,18 @@ function RaceCircuit3D({
           }
         }
 
+        const prevPos = prevCarPosMap.get(car.driverId);
+        if (prevPos) {
+          _moveDir.subVectors(_carPos, prevPos);
+          const moveLenSq = _moveDir.lengthSq();
+          if (moveLenSq > 1e-6 && moveLenSq < 100 && (!car.inPitLane || car.pitPhase !== 'STOPPED')) {
+            _tan.copy(_moveDir.normalize());
+          }
+          prevPos.copy(_carPos);
+        } else {
+          prevCarPosMap.set(car.driverId, _carPos.clone());
+        }
+
         handle.group.position.copy(_carPos);
         carTangents.set(car.driverId, _tan.clone());
         _lookTarget.copy(_carPos).add(_tan);
@@ -2269,7 +2393,7 @@ function RaceCircuit3D({
           handle.group.quaternion.copy(_targetQuat);
           initializedQuatSet.add(car.driverId);
         } else {
-          const rotAlpha = 1 - Math.exp(-16.0 * frameDelta);
+          const rotAlpha = 1 - Math.exp(-7.0 * frameDelta);
           handle.group.quaternion.slerp(_targetQuat, rotAlpha);
         }
 
@@ -2303,8 +2427,8 @@ function RaceCircuit3D({
       if (safetyCarActiveRef.current && curSession === 'RACE') {
         scHandle.group.visible = true;
         const scT = ((safetyCarProgressRef.current % 1) + 1) % 1;
-        activeCurve.getPoint(scT, _pt);
-        activeCurve.getTangent(scT, _tan).normalize();
+        activeCurve.getPointAt(scT, _pt);
+        activeCurve.getTangentAt(scT, _tan).normalize();
         const scY = activeGlb ? _pt.y : Y_CARS;
         scHandle.group.position.set(_pt.x, scY, _pt.z);
         _lookTarget.copy(_pt).add(_tan).setY(scY + _tan.y);
@@ -2339,17 +2463,7 @@ function RaceCircuit3D({
         const lenXZ = Math.hypot(tan.x, tan.z) || 1;
         const rawFx = tan.x / lenXZ;
         const rawFz = tan.z / lenXZ;
-
-        if (!camBasisInitialized || lastCamMode !== effectiveMode || lastFollowedId !== drvId) {
-          _camForward.set(rawFx, 0, rawFz);
-          camBasisInitialized = true;
-        } else {
-          const basisAlpha = 1 - Math.exp(-8.5 * frameDelta);
-          _prevTan.set(rawFx, 0, rawFz);
-          _camForward.lerp(_prevTan, basisAlpha);
-          if (_camForward.lengthSq() < 1e-6) _camForward.copy(_prevTan);
-          else _camForward.normalize();
-        }
+        _camForward.set(rawFx, 0, rawFz);
 
         const fx = _camForward.x;
         const fz = _camForward.z;
@@ -2462,19 +2576,14 @@ function RaceCircuit3D({
         camera.updateProjectionMatrix();
       }
 
-      lastCamMode = effectiveMode;
-      lastFollowedId = followedDriverId;
-
-      // Rigidly lock camera position to followed car updated in the same frame (zero longitudinal lerp lag);
-      // smooth ONLY rotation / lookAt target (and static OVERVIEW transitions).
-      const rotDampAlpha = isSoftwareGl ? 0.35 : 1 - Math.exp(-10.0 * frameDelta);
+      // Smooth camera position & lookAt tracking so cars and camera glide in sync without jitter
       if (followedObj) {
-        camera.position.copy(_desiredCamPos);
-        _currentLook.lerp(_lookTarget, Math.min(1, rotDampAlpha * 1.4));
+        camera.position.lerp(_desiredCamPos, 1 - Math.exp(-14 * frameDelta));
+        _currentLook.lerp(_lookTarget, 1 - Math.exp(-18 * frameDelta));
         camera.lookAt(_currentLook);
       } else {
-        camera.position.lerp(_desiredCamPos, isSoftwareGl ? 0.35 : 1 - Math.exp(-7.5 * frameDelta));
-        _currentLook.lerp(_lookTarget, rotDampAlpha);
+        camera.position.lerp(_desiredCamPos, 1 - Math.exp(-7.5 * frameDelta));
+        _currentLook.lerp(_lookTarget, 1 - Math.exp(-10.0 * frameDelta));
         camera.lookAt(_currentLook);
       }
 
@@ -2537,8 +2646,7 @@ function RaceCircuit3D({
 
       renderer.render(scene, camera);
 
-      if (isSoftwareGl) afterDraw(tick);
-      else frameId = requestAnimationFrame(tick);
+      frameId = requestAnimationFrame(tick);
     };
 
     const resizeObserver = new ResizeObserver((entries) => {
