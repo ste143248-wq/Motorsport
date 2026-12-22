@@ -412,16 +412,16 @@ export function stepRaceSimulationTick(
         simCtx.scLapsRemaining = Math.max(0, simCtx.scLapsRemaining - 1);
       }
 
-      // 6-Component Wear
+      // 6-Component Wear (calibrated for MM PC 40%-55% starting reliability)
       const engWear =
-        (car.engineMode === 'SORPASSO' ? 3.2 : car.engineMode === 'RISPARMIO' ? 1.0 : 1.7) +
-        (circuit.keyStats.motore - 3) * 0.25;
+        (car.engineMode === 'SORPASSO' ? 1.55 : car.engineMode === 'RISPARMIO' ? 0.55 : 0.92) +
+        (circuit.keyStats.motore - 3) * 0.14;
       const brakeWear =
-        (car.paceMode === 'ATTACCO' ? 2.8 : car.paceMode === 'CONSERVATIVO' ? 1.0 : 1.6) +
-        (circuit.keyStats.freni - 3) * 0.25;
+        (car.paceMode === 'ATTACCO' ? 1.35 : car.paceMode === 'CONSERVATIVO' ? 0.52 : 0.85) +
+        (circuit.keyStats.freni - 3) * 0.12;
       const aeroWear =
-        (car.paceMode === 'ATTACCO' ? 2.4 : car.paceMode === 'CONSERVATIVO' ? 0.9 : 1.4) +
-        (circuit.keyStats.aerodinamica - 3) * 0.2;
+        (car.paceMode === 'ATTACCO' ? 1.15 : car.paceMode === 'CONSERVATIVO' ? 0.48 : 0.78) +
+        (circuit.keyStats.aerodinamica - 3) * 0.1;
 
       if (car.partHealth) {
         car.partHealth[PartType.MOTORE] = Math.max(5, car.partHealth[PartType.MOTORE] - engWear);
@@ -434,7 +434,7 @@ export function stepRaceSimulationTick(
           partKeys.reduce((sum, pt) => sum + car.partHealth![pt], 0) / partKeys.length
         );
 
-        // Mechanical failure under 20% guaranteed, probabilistic under 30%
+        // Mechanical failure guaranteed under 10%, probabilistic in red danger zone (< 25%)
         let worstPart: PartType = PartType.MOTORE;
         let worstVal = 100;
         partKeys.forEach((pt) => {
@@ -443,7 +443,7 @@ export function stepRaceSimulationTick(
             worstPart = pt;
           }
         });
-        if (worstVal < 20 || (worstVal < 30 && Math.random() < (30 - worstVal) * 0.045)) {
+        if (worstVal < 10 || (worstVal < 25 && Math.random() < (25 - worstVal) * 0.022)) {
           car.retired = true;
           car.retireReason = `Ritirato: Guasto ${getPartLabel(worstPart)}`;
           car.speedKmh = 0;

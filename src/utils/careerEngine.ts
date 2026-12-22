@@ -1,3 +1,8 @@
+import {
+  createEmptyLedger,
+  createSponsorPoolForTier,
+  getTierEconomyScale,
+} from '../data/economyConfig';
 import { createInitialPitCrewRoster, createNewCareer, REAL_F1_PRESETS, SEASONAL_GMA_TEMPLATES } from '../data/initialDatabase';
 import {
   CarPart,
@@ -6,6 +11,7 @@ import {
   ChassisProfile,
   Circuit,
   Driver,
+  FinancialLedger,
   GMARule,
   HQBuilding,
   LiveryConfig,
@@ -15,6 +21,7 @@ import {
   RaceCarTelemetry,
   RaceWeekendSetupState,
   SeriesTier,
+  SponsorOffer,
   StaffMember,
   Team,
   WeatherCondition,
@@ -88,7 +95,7 @@ export function migrateCustomDatabaseToRealF1(data: CustomDatabaseData): CustomD
 }
 
 export function migrateCareerToRealF1(state: CareerState): CareerState {
-  if ((state.version ?? 1) >= 3 && state.pitCrewRoster && state.pitCrewRoster.length >= 8) {
+  if ((state.version ?? 1) >= 4 && state.pitCrewRoster && state.pitCrewRoster.length >= 8 && state.seasonLedger) {
     return state;
   }
 
@@ -152,12 +159,18 @@ export function migrateCareerToRealF1(state: CareerState): CareerState {
       ? state.pitCrewRoster
       : createInitialPitCrewRoster(playerTeam.tier);
 
+  const tierPrefix = `${playerTeam.tier.toLowerCase()}_`;
+  const hasTierSponsors = state.availableSponsors?.some((s) => s.id.startsWith(tierPrefix));
+
   return {
     ...state,
-    version: 3,
+    version: 4,
     teams,
     drivers,
     pitCrewRoster,
+    availableSponsors: hasTierSponsors ? state.availableSponsors : createSponsorPoolForTier(playerTeam.tier),
+    seasonLedger: state.seasonLedger ?? createEmptyLedger(),
+    lastRaceLedger: state.lastRaceLedger ?? null,
   };
 }
 
@@ -346,30 +359,103 @@ export function getPartLabel(type: PartType): string {
   }
 }
 
+export function getSeasonLedger(state: CareerState): FinancialLedger {
+  return state.seasonLedger ?? createEmptyLedger();
+}
+
+export function getTeamCommercialAppeal(state: CareerState): {
+  hospLevel: number;
+  driverMarketability: number;
+  commercialScore: number;
+  unlockedStars: number;
+} {
+  const team = getPlayerTeam(state);
+  const { starter1, starter2 } = getPlayerDrivers(state);
+  const hospLevel = getBuildingLevel(state, 'ospitalita');
+  const driverMarketability = Math.round(
+    ((starter1?.marketability ?? 50) + (starter2?.marketability ?? 50)) / 2
+  );
+  const commercialScore = Math.max(
+    15,
+    Math.min(
+      100,
+      Math.round(driverMarketability * 0.55 + team.chairmanConfidence * 0.2 + (hospLevel - 1) * 12)
+    )
+  );
+  let unlockedStars = 1;
+  if (hospLevel >= 1 && commercialScore >= 25) unlockedStars = 2;
+  if (hospLevel >= 2 && commercialScore >= 45) unlockedStars = 3;
+  if (hospLevel >= 3 && commercialScore >= 65) unlockedStars = 4;
+  if (hospLevel >= 4 && commercialScore >= 78) unlockedStars = 5;
+
+  return { hospLevel, driverMarketability, commercialScore, unlockedStars };
+}
+
+export function canSignSponsorOffer(
+  state: CareerState,
+  offer: SponsorOffer
+): { allowed: boolean; reason?: string } {
+  const appeal = getTeamCommercialAppeal(state);
+  const minMarket = offer.minMarketability ?? 0;
+  if (appeal.hospLevel < offer.minHospitalityLevel && appeal.commercialScore < minMarket) {
+    return {
+      allowed: false,
+      reason: `Ospitalità Lv.${offer.minHospitalityLevel} e Attrattività ${minMarket}%`,
+    };
+  }
+  if (appeal.hospLevel < offer.minHospitalityLevel) {
+    return { allowed: false, reason: `Richiede Ospitalità Lv.${offer.minHospitalityLevel}` };
+  }
+  if (appeal.commercialScore < minMarket) {
+    return { allowed: false, reason: `Richiede Attrattività ${minMarket}%` };
+  }
+  return { allowed: true };
+}
+
 export function calculateWeeklyFinancePreview(state: CareerState) {
   const team = getPlayerTeam(state);
+  const econ = getTierEconomyScale(team.tier);
   const teamDrivers = state.drivers.filter((d) => d.teamId === team.id);
   const teamStaff = state.staff.filter((s) => s.teamId === team.id);
 
   const fixedSponsors = state.sponsors.reduce((sum, s) => sum + s.offer.fixedPerRace, 0);
+  const potentialBonusSponsors = state.sponsors.reduce(
+    (sum, s) => sum + (s.offer.kind === 'BONUS' ? s.offer.bonusAmount : 0),
+    0
+  );
   const tourBoxLevel = getBuildingLevel(state, 'tourBox');
-  const tourIncome = tourBoxLevel * 75000;
-  const basePrizeEst = team.tier === SeriesTier.WMC ? 950000 : team.tier === SeriesTier.APSC ? 480000 : 210000;
+  const tourIncome = tourBoxLevel * econ.tourBoxPerLevel;
+  const positionPrizeEst = Math.round((econ.gpPrizeTop + econ.gpPrizeFloor) * 0.45);
+  const tvRightsEst = econ.tvRightsPerRace;
+  const prizesAndTvEst = positionPrizeEst + tvRightsEst;
 
   const driverWages = teamDrivers.reduce((sum, d) => sum + d.salaryPerRace, 0);
   const staffWages = teamStaff.reduce((sum, s) => sum + s.salaryPerRace, 0);
+  const pitCrewWages = econ.pitCrewWagesPerRace;
+  const staffAndCrewWages = staffWages + pitCrewWages;
   const hqUpkeep = state.buildings.reduce((sum, b) => sum + b.upkeepPerRace, 0);
+  const raceTravel = econ.raceTravelPerRace;
+
+  const incomeEst = fixedSponsors + tourIncome + prizesAndTvEst;
+  const expensesEst = driverWages + staffAndCrewWages + hqUpkeep + raceTravel;
 
   return {
-    incomeEst: fixedSponsors + tourIncome + basePrizeEst,
+    incomeEst,
     fixedSponsors,
+    potentialBonusSponsors,
     tourIncome,
-    basePrizeEst,
+    positionPrizeEst,
+    tvRightsEst,
+    prizesAndTvEst,
+    basePrizeEst: prizesAndTvEst,
     driverWages,
     staffWages,
+    pitCrewWages,
+    staffAndCrewWages,
     hqUpkeep,
-    expensesEst: driverWages + staffWages + hqUpkeep,
-    netEst: fixedSponsors + tourIncome + basePrizeEst - (driverWages + staffWages + hqUpkeep),
+    raceTravel,
+    expensesEst,
+    netEst: incomeEst - expensesEst,
   };
 }
 
@@ -915,7 +1001,8 @@ export function applyPostRaceResults(
     };
   });
 
-  // Finances settlement (scaled realistically by category & Hospitality)
+  // Finances settlement (1:1 scaled per category: Fixed Sponsors, Bonus Target Sponsors, Tour Box, GP Prize + GMA TV Rights)
+  const playerEcon = getTierEconomyScale(playerTeam.tier);
   const bestPlayerPos = Math.min(p1Pos, p2Pos);
   let sponsorFixedIncome = 0;
   let sponsorBonusIncome = 0;
@@ -930,22 +1017,54 @@ export function applyPostRaceResults(
     })
     .filter((sp) => sp.racesRemaining > 0);
 
-  const tourBoxIncome = getBuildingLevel(next, 'tourBox') * 75000;
-  const tierPrizeBase =
-    playerTeam.tier === SeriesTier.WMC ? 1950000 : playerTeam.tier === SeriesTier.APSC ? 950000 : 390000;
-  const tierPrizeFloor =
-    playerTeam.tier === SeriesTier.WMC ? 650000 : playerTeam.tier === SeriesTier.APSC ? 320000 : 140000;
+  const tourBoxIncome = getBuildingLevel(next, 'tourBox') * playerEcon.tourBoxPerLevel;
   const positionPrize = Math.max(
-    tierPrizeFloor,
-    Math.round(tierPrizeBase - (bestPlayerPos - 1) * (tierPrizeBase * 0.036))
+    playerEcon.gpPrizeFloor,
+    Math.round(
+      playerEcon.gpPrizeTop -
+        ((bestPlayerPos - 1) / 19) * (playerEcon.gpPrizeTop - playerEcon.gpPrizeFloor)
+    )
   );
-  const totalIncome = Math.round(sponsorFixedIncome + sponsorBonusIncome + tourBoxIncome + positionPrize);
+  const prizesAndTv = positionPrize + playerEcon.tvRightsPerRace;
+  const totalIncome = Math.round(sponsorFixedIncome + sponsorBonusIncome + tourBoxIncome + prizesAndTv);
 
   const fin = calculateWeeklyFinancePreview(next);
   const totalExpenses = fin.expensesEst;
 
   const pTeamIdx = next.teams.findIndex((t) => t.id === next.playerTeamId);
   next.teams[pTeamIdx].budget += totalIncome - totalExpenses;
+
+  const raceLedger: FinancialLedger = {
+    income: {
+      chairmanBudget: 0,
+      sponsorUpfront: 0,
+      sponsorFixed: Math.round(sponsorFixedIncome),
+      sponsorBonus: Math.round(sponsorBonusIncome),
+      tourBox: Math.round(tourBoxIncome),
+      prizesAndTv: Math.round(prizesAndTv),
+    },
+    expenses: {
+      chassisCost: 0,
+      driverWages: Math.round(fin.driverWages),
+      staffAndCrewWages: Math.round(fin.staffAndCrewWages),
+      hqUpkeep: Math.round(fin.hqUpkeep),
+      raceTravel: Math.round(fin.raceTravel),
+      partDesign: 0,
+      hqUpgrade: 0,
+    },
+  };
+  next.lastRaceLedger = raceLedger;
+
+  const seasonLedger = next.seasonLedger ? structuredClone(next.seasonLedger) : createEmptyLedger();
+  seasonLedger.income.sponsorFixed += raceLedger.income.sponsorFixed;
+  seasonLedger.income.sponsorBonus += raceLedger.income.sponsorBonus;
+  seasonLedger.income.tourBox += raceLedger.income.tourBox;
+  seasonLedger.income.prizesAndTv += raceLedger.income.prizesAndTv;
+  seasonLedger.expenses.driverWages += raceLedger.expenses.driverWages;
+  seasonLedger.expenses.staffAndCrewWages += raceLedger.expenses.staffAndCrewWages;
+  seasonLedger.expenses.hqUpkeep += raceLedger.expenses.hqUpkeep;
+  seasonLedger.expenses.raceTravel += raceLedger.expenses.raceTravel;
+  next.seasonLedger = seasonLedger;
 
   // Chairman confidence update
   const confDelta = bestPlayerPos <= next.teams[pTeamIdx].seasonTargetPos ? 4 : -3;
@@ -1062,15 +1181,17 @@ export function applyPostRaceResults(
     }
 
     // End-of-season Constructor Prize scaled by tier & finishing position
-    const topSeasonBonus =
-      playerTeam.tier === SeriesTier.WMC ? 9000000 : playerTeam.tier === SeriesTier.APSC ? 4500000 : 2200000;
-    const minSeasonBonus =
-      playerTeam.tier === SeriesTier.WMC ? 3800000 : playerTeam.tier === SeriesTier.APSC ? 1800000 : 900000;
     const seasonBonus = Math.max(
-      minSeasonBonus,
-      Math.round(topSeasonBonus - (playerStandingPos - 1) * ((topSeasonBonus - minSeasonBonus) / 9))
+      playerEcon.seasonPrizeFloor,
+      Math.round(
+        playerEcon.seasonPrizeTop -
+          (playerStandingPos - 1) * ((playerEcon.seasonPrizeTop - playerEcon.seasonPrizeFloor) / 9)
+      )
     );
     next.teams[pTeamIdx].budget += seasonBonus;
+    if (next.seasonLedger) {
+      next.seasonLedger.income.prizesAndTv += seasonBonus;
+    }
 
     // Classic MM Chassis Reset / Compression for next season across ALL 30 teams
     const tierBaseRating: Record<SeriesTier, number> = {
@@ -1107,6 +1228,21 @@ export function applyPostRaceResults(
 
     // Compress Player Chassis into fresh Spec-Base next-season parts keeping HQ & Chief Engineer permanent gains
     const newPlayerTier = next.teams[pTeamIdx].tier;
+    if (newPlayerTier !== playerTeam.tier) {
+      const nextEcon = getTierEconomyScale(newPlayerTier);
+      const scaleRatio = nextEcon.hqScaleMult / playerEcon.hqScaleMult;
+      next.buildings = next.buildings.map((b) => ({
+        ...b,
+        upkeepPerRace: Math.round((b.upkeepPerRace * scaleRatio) / 1000) * 1000,
+        upgradeCosts: [
+          Math.round((b.upgradeCosts[0] * scaleRatio) / 10000) * 10000,
+          Math.round((b.upgradeCosts[1] * scaleRatio) / 10000) * 10000,
+          Math.round((b.upgradeCosts[2] * scaleRatio) / 10000) * 10000,
+          Math.round((b.upgradeCosts[3] * scaleRatio) / 10000) * 10000,
+        ],
+      }));
+      next.availableSponsors = createSponsorPoolForTier(newPlayerTier);
+    }
     const [pMinR, pMaxR] = tierRange[newPlayerTier];
     const chiefEng = next.staff.find((s) => s.teamId === next.playerTeamId && s.role === 'CHIEF_ENGINEER');
     const chiefSkillBonus = chiefEng ? Math.max(0, (chiefEng.skillDesign - 7) * 4.5) : 0;
@@ -1143,6 +1279,17 @@ export function applyPostRaceResults(
       const car2Perf = Math.max(pMinR * 10 - 15, compressedPerf - 14);
       const label = getPartLabel(pt);
 
+      const baseRelByPart: Record<PartType, number> = {
+        [PartType.MOTORE]: 44,
+        [PartType.CAMBIO]: 46,
+        [PartType.FRENI]: 42,
+        [PartType.SOSPENSIONI]: 48,
+        [PartType.ALETTONE_ANT]: 50,
+        [PartType.ALETTONE_POST]: 47,
+      };
+      const rel1 = baseRelByPart[pt] ?? 46;
+      const rel2 = Math.min(55, rel1 + 4);
+
       newSeasonParts.push({
         id: `part_s${next.season + 1}_${pt}_1`,
         type: pt,
@@ -1150,7 +1297,7 @@ export function applyPostRaceResults(
         specLevel: 1,
         performance: compressedPerf,
         maxPerformance: compressedPerf + 45,
-        reliability: 68,
+        reliability: rel1,
         isIllegal: false,
         illegalRisk: 0,
         equippedOn: 1,
@@ -1164,7 +1311,7 @@ export function applyPostRaceResults(
         specLevel: 1,
         performance: car2Perf,
         maxPerformance: car2Perf + 40,
-        reliability: 72,
+        reliability: rel2,
         isIllegal: false,
         illegalRisk: 0,
         equippedOn: 2,
@@ -1385,8 +1532,16 @@ export function applyPreSeasonSetup(
   const imprDelta = (profile.improvability - 3) * 18;
   const relDelta = (profile.repairability - 3) * 5;
 
+  const playerTeam = getPlayerTeam(next);
+  const freshLedger = createEmptyLedger();
+  freshLedger.income.chairmanBudget = grant;
+  freshLedger.expenses.chassisCost = cost;
+
   next.pendingPreSeasonSetup = false;
   next.chassis = profile;
+  next.seasonLedger = freshLedger;
+  next.lastRaceLedger = null;
+  next.availableSponsors = createSponsorPoolForTier(playerTeam.tier);
   next.teams = next.teams.map((t) =>
     t.id === next.playerTeamId
       ? {
@@ -1402,7 +1557,7 @@ export function applyPreSeasonSetup(
     next.parts = next.parts.map((p) => ({
       ...p,
       maxPerformance: Math.max(p.performance + 15, p.maxPerformance + imprDelta),
-      reliability: Math.max(55, Math.min(92, p.reliability + relDelta)),
+      reliability: Math.max(38, Math.min(92, p.reliability + relDelta)),
     }));
   }
 

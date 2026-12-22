@@ -10,7 +10,7 @@ import {
   requestImmersiveFullscreen,
   usePWAInstall,
 } from '../hooks/usePWAInstall';
-import { CareerState, Driver, LiveryConfig, SeriesTier, Team } from '../types/game';
+import { CareerState, ChassisProfile, Driver, LiveryConfig, SeriesTier, Team } from '../types/game';
 import {
   CustomDatabaseData,
   formatMoney,
@@ -30,6 +30,9 @@ interface MainMenuProps {
     managerName: string;
     livery: LiveryConfig;
     seasonTargetPos: number;
+    chairmanBudgetGrant: number;
+    chassisCost: number;
+    chassisProfile: ChassisProfile;
     customTeams: Team[];
     customDrivers: Driver[];
   }) => void;
@@ -147,12 +150,22 @@ export default function MainMenu({
         seasonNumber={1}
         initialManagerName="Marco Rossi"
         onBack={() => setStep('TEAM_SELECT')}
-        onConfirm={({ managerName, livery, seasonTargetPos }) =>
+        onConfirm={({
+          managerName,
+          livery,
+          seasonTargetPos,
+          chairmanBudgetGrant,
+          chassisCost,
+          chassisProfile,
+        }) =>
           onStartNewCareer({
             teamId: chosenTeam.id,
             managerName,
             livery,
             seasonTargetPos,
+            chairmanBudgetGrant,
+            chassisCost,
+            chassisProfile,
             customTeams: allTeams,
             customDrivers: allDrivers,
           })

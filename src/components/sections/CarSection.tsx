@@ -13,6 +13,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import FullscreenSectionShell from '../FullscreenSectionShell';
+import { getTierEconomyScale } from '../../data/economyConfig';
 import {
   CarPart,
   CareerState,
@@ -399,7 +400,8 @@ function buildTierElements(
   partType: PartType,
   chiefLastName: string,
   chiefDesign: number,
-  chiefReliability: number
+  chiefReliability: number,
+  tierCostMult: number
 ): Record<1 | 2 | 3 | 4 | 5, DesignElementOption[]> {
   const spec = PART_DESIGN_SPECS[partType];
   const skillBoost = Math.max(0, Math.round((chiefDesign - 8) * 0.8));
@@ -410,7 +412,7 @@ function buildTierElements(
       const isEng = Boolean(item.isEngineer);
       const engPerfScale = tier === 1 ? 0.5 : tier === 2 ? 0.7 : tier === 5 ? 1.15 : 1;
       const engRelScale = tier === 1 ? 1 : 0.5;
-      const roundedCost = Math.round((spec.baseCost * item.costMult) / 5000) * 5000;
+      const roundedCost = Math.round((spec.baseCost * tierCostMult * item.costMult) / 5000) * 5000;
       return {
         id: isEng ? `t${tier}_eng` : `t${tier}_${idx}`,
         tier,
@@ -629,6 +631,7 @@ export default function CarSection({
   const maxMechs = getMaxMechanicSlots(career);
   const usedMechs = getUsedMechanicSlots(career.parts);
 
+  const tierDesignMult = getTierEconomyScale(team.tier).partDesignMult;
   const gmaCostDiscount = isGmaRuleActive(career, 'DESIGN_COST_CAP') ? 0.85 : 1;
   const chiefEng = career.staff.find(
     (s) => s.teamId === career.playerTeamId && s.role === 'CHIEF_ENGINEER'
@@ -640,8 +643,8 @@ export default function CarSection({
 
   const currentPartSpec = PART_DESIGN_SPECS[designPartType];
   const tierElementsMap = useMemo(
-    () => buildTierElements(designPartType, chiefLastName, chiefSkill, chiefRel),
-    [designPartType, chiefLastName, chiefSkill, chiefRel]
+    () => buildTierElements(designPartType, chiefLastName, chiefSkill, chiefRel, tierDesignMult),
+    [designPartType, chiefLastName, chiefSkill, chiefRel, tierDesignMult]
   );
 
   // Determine which HQ building matches the selected component
@@ -770,7 +773,7 @@ export default function CarSection({
   const sectionTitle =
     activeTab === 'DESIGN' && designScreenOpen
       ? `Progetta ${getPartLabel(designPartType)}`
-      : 'Auto & Sviluppo';
+      : 'Auto';
 
   return (
     <FullscreenSectionShell
@@ -938,7 +941,11 @@ export default function CarSection({
                           <span className="text-zinc-500">/ Max {bestPart?.maxPerformance ?? 390}</span>
                         </div>
                         <div className="text-[10px] text-orange-300/90 font-medium truncate">
-                          Focus: {spec.statBonusLabel} · Base {formatMoney(Math.round(spec.baseCost * gmaCostDiscount))} / {spec.baseDays}g
+                          Focus: {spec.statBonusLabel} · Base{' '}
+                          {formatMoney(
+                            Math.round((spec.baseCost * tierDesignMult * gmaCostDiscount) / 5000) * 5000
+                          )}{' '}
+                          / {spec.baseDays}g
                         </div>
                       </div>
                     </div>
@@ -1183,7 +1190,7 @@ export default function CarSection({
                   </span>
                 </div>
                 <div className="relative w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
-                  <div className="absolute inset-y-0 left-0 w-[35%] bg-rose-950/80 border-r border-rose-500/60" />
+                  <div className="absolute inset-y-0 left-0 w-[40%] bg-rose-950/80 border-r border-rose-500/60" />
                   <div
                     className={`relative z-10 h-full rounded-full ${
                       designAggregates.projReliability < 40
@@ -1616,14 +1623,31 @@ export default function CarSection({
 
                     <div>
                       <div className="flex justify-between text-zinc-300 mb-0.5">
-                        <span className="text-emerald-300 font-medium">Affidabilità</span>
-                        <span className={part.reliability < 60 ? 'text-amber-400 font-semibold' : 'text-emerald-400 font-semibold'}>
+                        <span className={part.reliability < 40 ? 'text-rose-300 font-medium' : 'text-emerald-300 font-medium'}>
+                          Affidabilità
+                        </span>
+                        <span
+                          className={
+                            part.reliability < 40
+                              ? 'text-rose-400 font-semibold'
+                              : part.reliability < 60
+                                ? 'text-amber-400 font-semibold'
+                                : 'text-emerald-400 font-semibold'
+                          }
+                        >
                           {part.reliability}%
                         </span>
                       </div>
-                      <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+                      <div className="relative w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+                        <div className="absolute inset-y-0 left-0 w-[40%] bg-rose-950/75 border-r border-rose-500/60" />
                         <div
-                          className="h-full bg-emerald-500 rounded-full transition-all"
+                          className={`relative z-10 h-full rounded-full transition-all ${
+                            part.reliability < 40
+                              ? 'bg-rose-500'
+                              : part.reliability < 60
+                                ? 'bg-amber-500'
+                                : 'bg-emerald-500'
+                          }`}
                           style={{ width: `${part.reliability}%` }}
                         />
                       </div>

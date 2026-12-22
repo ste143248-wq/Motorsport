@@ -7,12 +7,12 @@ import {
   Gauge,
   Palette,
   Star,
-  Target,
   TrendingUp,
   Trophy,
   User,
   Wrench,
 } from 'lucide-react';
+import { getTierEconomyScale } from '../data/economyConfig';
 import {
   ChassisProfile,
   LastSeasonSummary,
@@ -35,9 +35,9 @@ interface PreSeasonSetupScreenProps {
     managerName: string;
     livery: LiveryConfig;
     seasonTargetPos: number;
-    chairmanBudgetGrant?: number;
-    chassisCost?: number;
-    chassisProfile?: ChassisProfile;
+    chairmanBudgetGrant: number;
+    chassisCost: number;
+    chassisProfile: ChassisProfile;
   }) => void;
 }
 
@@ -61,6 +61,7 @@ const PATTERNS: Array<{ id: LiveryPattern; label: string }> = [
 ];
 
 function getGoalOptionsForTier(tier: SeriesTier): GoalOption[] {
+  const [lowBudget, midBudget, highBudget] = getTierEconomyScale(tier).chairmanBudgets;
   if (tier === SeriesTier.WMC) {
     return [
       {
@@ -68,24 +69,24 @@ function getGoalOptionsForTier(tier: SeriesTier): GoalOption[] {
         title: 'Consolidamento',
         targetPos: 7,
         targetLabel: 'Top 7 Costruttori',
-        budget: 6_000_000,
-        note: 'Obiettivo prudente per proteggere i conti e crescere con calma.',
+        budget: lowBudget,
+        note: 'Obiettivo prudente per proteggere il bilancio e sviluppare la monoposto.',
       },
       {
         id: 'BALANCED',
         title: 'Fascia Alta (Consigliato)',
         targetPos: 5,
         targetLabel: 'Top 5 Costruttori',
-        budget: 9_000_000,
-        note: 'Budget equilibrato per un telaio competitivo e sviluppo costante.',
+        budget: midBudget,
+        note: 'Finanziamento bilanciato per un telaio competitivo e sviluppo continuo.',
       },
       {
         id: 'AMBITIOUS',
         title: 'Assalto al Titolo',
         targetPos: 2,
         targetLabel: 'Podio / Titolo (Top 2)',
-        budget: 12_000_000,
-        note: 'Budget massimo dal Presidente: pressione elevata sui risultati.',
+        budget: highBudget,
+        note: 'Budget massimo dal Presidente: pressione elevata sui risultati in pista.',
       },
     ];
   }
@@ -96,24 +97,24 @@ function getGoalOptionsForTier(tier: SeriesTier): GoalOption[] {
         title: 'Piazzamento Sicuro',
         targetPos: 7,
         targetLabel: 'Top 7 Costruttori',
-        budget: 3_000_000,
-        note: 'Traguardo accessibile mantenendo margini di sicurezza.',
+        budget: lowBudget,
+        note: 'Traguardo accessibile mantenendo ampi margini finanziari.',
       },
       {
         id: 'BALANCED',
         title: 'Contendente (Consigliato)',
         targetPos: 5,
         targetLabel: 'Top 5 Costruttori',
-        budget: 4_500_000,
-        note: 'Finanziamento bilanciato per puntare con decisione ai punti.',
+        budget: midBudget,
+        note: 'Budget intermedio ideale per puntare stabilmente alla zona punti.',
       },
       {
         id: 'AMBITIOUS',
         title: 'Corsa al Podio / WMC',
         targetPos: 3,
         targetLabel: 'Podio / Top 3',
-        budget: 6_000_000,
-        note: 'Massimo sforzo finanziario per lottare per la promozione in WMC.',
+        budget: highBudget,
+        note: 'Massimo sforzo economico per lottare per la promozione in WMC.',
       },
     ];
   }
@@ -123,48 +124,52 @@ function getGoalOptionsForTier(tier: SeriesTier): GoalOption[] {
       title: 'Crescita Graduale',
       targetPos: 7,
       targetLabel: 'Top 7 Costruttori',
-      budget: 1_500_000,
-      note: 'Obiettivo sostenibile ideale per accumulare margine finanziario.',
+      budget: lowBudget,
+      note: 'Obiettivo sostenibile per accumulare riserve e potenziare la Sede HQ.',
     },
     {
       id: 'BALANCED',
       title: 'Centro Classifica (Consigliato)',
       targetPos: 5,
       targetLabel: 'Top 5 Costruttori',
-      budget: 2_200_000,
-      note: 'Budget medio perfetto per finanziare un telaio competitivo.',
+      budget: midBudget,
+      note: 'Budget medio perfetto per finanziare un telaio equilibrato.',
     },
     {
       id: 'AMBITIOUS',
       title: 'Podio / Lotta Titolo',
       targetPos: 3,
       targetLabel: 'Podio / Top 3',
-      budget: 3_000_000,
-      note: 'Budget massimo del Presidente per attaccare il vertice ERS.',
+      budget: highBudget,
+      note: 'Budget massimo del Presidente per attaccare la promozione in APSC.',
     },
   ];
 }
 
-function getSupplierCosts(tier: SeriesTier): Record<SupplierTier, { label: string; stars: number; costPerModule: number; summary: string }> {
-  // Balanced = exact 75% of mid Chairman budget across 4 modules; HighTech = exact 95% of max Chairman budget across 4 modules
-  if (tier === SeriesTier.WMC) {
-    return {
-      ECONOMY: { label: 'Economico', stars: 2, costPerModule: 900_000, summary: '2★ · Risparmio' },
-      BALANCED: { label: 'Bilanciato', stars: 3, costPerModule: 1_687_500, summary: '3★ · Standard' },
-      HIGHTECH: { label: 'Alta Tecnologia', stars: 4, costPerModule: 2_850_000, summary: '4★ · Elite' },
-    };
-  }
-  if (tier === SeriesTier.APSC) {
-    return {
-      ECONOMY: { label: 'Economico', stars: 2, costPerModule: 450_000, summary: '2★ · Risparmio' },
-      BALANCED: { label: 'Bilanciato', stars: 3, costPerModule: 843_750, summary: '3★ · Standard' },
-      HIGHTECH: { label: 'Alta Tecnologia', stars: 4, costPerModule: 1_425_000, summary: '4★ · Elite' },
-    };
-  }
+function getSupplierCosts(tier: SeriesTier): Record<
+  SupplierTier,
+  { label: string; stars: number; costPerModule: number; summary: string }
+> {
+  const costs = getTierEconomyScale(tier).chassisModuleCosts;
   return {
-    ECONOMY: { label: 'Economico', stars: 2, costPerModule: 220_000, summary: '2★ · Risparmio' },
-    BALANCED: { label: 'Bilanciato', stars: 3, costPerModule: 412_500, summary: '3★ · Standard' },
-    HIGHTECH: { label: 'Alta Tecnologia', stars: 4, costPerModule: 712_500, summary: '4★ · Elite' },
+    ECONOMY: {
+      label: 'Economico',
+      stars: 2,
+      costPerModule: costs.ECONOMY,
+      summary: '2★ · Risparmio',
+    },
+    BALANCED: {
+      label: 'Bilanciato',
+      stars: 3,
+      costPerModule: costs.BALANCED,
+      summary: '3★ · Standard',
+    },
+    HIGHTECH: {
+      label: 'Alta Tecnologia',
+      stars: 4,
+      costPerModule: costs.HIGHTECH,
+      summary: '4★ · Elite',
+    },
   };
 }
 
@@ -244,9 +249,7 @@ export default function PreSeasonSetupScreen({
 }: PreSeasonSetupScreenProps) {
   const [managerName, setManagerName] = useState(initialManagerName);
   const [livery, setLivery] = useState<LiveryConfig>(team.livery);
-  const [targetPos, setTargetPos] = useState<number>(team.seasonTargetPos);
 
-  // 3-Step New Season State
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
   const goalOptions = getGoalOptionsForTier(team.tier);
   const [selectedGoalId, setSelectedGoalId] = useState<GoalOption['id']>('BALANCED');
@@ -257,179 +260,6 @@ export default function PreSeasonSetupScreen({
     repairability: 'BALANCED',
   });
 
-  // -----------------------------------------------------------------------
-  // MODE 1: NEW CAREER SETUP (Preserved cleanly for MainMenu flow)
-  // -----------------------------------------------------------------------
-  if (mode === 'NEW_CAREER') {
-    const canStart = managerName.trim().length > 0;
-    return (
-      <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-zinc-950 text-zinc-100 z-50">
-        <img
-          src="/images/garage-hq.webp"
-          alt="Garage Configurazione Livrea"
-          className="absolute inset-0 w-full h-full object-cover opacity-80"
-        />
-        <div className="absolute inset-0 bg-zinc-950/72" />
-
-        <div className="relative z-10 w-full h-full flex flex-col gap-3 p-4 lg:p-6 overflow-hidden">
-          <header className="shrink-0 bg-zinc-950/88 border border-white/15 rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              {onBack && (
-                <button
-                  onClick={onBack}
-                  className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  Cambia Scuderia
-                </button>
-              )}
-              <div className="min-w-0">
-                <div className="text-[11px] text-rose-400 font-semibold">
-                  Configurazione Iniziale · {team.tier}
-                </div>
-                <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none truncate">
-                  Personalizza Manager & Livrea — {team.name}
-                </h1>
-              </div>
-            </div>
-
-            <div className="hidden sm:flex items-center gap-3 text-xs font-mono-tabular shrink-0">
-              <span className="text-zinc-400">Budget</span>
-              <span className="text-emerald-400 font-bold">{formatMoney(team.budget)}</span>
-            </div>
-          </header>
-
-          <div className="flex-1 min-h-0 grid grid-cols-12 gap-3 overflow-hidden">
-            <div className="col-span-7 bg-zinc-950/82 border border-white/15 rounded-2xl relative overflow-hidden flex flex-col">
-              <div className="px-4 pt-3 flex items-center justify-between shrink-0 z-10">
-                <span className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
-                  <Palette className="w-3.5 h-3.5 text-rose-400" />
-                  Anteprima Monoposto 3D Stagione {seasonNumber}
-                </span>
-                <span className="text-[11px] text-zinc-400">Trascina per ruotare</span>
-              </div>
-              <div className="flex-1 min-h-0">
-                <CarShowroom3D
-                  livery={livery}
-                  teamShortCode={team.shortCode}
-                  cameraPreset="THREE_QUARTER"
-                />
-              </div>
-            </div>
-
-            <div className="col-span-5 bg-zinc-950/90 border border-white/15 rounded-2xl p-4 flex flex-col justify-between gap-2.5 min-h-0">
-              <div className="flex-1 min-h-0 panel-scroll overflow-y-auto pr-1 space-y-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
-                    <User className="w-3.5 h-3.5 text-rose-400" />
-                    Nome Team Principal
-                  </label>
-                  <input
-                    type="text"
-                    value={managerName}
-                    onChange={(e) => setManagerName(e.target.value)}
-                    placeholder="Inserisci il tuo nome..."
-                    className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-white/15 text-sm text-white focus:outline-none focus:border-rose-500"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-zinc-300">Disegno Livrea</div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {PATTERNS.map((p) => (
-                      <button
-                        key={p.id}
-                        onClick={() => setLivery({ ...livery, pattern: p.id })}
-                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium flex items-center justify-between border transition-colors cursor-pointer ${
-                          livery.pattern === p.id
-                            ? 'bg-rose-600/25 border-rose-500 text-white'
-                            : 'bg-zinc-900/75 border-white/10 text-zinc-300 hover:bg-zinc-800'
-                        }`}
-                      >
-                        <span className="truncate">{p.label}</span>
-                        {livery.pattern === p.id && <Check className="w-3 h-3 text-rose-400 shrink-0" />}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-zinc-300">3 Colori Monoposto</div>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(
-                      [
-                        { key: 'primaryColor', label: 'Primario' },
-                        { key: 'secondaryColor', label: 'Secondario' },
-                        { key: 'accentColor', label: 'Accento' },
-                      ] as const
-                    ).map((c) => (
-                      <label
-                        key={c.key}
-                        className="bg-zinc-900/80 border border-white/10 rounded-xl px-2.5 py-2 flex items-center justify-between gap-1.5 cursor-pointer"
-                      >
-                        <span className="text-[11px] text-zinc-200">{c.label}</span>
-                        <input
-                          type="color"
-                          value={livery[c.key]}
-                          onChange={(e) => setLivery({ ...livery, [c.key]: e.target.value })}
-                          className="w-6 h-6 rounded cursor-pointer bg-transparent border-0"
-                        />
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
-                    <Target className="w-3.5 h-3.5 text-rose-400" />
-                    Obiettivo Stagionale Presidente
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {[
-                      { pos: 1, label: 'Titolo (1°)' },
-                      { pos: 3, label: 'Top 3' },
-                      { pos: 6, label: 'Top 6' },
-                      { pos: 9, label: 'Salvezza' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.pos}
-                        onClick={() => setTargetPos(opt.pos)}
-                        className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
-                          targetPos === opt.pos
-                            ? 'bg-rose-600 border-rose-500 text-white'
-                            : 'bg-zinc-900 border-white/10 text-zinc-300 hover:bg-zinc-800'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <button
-                disabled={!canStart}
-                onClick={() =>
-                  onConfirm({
-                    managerName: managerName.trim() || 'Team Principal',
-                    livery,
-                    seasonTargetPos: targetPos,
-                  })
-                }
-                className="w-full py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:bg-zinc-800 disabled:text-zinc-500 text-white font-display text-xl font-bold tracking-wide transition-colors shrink-0 cursor-pointer"
-              >
-                AVVIA STAGIONE ▶
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // -----------------------------------------------------------------------
-  // MODE 2: INTERACTIVE 3-STEP NEW SEASON WIZARD (1:1 Motorsport Manager PC)
-  // -----------------------------------------------------------------------
   const selectedGoal = goalOptions.find((g) => g.id === selectedGoalId) ?? goalOptions[1];
   const supplierCatalog = getSupplierCosts(team.tier);
   const chassisCost = (Object.keys(suppliers) as Array<keyof ChassisProfile>).reduce(
@@ -439,6 +269,7 @@ export default function PreSeasonSetupScreen({
   const availableWithGrant = team.budget + selectedGoal.budget;
   const projectedFinalBudget = availableWithGrant - chassisCost;
   const canAffordChassis = projectedFinalBudget >= 0;
+  const canProceedManager = mode === 'NEW_SEASON' || managerName.trim().length > 0;
 
   const builtChassisProfile: ChassisProfile = {
     tyreWear: supplierCatalog[suppliers.tyreWear].stars,
@@ -460,7 +291,7 @@ export default function PreSeasonSetupScreen({
     <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-zinc-950 text-zinc-100 z-50">
       <img
         src="/images/garage-hq.webp"
-        alt="Preparazione Nuova Stagione"
+        alt="Preparazione Pre-Stagione"
         className="absolute inset-0 w-full h-full object-cover opacity-80"
       />
       <div className="absolute inset-0 bg-zinc-950/76" />
@@ -468,27 +299,39 @@ export default function PreSeasonSetupScreen({
       <div className="relative z-10 w-full h-full flex flex-col gap-3 p-4 lg:p-5 overflow-hidden">
         {/* Header with 3-Step Navigation & Live Financial Math */}
         <header className="shrink-0 bg-zinc-950/90 border border-white/15 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-[11px] text-rose-400 font-semibold">
-              Inizio Nuova Stagione {seasonNumber} · {team.name} · {team.tier}
+          <div className="flex items-center gap-3 min-w-0">
+            {mode === 'NEW_CAREER' && onBack && (
+              <button
+                onClick={onBack}
+                className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Scuderia
+              </button>
+            )}
+            <div className="min-w-0">
+              <div className="text-[11px] text-rose-400 font-semibold">
+                {mode === 'NEW_CAREER' ? 'Nuova Carriera · ' : ''}Inizio Stagione {seasonNumber} · {team.name} · {team.tier}
+              </div>
+              <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none truncate">
+                {wizardStep === 1
+                  ? 'Passo 1 · Budget Presidente & Obiettivo'
+                  : wizardStep === 2
+                    ? 'Passo 2 · Costruzione Telaio Base (4 Moduli)'
+                    : `Passo 3 · Livrea 3D & Avvio Stagione ${seasonNumber}`}
+              </h1>
             </div>
-            <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none truncate">
-              {wizardStep === 1
-                ? 'Passo 1 · Obiettivo del Presidente & Budget Stagionale'
-                : wizardStep === 2
-                  ? 'Passo 2 · Progettazione Telaio Base della Monoposto'
-                  : `Passo 3 · Livrea & Avvio Stagione ${seasonNumber}`}
-            </h1>
           </div>
 
           {/* Interactive Step Switcher */}
           <div className="flex items-center gap-1 p-1 bg-zinc-900 rounded-xl border border-white/10">
             {[
-              { id: 1 as const, label: '1. Obiettivo & Budget' },
+              { id: 1 as const, label: '1. Budget & Obiettivo' },
               { id: 2 as const, label: '2. Telaio Base' },
-              { id: 3 as const, label: '3. Livrea & Avvio' },
+              { id: 3 as const, label: '3. Livrea 3D' },
             ].map((s) => {
-              const disabled = s.id === 3 && !canAffordChassis;
+              const disabled =
+                (s.id >= 2 && !canProceedManager) || (s.id === 3 && !canAffordChassis);
               return (
                 <button
                   key={s.id}
@@ -507,14 +350,14 @@ export default function PreSeasonSetupScreen({
           </div>
 
           {/* Live Financial Recap */}
-          <div className="hidden lg:flex items-center gap-4 text-xs font-mono-tabular shrink-0 bg-zinc-900/90 border border-white/10 rounded-xl px-3.5 py-2">
+          <div className="hidden xl:flex items-center gap-4 text-xs font-mono-tabular shrink-0 bg-zinc-900/90 border border-white/10 rounded-xl px-3.5 py-2">
             <div>
               <div className="text-[10px] text-zinc-400">Cassa + Presidente</div>
               <div className="text-emerald-400 font-bold">{formatMoney(availableWithGrant)}</div>
             </div>
             <div className="text-zinc-600">-</div>
             <div>
-              <div className="text-[10px] text-zinc-400">Costo Telaio</div>
+              <div className="text-[10px] text-zinc-400">Telaio Base</div>
               <div className="text-amber-300 font-bold">{formatMoney(chassisCost)}</div>
             </div>
             <div className="text-zinc-600">=</div>
@@ -527,54 +370,86 @@ export default function PreSeasonSetupScreen({
           </div>
         </header>
 
-        {/* STEP 1: CHAIRMAN OBJECTIVE & BUDGET */}
+        {/* STEP 1: CHAIRMAN OBJECTIVE & BUDGET (+ MANAGER NAME ON NEW CAREER) */}
         {wizardStep === 1 && (
           <div className="flex-1 min-h-0 flex flex-col justify-between gap-3 overflow-hidden">
             <div className="flex-1 min-h-0 panel-scroll overflow-y-auto pr-1 space-y-3">
-              {/* Previous Season Finish Banner */}
-              <div className="bg-zinc-950/88 border border-white/15 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400 shrink-0">
-                    <Trophy className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="text-xs text-zinc-400">
-                      Bilancio Stagione {lastSeasonSummary?.finishedSeason ?? seasonNumber - 1} · Serie{' '}
-                      {lastSeasonSummary?.previousTier ?? team.tier}
+              {/* Top Context Card: Manager Input (New Career) or Previous Season Finish (New Season) */}
+              {mode === 'NEW_CAREER' ? (
+                <div className="bg-zinc-950/88 border border-white/15 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3 min-w-0 flex-1 max-w-md">
+                    <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/35 flex items-center justify-center text-rose-400 shrink-0">
+                      <User className="w-5 h-5" />
                     </div>
-                    <div className="text-lg font-display font-bold text-white">
-                      {lastSeasonSummary
-                        ? `Chiusa al ${lastSeasonSummary.standingPos}° posto costruttori (${lastSeasonSummary.points} punti)`
-                        : `Stagione ${seasonNumber - 1} completata`}
+                    <div className="flex-1 min-w-0">
+                      <label className="text-[11px] font-semibold text-zinc-400 block mb-1">
+                        Nome Team Principal ({team.name})
+                      </label>
+                      <input
+                        type="text"
+                        value={managerName}
+                        onChange={(e) => setManagerName(e.target.value)}
+                        placeholder="Inserisci il tuo nome..."
+                        className="w-full px-3 py-1.5 rounded-xl bg-zinc-900 border border-white/15 text-sm text-white focus:outline-none focus:border-rose-500"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-5 text-xs font-mono-tabular">
+                    <div>
+                      <div className="text-zinc-400">Riserve Iniziali Club</div>
+                      <div className="text-white font-bold text-sm">{formatMoney(team.budget)}</div>
+                    </div>
+                    <div>
+                      <div className="text-zinc-400">Categoria</div>
+                      <div className="text-rose-400 font-bold text-sm">{team.tier}</div>
                     </div>
                   </div>
                 </div>
-
-                <div className="flex items-center gap-5 text-xs font-mono-tabular">
-                  {lastSeasonSummary && (
+              ) : (
+                <div className="bg-zinc-950/88 border border-white/15 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400 shrink-0">
+                      <Trophy className="w-5 h-5" />
+                    </div>
                     <div>
-                      <div className="text-zinc-400">Premio Costruttori</div>
-                      <div className="text-emerald-400 font-bold text-sm">
-                        +{formatMoney(lastSeasonSummary.seasonBonus)}
+                      <div className="text-xs text-zinc-400">
+                        Bilancio Stagione {lastSeasonSummary?.finishedSeason ?? seasonNumber - 1} · Serie{' '}
+                        {lastSeasonSummary?.previousTier ?? team.tier}
+                      </div>
+                      <div className="text-lg font-display font-bold text-white">
+                        {lastSeasonSummary
+                          ? `Chiusa al ${lastSeasonSummary.standingPos}° posto costruttori (${lastSeasonSummary.points} punti)`
+                          : `Stagione ${seasonNumber - 1} completata`}
                       </div>
                     </div>
-                  )}
-                  <div>
-                    <div className="text-zinc-400">Saldo Attuale Scuderia</div>
-                    <div className="text-white font-bold text-sm">{formatMoney(team.budget)}</div>
                   </div>
-                  {lastSeasonSummary?.promoted && (
-                    <div className="text-emerald-300 font-semibold text-xs">
-                      Promozione in {lastSeasonSummary.newTier}
+
+                  <div className="flex items-center gap-5 text-xs font-mono-tabular">
+                    {lastSeasonSummary && (
+                      <div>
+                        <div className="text-zinc-400">Premio Costruttori</div>
+                        <div className="text-emerald-400 font-bold text-sm">
+                          +{formatMoney(lastSeasonSummary.seasonBonus)}
+                        </div>
+                      </div>
+                    )}
+                    <div>
+                      <div className="text-zinc-400">Cassa Attuale Scuderia</div>
+                      <div className="text-white font-bold text-sm">{formatMoney(team.budget)}</div>
                     </div>
-                  )}
-                  {lastSeasonSummary?.relegated && (
-                    <div className="text-amber-300 font-semibold text-xs">
-                      Retrocessione in {lastSeasonSummary.newTier}
-                    </div>
-                  )}
+                    {lastSeasonSummary?.promoted && (
+                      <div className="text-emerald-300 font-semibold text-xs">
+                        Promozione in {lastSeasonSummary.newTier}
+                      </div>
+                    )}
+                    {lastSeasonSummary?.relegated && (
+                      <div className="text-amber-300 font-semibold text-xs">
+                        Retrocessione in {lastSeasonSummary.newTier}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* 3 Season Goal Tiers */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -624,14 +499,18 @@ export default function PreSeasonSetupScreen({
             <footer className="shrink-0 bg-zinc-950/90 border border-white/15 rounded-2xl px-4 py-3 flex items-center justify-between gap-4">
               <div className="text-xs text-zinc-300">
                 Obiettivo scelto: <strong className="text-white">{selectedGoal.targetLabel}</strong> ·
-                Accredito <strong className="text-emerald-400 font-mono-tabular">+{formatMoney(selectedGoal.budget)}</strong>{' '}
-                da investire nel telaio e nello sviluppo {seasonNumber}.
+                Accredito{' '}
+                <strong className="text-emerald-400 font-mono-tabular">
+                  +{formatMoney(selectedGoal.budget)}
+                </strong>{' '}
+                per costruire il telaio {seasonNumber} e affrontare la stagione {team.tier}.
               </div>
               <button
+                disabled={!canProceedManager}
                 onClick={() => setWizardStep(2)}
-                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-display text-lg font-bold flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:bg-zinc-800 disabled:text-zinc-500 text-white font-display text-lg font-bold flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Avanti: Progetta Telaio
+                Avanti: Telaio Base
                 <ArrowRight className="w-4 h-4" />
               </button>
             </footer>
@@ -644,14 +523,25 @@ export default function PreSeasonSetupScreen({
             {/* Preset Quick Actions */}
             <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 bg-zinc-950/88 border border-white/15 rounded-2xl px-4 py-2.5">
               <div className="text-xs text-zinc-300">
-                Investi il budget del Presidente nei 4 moduli del telaio {seasonNumber} (nessun denaro extra generato).
+                Investi il budget in 4 moduli del telaio base {team.tier} (da{' '}
+                {formatMoney(supplierCatalog.ECONOMY.costPerModule * 4)} a{' '}
+                {formatMoney(supplierCatalog.HIGHTECH.costPerModule * 4)}).
               </div>
               <div className="flex items-center gap-1.5">
                 {(
                   [
-                    { id: 'ECONOMY' as const, label: 'Tutto Economico' },
-                    { id: 'BALANCED' as const, label: 'Tutto Bilanciato (75% medio)' },
-                    { id: 'HIGHTECH' as const, label: 'Tutto Alta Tecnologia (95% max)' },
+                    {
+                      id: 'ECONOMY' as const,
+                      label: `Economico (${formatMoney(supplierCatalog.ECONOMY.costPerModule * 4)})`,
+                    },
+                    {
+                      id: 'BALANCED' as const,
+                      label: `Bilanciato (${formatMoney(supplierCatalog.BALANCED.costPerModule * 4)})`,
+                    },
+                    {
+                      id: 'HIGHTECH' as const,
+                      label: `Alta Tecnologia (${formatMoney(supplierCatalog.HIGHTECH.costPerModule * 4)})`,
+                    },
                   ]
                 ).map((preset) => (
                   <button
@@ -738,13 +628,13 @@ export default function PreSeasonSetupScreen({
               <div className="text-xs font-mono-tabular text-center">
                 {canAffordChassis ? (
                   <span className="text-zinc-300">
-                    Costo totale telaio: <strong className="text-amber-300">{formatMoney(chassisCost)}</strong> ·
-                    Saldo residuo avvio stagione:{' '}
+                    Costo telaio: <strong className="text-amber-300">{formatMoney(chassisCost)}</strong> ·
+                    Saldo avvio:{' '}
                     <strong className="text-emerald-400">{formatMoney(projectedFinalBudget)}</strong>
                   </span>
                 ) : (
                   <span className="text-rose-400 font-semibold">
-                    Budget insufficiente ({formatMoney(projectedFinalBudget)}): riduci un fornitore o aumenta l’obiettivo nel Passo 1.
+                    Budget insufficiente ({formatMoney(projectedFinalBudget)}): scegli un modulo più economico o un obiettivo superiore.
                   </span>
                 )}
               </div>

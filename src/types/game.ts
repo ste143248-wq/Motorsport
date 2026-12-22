@@ -201,10 +201,12 @@ export interface SponsorOffer {
   tierStars: 1 | 2 | 3 | 4 | 5;
   kind: 'FIXED' | 'BONUS';
   fixedPerRace: number;
+  upfrontBonus?: number;
   bonusAmount: number;
   targetPosition: number | null; // e.g., <= 10, <= 5, <= 3, 1
   racesDuration: number;
   minHospitalityLevel: number;
+  minMarketability?: number;
 }
 
 export interface ActiveSponsor {
@@ -250,6 +252,10 @@ export interface Circuit {
     usuraGomme: number; // 1-5
   };
   splinePoints: [number, number, number][]; // 3D closed track control points
+  pitSplinePoints?: [number, number, number][]; // 3D pit lane polyline matching painted pit road
+  mapTexture?: string; // /images/circuit-*.webp
+  mapTheme?: 'HARBOUR' | 'PARK' | 'NIGHT' | 'DESERT';
+  carScale?: number;
 }
 
 export interface MailMessage {
@@ -356,6 +362,26 @@ export interface LastSeasonSummary {
   relegated: boolean;
 }
 
+export interface FinancialLedger {
+  income: {
+    chairmanBudget: number;
+    sponsorUpfront: number;
+    sponsorFixed: number;
+    sponsorBonus: number;
+    tourBox: number;
+    prizesAndTv: number;
+  };
+  expenses: {
+    chassisCost: number;
+    driverWages: number;
+    staffAndCrewWages: number;
+    hqUpkeep: number;
+    raceTravel: number;
+    partDesign: number;
+    hqUpgrade: number;
+  };
+}
+
 export interface CareerState {
   version: number;
   managerName: string;
@@ -382,6 +408,8 @@ export interface CareerState {
   chassis?: ChassisProfile;
   factoryReliabilityPriority?: 0 | 25 | 50 | 75 | 100;
   lastSeasonSummary?: LastSeasonSummary | null;
+  seasonLedger?: FinancialLedger;
+  lastRaceLedger?: FinancialLedger | null;
   lastRaceSummary: {
     circuitName: string;
     p1Name: string;

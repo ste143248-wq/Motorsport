@@ -18,6 +18,7 @@ import StaffSection from './components/sections/StaffSection';
 import TeamSection from './components/sections/TeamSection';
 import {
   CareerState,
+  ChassisProfile,
   Driver,
   HQBuildingId,
   LiveryConfig,
@@ -31,12 +32,14 @@ import {
   advanceCareerDays,
   applyPostRaceResults,
   applyPreSeasonSetup,
+  canSignSponsorOffer,
   createNewCareer,
   deleteCareer,
   getExpiredPersonnel,
   getMaxMechanicSlots,
   getPitCrewRoster,
   getPlayerTeam,
+  getSeasonLedger,
   getUsedMechanicSlots,
   loadCareer,
   saveCareer,
@@ -64,6 +67,9 @@ export default function App() {
     managerName: string;
     livery: LiveryConfig;
     seasonTargetPos: number;
+    chairmanBudgetGrant: number;
+    chassisCost: number;
+    chassisProfile: ChassisProfile;
     customTeams: Team[];
     customDrivers: Driver[];
   }) => {
@@ -73,12 +79,14 @@ export default function App() {
       payload.customTeams,
       payload.customDrivers
     );
-    fresh.teams = fresh.teams.map((t) =>
-      t.id === fresh.playerTeamId
-        ? { ...t, livery: payload.livery, seasonTargetPos: payload.seasonTargetPos }
-        : t
-    );
-    setCareer(fresh);
+    const initialized = applyPreSeasonSetup(fresh, {
+      livery: payload.livery,
+      seasonTargetPos: payload.seasonTargetPos,
+      chairmanBudgetGrant: payload.chairmanBudgetGrant,
+      chassisCost: payload.chassisCost,
+      chassisProfile: payload.chassisProfile,
+    });
+    setCareer(initialized);
     setActiveSection(NavSection.HOME);
   };
 
@@ -208,11 +216,19 @@ export default function App() {
       const targetReliability = Math.max(30, Math.min(94, Math.round(64 + payload.relDelta)));
       const illegalRisk = payload.riskPoints > 0 ? Math.min(95, payload.riskPoints * 18) : 0;
 
+      const prevLedger = getSeasonLedger(prev);
       return {
         ...prev,
         teams: prev.teams.map((t) =>
           t.id === prev.playerTeamId ? { ...t, budget: t.budget - payload.cost } : t
         ),
+        seasonLedger: {
+          ...prevLedger,
+          expenses: {
+            ...prevLedger.expenses,
+            partDesign: prevLedger.expenses.partDesign + payload.cost,
+          },
+        },
         activeDesignJob: {
           id: `job_${Date.now()}`,
           type: payload.type,
@@ -334,11 +350,19 @@ export default function App() {
     setContractBlockNotice(null);
     setCareer((prev) => {
       if (!prev) return prev;
+      const prevLedger = getSeasonLedger(prev);
       return {
         ...prev,
         teams: prev.teams.map((t) =>
           t.id === prev.playerTeamId ? { ...t, budget: t.budget - bonusCost } : t
         ),
+        seasonLedger: {
+          ...prevLedger,
+          expenses: {
+            ...prevLedger.expenses,
+            driverWages: prevLedger.expenses.driverWages + bonusCost,
+          },
+        },
         drivers: prev.drivers.map((d) =>
           d.id === driverId
             ? {
@@ -362,11 +386,19 @@ export default function App() {
     setContractBlockNotice(null);
     setCareer((prev) => {
       if (!prev) return prev;
+      const prevLedger = getSeasonLedger(prev);
       return {
         ...prev,
         teams: prev.teams.map((t) =>
           t.id === prev.playerTeamId ? { ...t, budget: t.budget - bonusCost } : t
         ),
+        seasonLedger: {
+          ...prevLedger,
+          expenses: {
+            ...prevLedger.expenses,
+            staffAndCrewWages: prevLedger.expenses.staffAndCrewWages + bonusCost,
+          },
+        },
         staff: prev.staff.map((st) =>
           st.id === staffId
             ? { ...st, salaryPerRace: newSalary, contractRacesLeft: newRaces }
@@ -423,11 +455,19 @@ export default function App() {
       const pTeam = prev.teams.find((t) => t.id === prev.playerTeamId)!;
       if (pTeam.budget < cost) return prev;
 
+      const prevLedger = getSeasonLedger(prev);
       return {
         ...prev,
         teams: prev.teams.map((t) =>
           t.id === prev.playerTeamId ? { ...t, budget: t.budget - cost } : t
         ),
+        seasonLedger: {
+          ...prevLedger,
+          expenses: {
+            ...prevLedger.expenses,
+            hqUpgrade: prevLedger.expenses.hqUpgrade + cost,
+          },
+        },
         buildings: prev.buildings.map((x) =>
           x.id === id ? { ...x, upgradingDaysLeft: 10 + x.level * 4 } : x
         ),
@@ -450,9 +490,28 @@ export default function App() {
   const handleSignSponsor = (slotIndex: number, offer: SponsorOffer) => {
     setCareer((prev) => {
       if (!prev) return prev;
+      if (!canSignSponsorOffer(prev, offer).allowed) return prev;
+      const upfront = offer.upfrontBonus ?? 0;
+      const prevLedger = getSeasonLedger(prev);
       const filtered = prev.sponsors.filter((s) => s.slotIndex !== slotIndex);
       return {
         ...prev,
+        teams:
+          upfront > 0
+            ? prev.teams.map((t) =>
+                t.id === prev.playerTeamId ? { ...t, budget: t.budget + upfront } : t
+              )
+            : prev.teams,
+        seasonLedger:
+          upfront > 0
+            ? {
+                ...prevLedger,
+                income: {
+                  ...prevLedger.income,
+                  sponsorUpfront: prevLedger.income.sponsorUpfront + upfront,
+                },
+              }
+            : prevLedger,
         sponsors: [
           ...filtered,
           { slotIndex, offer, racesRemaining: offer.racesDuration },
@@ -496,11 +555,19 @@ export default function App() {
         (d) => d.teamId === prev.playerTeamId && d.role === targetRole
       );
 
+      const prevLedger = getSeasonLedger(prev);
       return {
         ...prev,
         teams: prev.teams.map((t) =>
           t.id === prev.playerTeamId ? { ...t, budget: t.budget - buyoutCost } : t
         ),
+        seasonLedger: {
+          ...prevLedger,
+          expenses: {
+            ...prevLedger.expenses,
+            driverWages: prevLedger.expenses.driverWages + buyoutCost,
+          },
+        },
         drivers: prev.drivers.map((d) => {
           if (oldDriver && d.id === oldDriver.id) {
             return { ...d, teamId: null, role: 'FREE_AGENT', contractRacesLeft: 0 };
@@ -532,11 +599,19 @@ export default function App() {
     setCareer((prev) => {
       if (!prev) return prev;
       const oldStaff = prev.staff.find((s) => s.id === replaceStaffId);
+      const prevLedger = getSeasonLedger(prev);
       return {
         ...prev,
         teams: prev.teams.map((t) =>
           t.id === prev.playerTeamId ? { ...t, budget: t.budget - buyoutCost } : t
         ),
+        seasonLedger: {
+          ...prevLedger,
+          expenses: {
+            ...prevLedger.expenses,
+            staffAndCrewWages: prevLedger.expenses.staffAndCrewWages + buyoutCost,
+          },
+        },
         staff: prev.staff.map((s) => {
           if (s.id === replaceStaffId) {
             return { ...s, teamId: null, assignedDriverSlot: null, contractRacesLeft: 0 };
