@@ -1,0 +1,919 @@
+import * as THREE from 'three';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { GITHUB_RELEASE_API_URL, GlbTrackDefinition } from '../data/glbTracks';
+
+export type GraphicsQuality = 'HIGH' | 'MEDIUM' | 'LOW';
+
+export type GlbLoadPhase =
+  | 'IDLE'
+  | 'CHECKING_CACHE'
+  | 'DOWNLOADING'
+  | 'PARSING'
+  | 'READY'
+  | 'FALLBACK';
+
+export interface GlbLoadStatus {
+  phase: GlbLoadPhase;
+  trackLabel: string;
+  progress: number; // 0..100
+  loadedMB: number;
+  totalMB: number;
+  fromCache: boolean;
+  errorMessage?: string;
+  usedAutoLoop?: boolean;
+}
+
+export interface LoadedGlbTrack {
+  root: THREE.Group;
+  roadMeshes: THREE.Mesh[];
+  curve: THREE.CatmullRomCurve3;
+  splinePoints: [number, number, number][];
+  trackLengthMeters: number;
+  roadBox: THREE.Box3;
+  maxRoadY: number;
+  minRoadY: number;
+  usedAutoLoop: boolean;
+  fromCache: boolean;
+  sampleGroundY: (x: number, z: number, fallbackY: number) => number;
+  dispose: () => void;
+}
+
+const CACHE_NAME = 'motorsport-tracks-v1';
+const DRACO_DECODER_PATH = 'https://www.gstatic.com/draco/versioned/decoders/1.5.6/';
+
+// Reusable zero-GC raycast helpers
+const _down = new THREE.Vector3(0, -1, 0);
+const _rayOrigin = new THREE.Vector3();
+const _raycaster = new THREE.Raycaster();
+const _tmpV = new THREE.Vector3();
+const _tmpNormal = new THREE.Vector3();
+const _tmpBox = new THREE.Box3();
+const _tmpSize = new THREE.Vector3();
+const _tmpCenter = new THREE.Vector3();
+
+let sharedDracoLoader: DRACOLoader | null = null;
+function getDracoLoader(): DRACOLoader {
+  if (!sharedDracoLoader) {
+    sharedDracoLoader = new DRACOLoader();
+    sharedDracoLoader.setDecoderPath(DRACO_DECODER_PATH);
+  }
+  return sharedDracoLoader;
+}
+
+/**
+ * Automatically selects a safe graphics preset based on RAM (<= 4GB -> LOW) and hardware cues.
+ */
+export function detectDefaultGraphicsQuality(): GraphicsQuality {
+  try {
+    const nav = navigator as Navigator & { deviceMemory?: number };
+    const mem = typeof nav.deviceMemory === 'number' ? nav.deviceMemory : 8;
+    if (mem <= 4) return 'LOW';
+    if (mem <= 6) return 'MEDIUM';
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    if (isMobile && mem <= 8) return 'MEDIUM';
+    return 'HIGH';
+  } catch {
+    return 'MEDIUM';
+  }
+}
+
+export function getDeviceMemoryGB(): number | null {
+  try {
+    const nav = navigator as Navigator & { deviceMemory?: number };
+    return typeof nav.deviceMemory === 'number' ? nav.deviceMemory : null;
+  } catch {
+    return null;
+  }
+}
+
+function isCacheApiAvailable(): boolean {
+  return typeof window !== 'undefined' && 'caches' in window;
+}
+
+interface DiscoveredAsset {
+  name: string;
+  size: number;
+  url: string;
+}
+
+let releaseManifestCache: { fetchedAt: number; assets: DiscoveredAsset[] } | null = null;
+const MANIFEST_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Discovers all .glb assets published in the v1.0-tracks GitHub Release using the public GitHub API
+ * (and our same-origin /api/tracks-manifest endpoint first when available).
+ */
+async function discoverReleaseGlbCandidates(
+  def: GlbTrackDefinition,
+  signal: AbortSignal
+): Promise<string[]> {
+  let assets: DiscoveredAsset[] = [];
+
+  if (releaseManifestCache && Date.now() - releaseManifestCache.fetchedAt < MANIFEST_TTL_MS) {
+    assets = releaseManifestCache.assets;
+  } else {
+    const manifestSources = ['/api/tracks-manifest', GITHUB_RELEASE_API_URL];
+    for (const src of manifestSources) {
+      if (signal.aborted) break;
+      try {
+        const res = await fetch(src, {
+          signal,
+          headers: src.includes('api.github.com')
+            ? { Accept: 'application/vnd.github+json' }
+            : undefined,
+        });
+        if (!res.ok) continue;
+        const json = (await res.json()) as {
+          assets?: Array<{
+            name?: string;
+            size?: number;
+            url?: string;
+            browser_download_url?: string;
+          }>;
+        };
+        const found: DiscoveredAsset[] = [];
+        for (const a of json.assets ?? []) {
+          const url = a.browser_download_url ?? a.url;
+          if (typeof a.name === 'string' && a.name.toLowerCase().endsWith('.glb') && typeof url === 'string') {
+            found.push({
+              name: a.name,
+              size: typeof a.size === 'number' ? a.size : 0,
+              url,
+            });
+          }
+        }
+        if (found.length > 0) {
+          assets = found;
+          releaseManifestCache = { fetchedAt: Date.now(), assets: found };
+          break;
+        }
+      } catch {
+        // try next manifest source
+      }
+    }
+  }
+
+  if (assets.length === 0) return [];
+
+  const normExpected = def.fileName.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const normKey = def.key.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const match =
+    assets.find((a) => a.name.toLowerCase() === def.fileName.toLowerCase()) ??
+    assets.find((a) => a.name.toLowerCase().replace(/[^a-z0-9]/g, '') === normExpected) ??
+    assets.find((a) => a.name.toLowerCase().replace(/[^a-z0-9]/g, '').includes(normKey));
+
+  if (!match) return [];
+
+  const proxyByName = `/api/tracks/${encodeURIComponent(match.name.replace(/\.glb$/i, ''))}`;
+  return [proxyByName, match.url];
+}
+
+/**
+ * Streams a GLB ArrayBuffer from Cache API (motorsport-tracks-v1) or downloads it with progress reporting.
+ * Uses same-origin proxy first (bypasses GitHub Releases missing CORS header), falls back to direct URL,
+ * and if any URL fails queries the public GitHub Releases API to resolve the exact live asset name.
+ */
+async function fetchGlbWithCache(
+  def: GlbTrackDefinition,
+  signal: AbortSignal,
+  onStatus: (s: GlbLoadStatus) => void
+): Promise<{ buffer: ArrayBuffer; fromCache: boolean }> {
+  const cacheKey = def.directUrl;
+  onStatus({
+    phase: 'CHECKING_CACHE',
+    trackLabel: def.label,
+    progress: 2,
+    loadedMB: 0,
+    totalMB: def.approxSizeMB,
+    fromCache: false,
+  });
+
+  if (isCacheApiAvailable()) {
+    try {
+      const cache = await caches.open(CACHE_NAME);
+      const cached = await cache.match(cacheKey);
+      if (cached && cached.ok) {
+        onStatus({
+          phase: 'PARSING',
+          trackLabel: def.label,
+          progress: 88,
+          loadedMB: def.approxSizeMB,
+          totalMB: def.approxSizeMB,
+          fromCache: true,
+        });
+        const buffer = await cached.arrayBuffer();
+        if (buffer.byteLength > 1000) {
+          return { buffer, fromCache: true };
+        }
+      }
+    } catch {
+      // Cache read failed (private mode, restricted storage) -> proceed to network
+    }
+  }
+
+  const candidateUrls: string[] = [def.proxyUrl, def.directUrl];
+  const triedUrls = new Set<string>();
+  let discoveryAttempted = false;
+  let lastError: Error | null = null;
+
+  for (let i = 0; i < candidateUrls.length || !discoveryAttempted; i++) {
+    if (i >= candidateUrls.length) {
+      discoveryAttempted = true;
+      const discovered = await discoverReleaseGlbCandidates(def, signal);
+      let addedAny = false;
+      for (const u of discovered) {
+        if (!triedUrls.has(u) && !candidateUrls.includes(u)) {
+          candidateUrls.push(u);
+          addedAny = true;
+        }
+      }
+      if (!addedAny) break;
+    }
+
+    const url = candidateUrls[i];
+    if (!url || triedUrls.has(url)) continue;
+    triedUrls.add(url);
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    try {
+      const response = await fetch(url, { signal });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const headerLen = Number(response.headers.get('content-length') || '0');
+      const totalBytes = headerLen > 0 ? headerLen : Math.round(def.approxSizeMB * 1024 * 1024);
+      const totalMB = totalBytes / (1024 * 1024);
+
+      if (!response.body) {
+        const buffer = await response.arrayBuffer();
+        if (isCacheApiAvailable() && buffer.byteLength > 1000) {
+          try {
+            const cache = await caches.open(CACHE_NAME);
+            await cache.put(
+              cacheKey,
+              new Response(buffer.slice(0), {
+                headers: { 'Content-Type': 'model/gltf-binary' },
+              })
+            );
+          } catch {
+            // QuotaExceededError is non-fatal
+          }
+        }
+        return { buffer, fromCache: false };
+      }
+
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let receivedBytes = 0;
+      let lastReportMs = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          receivedBytes += value.byteLength;
+          const now = performance.now();
+          if (now - lastReportMs > 90 || receivedBytes >= totalBytes) {
+            lastReportMs = now;
+            const pct = Math.min(86, Math.round((receivedBytes / Math.max(1, totalBytes)) * 86));
+            onStatus({
+              phase: 'DOWNLOADING',
+              trackLabel: def.label,
+              progress: pct,
+              loadedMB: receivedBytes / (1024 * 1024),
+              totalMB,
+              fromCache: false,
+            });
+          }
+        }
+      }
+
+      // Combine chunks into a single ArrayBuffer
+      const merged = new Uint8Array(receivedBytes);
+      let offset = 0;
+      for (const ch of chunks) {
+        merged.set(ch, offset);
+        offset += ch.byteLength;
+      }
+      const buffer = merged.buffer;
+
+      if (isCacheApiAvailable() && buffer.byteLength > 1000) {
+        try {
+          const cache = await caches.open(CACHE_NAME);
+          await cache.put(
+            cacheKey,
+            new Response(buffer.slice(0), {
+              headers: {
+                'Content-Type': 'model/gltf-binary',
+                'X-Track-Cache': 'motorsport-tracks-v1',
+              },
+            })
+          );
+        } catch {
+          // Storage full on low-end device — continue without failing
+        }
+      }
+
+      return { buffer, fromCache: false };
+    } catch (err) {
+      if (signal.aborted) throw err;
+      lastError = err instanceof Error ? err : new Error(String(err));
+    }
+  }
+
+  throw lastError ?? new Error('Impossibile scaricare il circuito 3D');
+}
+
+function getMeshMaterialNames(mesh: THREE.Mesh): string[] {
+  const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  return mats.map((m) => (m && 'name' in m ? String(m.name || '') : ''));
+}
+
+function collectRoadMeshes(
+  root: THREE.Object3D,
+  def: GlbTrackDefinition
+): { roadMeshes: THREE.Mesh[]; isStrictNamedRoad: boolean } {
+  const allMeshes: THREE.Mesh[] = [];
+  root.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      allMeshes.push(obj as THREE.Mesh);
+    }
+  });
+
+  // Pass 1: Strict named asphalt/road material or mesh match (works on Imola, Silverstone, Spa, Zolder, Nürburgring, Motegi)
+  const strictMatches: THREE.Mesh[] = [];
+  for (const mesh of allMeshes) {
+    const matNames = getMeshMaterialNames(mesh);
+    const combined = `${mesh.name} ${matNames.join(' ')}`;
+    if (
+      def.preferredRoadMaterialPattern.test(combined) &&
+      !def.excludedRoadMaterialPattern.test(combined)
+    ) {
+      strictMatches.push(mesh);
+    }
+  }
+
+  if (strictMatches.length > 0) {
+    // Keep only meshes with meaningful horizontal extent (discard tiny patch/decal props)
+    const filtered = strictMatches.filter((m) => {
+      _tmpBox.setFromObject(m);
+      _tmpBox.getSize(_tmpSize);
+      return Math.max(_tmpSize.x, _tmpSize.z) > 120;
+    });
+    if (filtered.length > 0) {
+      return { roadMeshes: filtered, isStrictNamedRoad: true };
+    }
+    return { roadMeshes: strictMatches, isStrictNamedRoad: true };
+  }
+
+  // Pass 2: Broad keyword match on mesh/material names (including kerbs/curbs/track/spline)
+  const broadMatches = allMeshes.filter((mesh) => {
+    const matNames = getMeshMaterialNames(mesh);
+    const combined = `${mesh.name} ${matNames.join(' ')}`;
+    return /(road|track|asphalt|asph|tarmac|circuit|pista|spline|curb|kerb)/i.test(combined) &&
+      !/(pit|oval|paddock|garage|tree|wall|fence|roof|stand|building|light)/i.test(combined);
+  });
+
+  if (broadMatches.length > 0) {
+    return { roadMeshes: broadMatches, isStrictNamedRoad: true };
+  }
+
+  // Pass 3: Geometry heuristic for Sketchfab merged-material exports (Albert Park, Barcelona, Hungaroring)
+  // Find large flat horizontal meshes with mostly upward normals
+  const flatCandidates: { mesh: THREE.Mesh; span: number; areaScore: number }[] = [];
+  for (const mesh of allMeshes) {
+    const pos = mesh.geometry?.getAttribute('position');
+    if (!pos || pos.count < 80) continue;
+    _tmpBox.setFromObject(mesh);
+    _tmpBox.getSize(_tmpSize);
+    const maxSpan = Math.max(_tmpSize.x, _tmpSize.z);
+    if (maxSpan < 400 || maxSpan > 12000) continue;
+    if (_tmpSize.y / maxSpan > 0.14) continue;
+
+    // Sample upward normals if present
+    const nrm = mesh.geometry.getAttribute('normal');
+    let upRatio = 1;
+    if (nrm && nrm.count > 0) {
+      const step = Math.max(1, Math.floor(nrm.count / 120));
+      let upCount = 0;
+      let total = 0;
+      const nMat = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+      for (let i = 0; i < nrm.count; i += step) {
+        _tmpNormal.fromBufferAttribute(nrm, i).applyMatrix3(nMat).normalize();
+        if (_tmpNormal.y > 0.65) upCount++;
+        total++;
+      }
+      upRatio = total > 0 ? upCount / total : 0;
+    }
+    if (upRatio >= 0.45) {
+      flatCandidates.push({ mesh, span: maxSpan, areaScore: pos.count });
+    }
+  }
+
+  if (flatCandidates.length > 0) {
+    // Use top flat drivable meshes for downward raycasting
+    flatCandidates.sort((a, b) => b.areaScore - a.areaScore);
+    return {
+      roadMeshes: flatCandidates.slice(0, 12).map((c) => c.mesh),
+      isStrictNamedRoad: false,
+    };
+  }
+
+  // Absolute fallback: raycast against all meshes
+  return { roadMeshes: allMeshes, isStrictNamedRoad: false };
+}
+
+interface GridCell {
+  key: string;
+  gx: number;
+  gz: number;
+  sumX: number;
+  sumY: number;
+  sumZ: number;
+  count: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+/**
+ * Extracts a clean ordered closed loop directly from road mesh world vertices via spatial grid binning +
+ * connected-component BFS + heading-guided nearest-neighbor loop tracing.
+ */
+function extractClosedLoopFromRoadMeshes(
+  roadMeshes: THREE.Mesh[],
+  roadBox: THREE.Box3
+): [number, number, number][] | null {
+  roadBox.getSize(_tmpSize);
+  const maxSpan = Math.max(_tmpSize.x, _tmpSize.z);
+  if (maxSpan < 100) return null;
+
+  const cellSize = Math.max(16, Math.min(48, maxSpan / 62));
+  const cells = new Map<string, GridCell>();
+
+  // Prefer the single largest road mesh if it has plenty of vertices (avoids side-road/patch noise)
+  const sorted = [...roadMeshes].sort((a, b) => {
+    const ca = a.geometry?.getAttribute('position')?.count ?? 0;
+    const cb = b.geometry?.getAttribute('position')?.count ?? 0;
+    return cb - ca;
+  });
+  const primaryMesh = sorted[0];
+  const primaryCount = primaryMesh?.geometry?.getAttribute('position')?.count ?? 0;
+  const sourceMeshes = primaryCount >= 2000 ? [primaryMesh] : sorted;
+
+  for (const mesh of sourceMeshes) {
+    const pos = mesh.geometry?.getAttribute('position');
+    if (!pos || pos.count === 0) continue;
+    const step = Math.max(1, Math.floor(pos.count / 9000));
+    const mw = mesh.matrixWorld;
+
+    for (let i = 0; i < pos.count; i += step) {
+      _tmpV.fromBufferAttribute(pos, i).applyMatrix4(mw);
+      const gx = Math.round(_tmpV.x / cellSize);
+      const gz = Math.round(_tmpV.z / cellSize);
+      const key = `${gx},${gz}`;
+      let c = cells.get(key);
+      if (!c) {
+        c = { key, gx, gz, sumX: 0, sumY: 0, sumZ: 0, count: 0, x: 0, y: 0, z: 0 };
+        cells.set(key, c);
+      }
+      c.sumX += _tmpV.x;
+      c.sumY += _tmpV.y;
+      c.sumZ += _tmpV.z;
+      c.count++;
+    }
+  }
+
+  if (cells.size < 25) return null;
+
+  cells.forEach((c) => {
+    c.x = c.sumX / c.count;
+    c.y = c.sumY / c.count;
+    c.z = c.sumZ / c.count;
+  });
+
+  // Find the largest 8-connected component (filters out detached parking lots / islands)
+  const visitedComp = new Set<string>();
+  let bestComp: GridCell[] = [];
+
+  for (const cell of cells.values()) {
+    if (visitedComp.has(cell.key)) continue;
+    const queue: GridCell[] = [cell];
+    const comp: GridCell[] = [];
+    visitedComp.add(cell.key);
+
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      comp.push(curr);
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          if (dx === 0 && dz === 0) continue;
+          const nk = `${curr.gx + dx},${curr.gz + dz}`;
+          if (!visitedComp.has(nk)) {
+            const nb = cells.get(nk);
+            if (nb) {
+              visitedComp.add(nk);
+              queue.push(nb);
+            }
+          }
+        }
+      }
+    }
+
+    if (comp.length > bestComp.length) {
+      bestComp = comp;
+    }
+  }
+
+  if (bestComp.length < 24) return null;
+
+  // Start at the cell closest to the average horizontal min-Z extreme (consistent, clean start)
+  let startIdx = 0;
+  for (let i = 1; i < bestComp.length; i++) {
+    if (bestComp[i].z < bestComp[startIdx].z) {
+      startIdx = i;
+    }
+  }
+
+  // Heading-guided nearest-neighbor walk along the asphalt ribbon
+  const used = new Uint8Array(bestComp.length);
+  const path: GridCell[] = [bestComp[startIdx]];
+  used[startIdx] = 1;
+  let dirX = 1;
+  let dirZ = 0;
+
+  // Pick best initial neighbor to establish starting heading
+  let bestInit = -1;
+  let bestInitDist = Infinity;
+  for (let i = 0; i < bestComp.length; i++) {
+    if (used[i]) continue;
+    const dx = bestComp[i].x - path[0].x;
+    const dz = bestComp[i].z - path[0].z;
+    const d = Math.hypot(dx, dz);
+    if (d > cellSize * 0.6 && d < bestInitDist) {
+      bestInitDist = d;
+      bestInit = i;
+    }
+  }
+  if (bestInit >= 0) {
+    const next = bestComp[bestInit];
+    const d = Math.hypot(next.x - path[0].x, next.z - path[0].z) || 1;
+    dirX = (next.x - path[0].x) / d;
+    dirZ = (next.z - path[0].z) / d;
+    used[bestInit] = 1;
+    path.push(next);
+  }
+
+  const maxWalkSteps = Math.min(bestComp.length + 10, 420);
+  const maxStepDist = cellSize * 4.2;
+
+  for (let step = 0; step < maxWalkSteps; step++) {
+    const curr = path[path.length - 1];
+
+    // Check clean loop closure after walking a substantial distance
+    if (path.length >= Math.max(18, Math.floor(bestComp.length * 0.35))) {
+      const distHome = Math.hypot(path[0].x - curr.x, path[0].z - curr.z);
+      if (distHome < cellSize * 3.0) {
+        break;
+      }
+    }
+
+    let bestIdx = -1;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < bestComp.length; i++) {
+      if (used[i]) continue;
+      const cand = bestComp[i];
+      const dx = cand.x - curr.x;
+      const dz = cand.z - curr.z;
+      const d = Math.hypot(dx, dz);
+      if (d < cellSize * 0.35 || d > maxStepDist) continue;
+      const dot = (dx * dirX + dz * dirZ) / d;
+      // Strongly favor forward continuation along the track ribbon rather than jumping across corners
+      const penalty = dot < -0.25 ? 2.4 : (1 - dot) * 1.15;
+      const score = d * (1 + penalty);
+      if (score < bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+
+    if (bestIdx === -1) break;
+
+    const chosen = bestComp[bestIdx];
+    const segDx = chosen.x - curr.x;
+    const segDz = chosen.z - curr.z;
+    const segLen = Math.hypot(segDx, segDz) || 1;
+    // Smooth heading memory
+    dirX = dirX * 0.45 + (segDx / segLen) * 0.55;
+    dirZ = dirZ * 0.45 + (segDz / segLen) * 0.55;
+    const dn = Math.hypot(dirX, dirZ) || 1;
+    dirX /= dn;
+    dirZ /= dn;
+
+    used[bestIdx] = 1;
+    path.push(chosen);
+  }
+
+  if (path.length < 18) return null;
+
+  // Validate loop closure and coverage
+  const closureGap = Math.hypot(
+    path[0].x - path[path.length - 1].x,
+    path[0].z - path[path.length - 1].z
+  );
+  if (closureGap > maxSpan * 0.28) return null;
+
+  let totalLen = 0;
+  let minPX = Infinity;
+  let maxPX = -Infinity;
+  let minPZ = Infinity;
+  let maxPZ = -Infinity;
+  for (let i = 0; i < path.length; i++) {
+    const a = path[i];
+    const b = path[(i + 1) % path.length];
+    totalLen += Math.hypot(b.x - a.x, b.z - a.z);
+    if (a.x < minPX) minPX = a.x;
+    if (a.x > maxPX) maxPX = a.x;
+    if (a.z < minPZ) minPZ = a.z;
+    if (a.z > maxPZ) maxPZ = a.z;
+  }
+
+  const coverageX = (maxPX - minPX) / Math.max(1, _tmpSize.x);
+  const coverageZ = (maxPZ - minPZ) / Math.max(1, _tmpSize.z);
+  if (totalLen < maxSpan * 1.65 || (coverageX < 0.48 && coverageZ < 0.48)) {
+    return null;
+  }
+
+  // Smooth the closed polyline (3 passes of Laplacian smoothing)
+  let pts: [number, number, number][] = path.map((c) => [c.x, c.y, c.z]);
+  for (let pass = 0; pass < 3; pass++) {
+    const nextPts: [number, number, number][] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const prev = pts[(i - 1 + pts.length) % pts.length];
+      const curr = pts[i];
+      const next = pts[(i + 1) % pts.length];
+      nextPts.push([
+        prev[0] * 0.25 + curr[0] * 0.5 + next[0] * 0.25,
+        prev[1] * 0.25 + curr[1] * 0.5 + next[1] * 0.25,
+        prev[2] * 0.25 + curr[2] * 0.5 + next[2] * 0.25,
+      ]);
+    }
+    pts = nextPts;
+  }
+
+  return pts;
+}
+
+/**
+ * Fallback normalized outline scaled cleanly onto the GLB's detected road footprint (used only when
+ * Sketchfab merged materials prevent reliable automatic road-ribbon segmentation).
+ */
+function buildFallbackOutlineOnBox(
+  def: GlbTrackDefinition,
+  roadBox: THREE.Box3
+): [number, number, number][] {
+  roadBox.getCenter(_tmpCenter);
+  roadBox.getSize(_tmpSize);
+  const halfX = Math.max(160, _tmpSize.x * 0.38);
+  const halfZ = Math.max(160, _tmpSize.z * 0.38);
+  const baseY = roadBox.min.y + 0.5;
+  return def.guideOutlineXZ.map(([nx, nz]) => [
+    _tmpCenter.x + nx * halfX,
+    baseY,
+    _tmpCenter.z + nz * halfZ,
+  ]);
+}
+
+function optimizeGlbMaterials(
+  root: THREE.Object3D,
+  quality: GraphicsQuality,
+  maxAnisotropy: number
+): void {
+  const targetAniso = quality === 'HIGH' ? Math.min(8, maxAnisotropy) : quality === 'MEDIUM' ? 2 : 1;
+
+  root.traverse((obj) => {
+    if (!(obj as THREE.Mesh).isMesh) return;
+    const mesh = obj as THREE.Mesh;
+    mesh.castShadow = quality === 'HIGH';
+    mesh.receiveShadow = quality !== 'LOW';
+
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    mats.forEach((mat) => {
+      if (!mat) return;
+      const std = mat as THREE.MeshStandardMaterial;
+      if (std.map) {
+        std.map.anisotropy = targetAniso;
+        std.map.colorSpace = THREE.SRGBColorSpace;
+      }
+      if (quality === 'LOW') {
+        // Reduce GPU memory bandwidth & shader cost dramatically on <= 4GB phones
+        if ('clearcoat' in std) {
+          (std as THREE.MeshPhysicalMaterial).clearcoat = 0;
+        }
+        std.normalMap = null;
+        std.roughnessMap = null;
+        std.metalnessMap = null;
+        std.needsUpdate = true;
+      }
+      // Keep double-sided off unless already set by GLTF so draw speed stays max
+    });
+  });
+}
+
+function disposeObjectTree(root: THREE.Object3D): void {
+  const disposedGeos = new Set<THREE.BufferGeometry>();
+  const disposedMats = new Set<THREE.Material>();
+  const disposedTex = new Set<THREE.Texture>();
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+      disposedGeos.add(mesh.geometry);
+      mesh.geometry.dispose();
+    }
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    mats.forEach((mat) => {
+      if (!mat || disposedMats.has(mat)) return;
+      disposedMats.add(mat);
+      const anyMat = mat as unknown as Record<string, unknown>;
+      for (const val of Object.values(anyMat)) {
+        if (val && (val as THREE.Texture).isTexture && !disposedTex.has(val as THREE.Texture)) {
+          disposedTex.add(val as THREE.Texture);
+          (val as THREE.Texture).dispose();
+        }
+      }
+      mat.dispose();
+    });
+  });
+}
+
+/**
+ * Loads one of the 9 official GitHub Release .glb circuits using Cache API + GLTFLoader + DRACOLoader,
+ * centers it around the road bounding box, extracts a closed spline (or fallback outline), and snaps
+ * every point vertically onto the real asphalt surface using a downward THREE.Raycaster.
+ */
+export async function loadAndPrepareGlbTrack(
+  def: GlbTrackDefinition,
+  quality: GraphicsQuality,
+  maxAnisotropy: number,
+  signal: AbortSignal,
+  onStatus: (s: GlbLoadStatus) => void
+): Promise<LoadedGlbTrack> {
+  const { buffer, fromCache } = await fetchGlbWithCache(def, signal, onStatus);
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+
+  onStatus({
+    phase: 'PARSING',
+    trackLabel: def.label,
+    progress: 90,
+    loadedMB: buffer.byteLength / (1024 * 1024),
+    totalMB: buffer.byteLength / (1024 * 1024),
+    fromCache,
+  });
+
+  const gltfLoader = new GLTFLoader();
+  gltfLoader.setDRACOLoader(getDracoLoader());
+
+  const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+    gltfLoader.parse(
+      buffer,
+      '',
+      (parsed) => resolve(parsed),
+      (err) => reject(err instanceof Error ? err : new Error(String(err)))
+    );
+  });
+
+  if (signal.aborted) {
+    disposeObjectTree(gltf.scene);
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
+  const root = gltf.scene;
+  root.updateMatrixWorld(true);
+
+  const { roadMeshes, isStrictNamedRoad } = collectRoadMeshes(root, def);
+
+  // Center the whole circuit cleanly on the detected road bounding box (crucial for offset tracks like Nürburgring/Motegi!)
+  const rawRoadBox = new THREE.Box3();
+  if (roadMeshes.length > 0) {
+    for (const rm of roadMeshes) {
+      rawRoadBox.expandByObject(rm);
+    }
+  } else {
+    rawRoadBox.setFromObject(root);
+  }
+  rawRoadBox.getCenter(_tmpCenter);
+  const shiftX = -_tmpCenter.x;
+  const shiftY = -rawRoadBox.min.y;
+  const shiftZ = -_tmpCenter.z;
+  root.position.set(shiftX, shiftY, shiftZ);
+  root.updateMatrixWorld(true);
+
+  const roadBox = new THREE.Box3();
+  if (roadMeshes.length > 0) {
+    for (const rm of roadMeshes) {
+      roadBox.expandByObject(rm);
+    }
+  } else {
+    roadBox.setFromObject(root);
+  }
+
+  const minRoadY = roadBox.min.y;
+  const maxRoadY = roadBox.max.y;
+  const rayStartY = maxRoadY + 180;
+  const rayTargets = roadMeshes.length > 0 ? roadMeshes : [root];
+
+  const sampleGroundY = (x: number, z: number, fallbackY: number): number => {
+    _rayOrigin.set(x, rayStartY, z);
+    _raycaster.set(_rayOrigin, _down);
+    _raycaster.near = 0.5;
+    _raycaster.far = maxRoadY - minRoadY + 380;
+    const hits = _raycaster.intersectObjects(rayTargets, true);
+    if (hits.length > 0) {
+      // Pick the first hit that lies within realistic road elevation bounds
+      for (let i = 0; i < hits.length; i++) {
+        const y = hits[i].point.y;
+        if (y >= minRoadY - 4 && y <= maxRoadY + 10) {
+          return y;
+        }
+      }
+      return hits[0].point.y;
+    }
+    return fallbackY;
+  };
+
+  // Extract closed centerline loop directly from real road meshes (when named cleanly)
+  let rawLoop: [number, number, number][] | null = null;
+  let usedAutoLoop = false;
+
+  if (isStrictNamedRoad) {
+    rawLoop = extractClosedLoopFromRoadMeshes(roadMeshes, roadBox);
+    if (rawLoop) {
+      usedAutoLoop = true;
+    }
+  }
+
+  if (!rawLoop) {
+    rawLoop = buildFallbackOutlineOnBox(def, roadBox);
+    usedAutoLoop = false;
+  }
+
+  // Build intermediate curve to resample evenly, then raycast-snap every sample onto real GLB asphalt!
+  const roughCurve = new THREE.CatmullRomCurve3(
+    rawLoop.map((p) => new THREE.Vector3(p[0], p[1], p[2])),
+    true,
+    'catmullrom',
+    0.5
+  );
+
+  const sampleCount = 128;
+  const snappedPts: THREE.Vector3[] = [];
+  for (let i = 0; i < sampleCount; i++) {
+    const pt = roughCurve.getPointAt(i / sampleCount);
+    const groundY = sampleGroundY(pt.x, pt.z, pt.y);
+    snappedPts.push(new THREE.Vector3(pt.x, groundY + 0.08, pt.z));
+  }
+
+  // Tiny elevation smoothing pass so sudden single-ray kerb/bridge spikes never jitter cars
+  const smoothedPts: THREE.Vector3[] = snappedPts.map((p, i) => {
+    const prev = snappedPts[(i - 1 + sampleCount) % sampleCount];
+    const next = snappedPts[(i + 1) % sampleCount];
+    return new THREE.Vector3(p.x, prev.y * 0.2 + p.y * 0.6 + next.y * 0.2, p.z);
+  });
+
+  const finalCurve = new THREE.CatmullRomCurve3(smoothedPts, true, 'catmullrom', 0.45);
+  const trackLengthMeters = finalCurve.getLength();
+
+  const splinePoints: [number, number, number][] = smoothedPts.map((p) => [p.x, p.y, p.z]);
+
+  optimizeGlbMaterials(root, quality, maxAnisotropy);
+
+  onStatus({
+    phase: 'READY',
+    trackLabel: def.label,
+    progress: 100,
+    loadedMB: buffer.byteLength / (1024 * 1024),
+    totalMB: buffer.byteLength / (1024 * 1024),
+    fromCache,
+    usedAutoLoop,
+  });
+
+  return {
+    root,
+    roadMeshes,
+    curve: finalCurve,
+    splinePoints,
+    trackLengthMeters,
+    roadBox,
+    maxRoadY,
+    minRoadY,
+    usedAutoLoop,
+    fromCache,
+    sampleGroundY,
+    dispose: () => disposeObjectTree(root),
+  };
+}

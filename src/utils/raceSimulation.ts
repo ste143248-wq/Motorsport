@@ -137,7 +137,7 @@ export function stepRaceSimulationTick(
 } {
   const circuit = getCurrentCircuit(career);
   const playerTeam = getPlayerTeam(career);
-  const baseLapDuration = 14.5;
+  const baseLapDuration = 22.0;
   const baseRealLap = 74 + circuit.lengthKm * 2.2;
 
   simCtx.raceTimeSec += dt;

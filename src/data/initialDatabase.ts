@@ -23,88 +23,96 @@ import {
   getTierEconomyScale,
 } from './economyConfig';
 
+// Authentic 3.5x Grand Prix F1 spline loops (~2,200 - 2,500m circumference, wide long main straights)
+const S = 3.5;
+
 const PARK_SPLINE: [number, number, number][] = [
-  [28, 0, 42],
-  [78, 0, 42],
-  [104, 0, 28],
-  [98, 0, -4],
-  [66, 0, -24],
-  [36, 0, -14],
-  [14, 0, -42],
-  [-32, 0, -48],
-  [-82, 0, -34],
-  [-104, 0, -2],
-  [-92, 0, 32],
-  [-58, 0, 42],
-  [-18, 0, 42],
+  [28 * S, 0, 42 * S],
+  [82 * S, 0, 42 * S],
+  [112 * S, 0, 32 * S], // Heavy braking T1
+  [114 * S, 0, 12 * S],
+  [92 * S, 0, -4 * S], // Fast sweeping right
+  [104 * S, 0, -26 * S], // Technical chicane
+  [76 * S, 0, -36 * S],
+  [46 * S, 0, -22 * S], // Fast S-curves
+  [18 * S, 0, -44 * S],
+  [-22 * S, 0, -54 * S], // Back straight
+  [-72 * S, 0, -48 * S],
+  [-108 * S, 0, -26 * S], // Hairpin braking zone
+  [-98 * S, 0, 2 * S],
+  [-110 * S, 0, 28 * S], // Parabolica entry
+  [-76 * S, 0, 42 * S],
+  [-22 * S, 0, 42 * S],
 ];
 
 const HARBOUR_SPLINE: [number, number, number][] = [
-  [26, 0, 40],
-  [72, 0, 40],
-  [96, 0, 24],
-  [92, 0, -6],
-  [62, 0, -16],
-  [48, 0, -42],
-  [10, 0, -52],
-  [-24, 0, -26],
-  [-58, 0, -44],
-  [-96, 0, -24],
-  [-98, 0, 14],
-  [-72, 0, 40],
-  [-24, 0, 40],
+  [26 * S, 0, 40 * S],
+  [78 * S, 0, 40 * S],
+  [104 * S, 0, 26 * S], // Marina T1
+  [100 * S, 0, 2 * S],
+  [74 * S, 0, -10 * S], // Harbour chicane
+  [66 * S, 0, -34 * S],
+  [36 * S, 0, -54 * S], // Tight hairpin
+  [4 * S, 0, -46 * S],
+  [-22 * S, 0, -24 * S], // Waterfront esses
+  [-58 * S, 0, -46 * S],
+  [-98 * S, 0, -32 * S],
+  [-108 * S, 0, 6 * S],
+  [-82 * S, 0, 40 * S],
+  [-26 * S, 0, 40 * S],
 ];
 
 const NIGHT_SPLINE: [number, number, number][] = [
-  [28, 0, 44],
-  [82, 0, 44],
-  [102, 0, 26],
-  [96, 0, -12],
-  [62, 0, -28],
-  [28, 0, -10],
-  [6, 0, -44],
-  [-40, 0, -46],
-  [-62, 0, -20],
-  [-98, 0, -16],
-  [-102, 0, 22],
-  [-74, 0, 44],
-  [-22, 0, 44],
+  [28 * S, 0, 44 * S],
+  [84 * S, 0, 44 * S],
+  [108 * S, 0, 28 * S], // Floodlit T1
+  [102 * S, 0, -10 * S],
+  [72 * S, 0, -28 * S], // Stadium chicane
+  [40 * S, 0, -12 * S],
+  [16 * S, 0, -46 * S],
+  [-28 * S, 0, -54 * S],
+  [-64 * S, 0, -26 * S], // 90-degree street section
+  [-102 * S, 0, -18 * S],
+  [-108 * S, 0, 20 * S],
+  [-78 * S, 0, 44 * S],
+  [-24 * S, 0, 44 * S],
 ];
 
 const DESERT_SPLINE: [number, number, number][] = [
-  [30, 0, 42],
-  [86, 0, 42],
-  [112, 0, 22],
-  [102, 0, -14],
-  [68, 0, -42],
-  [22, 0, -34],
-  [-8, 0, -50],
-  [-58, 0, -44],
-  [-102, 0, -22],
-  [-108, 0, 16],
-  [-76, 0, 42],
-  [-22, 0, 42],
+  [30 * S, 0, 42 * S],
+  [88 * S, 0, 42 * S],
+  [118 * S, 0, 24 * S], // Long braking zone
+  [108 * S, 0, -14 * S],
+  [74 * S, 0, -44 * S], // High-speed sweeper
+  [32 * S, 0, -32 * S],
+  [0 * S, 0, -54 * S], // Fast desert esses
+  [-48 * S, 0, -50 * S],
+  [-92 * S, 0, -34 * S],
+  [-116 * S, 0, -8 * S], // Hairpin
+  [-106 * S, 0, 22 * S],
+  [-78 * S, 0, 42 * S],
+  [-24 * S, 0, 42 * S],
 ];
 
 const MAP_PRESETS = {
   HARBOUR: {
     mapTheme: 'HARBOUR' as const,
-    carScale: 0.45,
+    carScale: 1.15,
     splinePoints: HARBOUR_SPLINE,
   },
   PARK: {
     mapTheme: 'PARK' as const,
-    carScale: 0.45,
+    carScale: 1.15,
     splinePoints: PARK_SPLINE,
   },
   NIGHT: {
     mapTheme: 'NIGHT' as const,
-    carScale: 0.45,
+    carScale: 1.15,
     splinePoints: NIGHT_SPLINE,
   },
   DESERT: {
     mapTheme: 'DESERT' as const,
-    carScale: 0.45,
+    carScale: 1.15,
     splinePoints: DESERT_SPLINE,
   },
 };

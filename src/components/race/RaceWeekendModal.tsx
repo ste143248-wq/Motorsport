@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -43,10 +43,19 @@ import {
 import {
   createInitialRaceCars,
   RaceSimulationContext,
-  stepRaceSimulationTick,
 } from '../../utils/raceSimulation';
 import { getTireCompoundColor } from '../../utils/liveryTexture';
-import RaceCircuit3D, { BroadcastCameraMode } from '../three/RaceCircuit3D';
+import { getGlbTrackForCircuit } from '../../data/glbTracks';
+import {
+  detectDefaultGraphicsQuality,
+  getDeviceMemoryGB,
+  GlbLoadStatus,
+  GraphicsQuality,
+} from '../../utils/glbTrackLoader';
+import RaceCircuit3D, {
+  BroadcastCameraMode,
+  RaceHudSnapshot,
+} from '../three/RaceCircuit3D';
 
 interface RaceWeekendModalProps {
   career: CareerState;
@@ -175,9 +184,51 @@ export default function RaceWeekendModal({
   const [p1Panel, setP1Panel] = useState<DriverPanelTab>(null);
   const [p2Panel, setP2Panel] = useState<DriverPanelTab>(null);
 
-  // Precompute SVG minimap projection straight from calibrated splinePoints
+  // Real GLB track mapping, local Cache API download progress, and device RAM quality selector
+  const glbTrack = useMemo(
+    () =>
+      getGlbTrackForCircuit(
+        circuit,
+        career.currentRoundIndex,
+        career.season,
+        playerTeam.tier
+      ),
+    [circuit, career.currentRoundIndex, career.season, playerTeam.tier]
+  );
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() => {
+    try {
+      const saved = localStorage.getItem('mm_graphics_quality');
+      if (saved === 'HIGH' || saved === 'MEDIUM' || saved === 'LOW') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return detectDefaultGraphicsQuality();
+  });
+  const [glbStatus, setGlbStatus] = useState<GlbLoadStatus>({
+    phase: 'IDLE',
+    trackLabel: glbTrack.label,
+    progress: 0,
+    loadedMB: 0,
+    totalMB: glbTrack.approxSizeMB,
+    fromCache: false,
+  });
+  const [glbSplinePoints, setGlbSplinePoints] = useState<[number, number, number][] | null>(null);
+  const deviceMemoryGB = useMemo(() => getDeviceMemoryGB(), []);
+
+  const handleSelectQuality = (q: GraphicsQuality) => {
+    setGraphicsQuality(q);
+    try {
+      localStorage.setItem('mm_graphics_quality', q);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const activeSplinePoints = glbSplinePoints ?? circuit.splinePoints;
+
+  // Precompute SVG minimap projection straight from active spline (real GLB once loaded, procedural fallback before)
   const minimapData = useMemo(() => {
-    const pts = circuit.splinePoints;
+    const pts = activeSplinePoints;
     let minX = Infinity;
     let maxX = -Infinity;
     let minZ = Infinity;
@@ -211,11 +262,11 @@ export default function RaceWeekendModal({
 
     const sfPt = project(pts[0][0], pts[0][2]);
     return { size, pathD, project, sfPt };
-  }, [circuit.splinePoints]);
+  }, [activeSplinePoints]);
 
-  // Helper to estimate a car's world (x, z) along the polyline for the vector minimap
+  // Helper to estimate a car's world (x, z) along the active spline for the vector minimap
   const getCarMinimapCoords = (trackProgress: number) => {
-    const pts = circuit.splinePoints;
+    const pts = activeSplinePoints;
     const n = pts.length;
     const t = ((trackProgress % 1) + 1) % 1;
     const f = t * n;
@@ -309,62 +360,22 @@ export default function RaceWeekendModal({
     setPhase('RACE_3D');
   };
 
-  // Race Physics Loop with sub-stepping for smooth ×12 speed
-  useEffect(() => {
-    if (phase !== 'RACE_3D') return;
+  // React HUD snapshot callback invoked by RaceCircuit3D every 500ms (decoupled from 60 FPS WebGL loop)
+  const handleHudSync = (snap: RaceHudSnapshot) => {
+    setCurrentWeather(snap.activeWeather);
+    setSafetyCarLaps(snap.scLapsRemaining);
+    setLeaderLap(snap.leaderLap);
+    setRaceTimeSec(snap.raceTimeSec);
 
-    let last = performance.now();
-    let timerId = 0;
+    if (snap.leaderFinished) {
+      setFinalResults(snap.sortedCars);
+      setRaceSpeed(0);
+      setPhase('PODIUM');
+      return;
+    }
 
-    const step = () => {
-      const now = performance.now();
-      const rawDt = Math.min(0.08, (now - last) / 1000);
-      last = now;
-
-      if (raceSpeed > 0) {
-        const subSteps = raceSpeed >= 12 ? 3 : raceSpeed >= 4 ? 2 : 1;
-        const stepDt = (rawDt * raceSpeed) / subSteps;
-        const simCtx = simCtxRef.current;
-
-        for (let s = 0; s < subSteps; s++) {
-          if (simCtx.scLapsRemaining > 0) {
-            safetyCarProgressRef.current =
-              (safetyCarProgressRef.current + (stepDt / 14.5) * 0.68) % 1;
-          }
-
-          const tickOut = stepRaceSimulationTick(
-            carsRef.current,
-            career,
-            weekend.forecast,
-            simCtx,
-            stepDt,
-            now,
-            true
-          );
-
-          carsRef.current = tickOut.sortedCars;
-          setCurrentWeather(tickOut.activeWeather);
-          setSafetyCarLaps(simCtx.scLapsRemaining);
-          setLeaderLap(tickOut.leaderLap);
-          setRaceTimeSec(simCtx.raceTimeSec);
-
-          if (tickOut.leaderFinished) {
-            setFinalResults(tickOut.sortedCars);
-            setRaceSpeed(0);
-            setPhase('PODIUM');
-            return;
-          }
-        }
-
-        setHudTick((t) => (t + 1) % 10000);
-      }
-
-      timerId = window.setTimeout(step, 50);
-    };
-
-    timerId = window.setTimeout(step, 50);
-    return () => clearTimeout(timerId);
-  }, [phase, raceSpeed, circuit, weekend.forecast, career]);
+    setHudTick((t) => (t + 1) % 10000);
+  };
 
   const updatePlayerCar = (
     slot: 1 | 2,
@@ -1115,13 +1126,50 @@ export default function RaceWeekendModal({
       <div className="absolute inset-0">
         <RaceCircuit3D
           circuit={circuit}
+          career={career}
+          forecast={weekend.forecast}
+          raceSpeed={raceSpeed}
           carsRef={carsRef}
+          simCtxRef={simCtxRef}
           cameraMode={cameraMode}
           weather={currentWeather}
           safetyCarActive={safetyCarLaps > 0}
           safetyCarProgressRef={safetyCarProgressRef}
+          onHudSync={handleHudSync}
+          glbTrack={glbTrack}
+          graphicsQuality={graphicsQuality}
+          onGlbStatusChange={setGlbStatus}
+          onTrackSplineReady={setGlbSplinePoints}
         />
       </div>
+
+      {/* Download / Cache progress banner (disappears automatically once real .glb is ready) */}
+      {(glbStatus.phase === 'CHECKING_CACHE' ||
+        glbStatus.phase === 'DOWNLOADING' ||
+        glbStatus.phase === 'PARSING') && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 w-72 bg-[#0c0f14]/95 border border-white/15 rounded-xl px-3 py-2 shadow-2xl pointer-events-none">
+          <div className="flex items-center justify-between text-[10px] font-semibold mb-1">
+            <span className="text-white truncate pr-2">
+              {glbStatus.fromCache ? 'Caricamento da cache' : `Circuito 3D: ${glbStatus.trackLabel}`}
+            </span>
+            <span className="font-mono-tabular text-sky-400 shrink-0">{glbStatus.progress}%</span>
+          </div>
+          <div className="w-full h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+            <div
+              className="h-full bg-sky-500 transition-all duration-150"
+              style={{ width: `${Math.max(4, glbStatus.progress)}%` }}
+            />
+          </div>
+          <div className="text-[9px] text-zinc-400 mt-1 flex items-center justify-between font-mono-tabular">
+            <span>
+              {glbStatus.phase === 'PARSING'
+                ? 'Estrazione pista e raycast...'
+                : `${glbStatus.loadedMB.toFixed(1)} / ${glbStatus.totalMB.toFixed(1)} MB`}
+            </span>
+            <span>{glbStatus.fromCache ? 'Istantaneo' : 'Cache locale'}</span>
+          </div>
+        </div>
+      )}
 
       {/* TOP-LEFT RACE HEADER (compact solid dark, NO backdrop-blur) */}
       <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-2 pointer-events-auto">
@@ -1141,6 +1189,36 @@ export default function RaceWeekendModal({
               SC {safetyCarLaps}g
             </div>
           )}
+        </div>
+
+        {/* Compact 3D Quality Selector (auto-low on <= 4GB RAM) */}
+        <div
+          className="bg-[#0c0f14]/92 border border-white/15 rounded-xl p-1 flex items-center gap-0.5 text-[10px]"
+          title={
+            deviceMemoryGB !== null
+              ? `Qualità 3D (RAM rilevata: ${deviceMemoryGB} GB)`
+              : 'Qualità 3D'
+          }
+        >
+          {(
+            [
+              { id: 'HIGH', label: 'Alta' },
+              { id: 'MEDIUM', label: 'Media' },
+              { id: 'LOW', label: 'Leggera' },
+            ] as const
+          ).map((q) => (
+            <button
+              key={q.id}
+              onClick={() => handleSelectQuality(q.id)}
+              className={`px-1.5 py-0.5 rounded-md font-semibold cursor-pointer whitespace-nowrap ${
+                graphicsQuality === q.id
+                  ? 'bg-sky-600 text-white'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              {q.label}
+            </button>
+          ))}
         </div>
       </div>
 

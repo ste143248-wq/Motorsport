@@ -36,7 +36,7 @@ export function createTrackAsphaltTexture(
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  const base = isWet ? '#14181f' : isNight ? '#1b2029' : '#262a31';
+  const base = isWet ? '#14181f' : isNight ? '#191d25' : '#1e2229';
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, size, size);
 
@@ -47,9 +47,9 @@ export function createTrackAsphaltTexture(
     const lum = isWet
       ? 16 + ((i * 17) % 24)
       : isNight
-        ? 22 + ((i * 17) % 26)
-        : 32 + ((i * 17) % 30);
-    ctx.fillStyle = `rgb(${lum},${lum + 1},${lum + 4})`;
+        ? 22 + ((i * 17) % 24)
+        : 26 + ((i * 17) % 26);
+    ctx.fillStyle = `rgb(${lum},${lum + 2},${lum + 5})`;
     ctx.fillRect(x, y, 2, 2);
   }
 
@@ -81,17 +81,17 @@ export function createTrackAsphaltTexture(
   }
 
   // Crisp bright white boundary lines inside edge
-  const lineCol = isNight ? 'rgba(241,245,249,0.95)' : 'rgba(248,250,252,0.92)';
+  const lineCol = isNight ? 'rgba(241,245,249,0.95)' : 'rgba(248,250,252,0.95)';
   ctx.fillStyle = lineCol;
-  ctx.fillRect(20, 0, 18, size);
-  ctx.fillRect(size - 38, 0, 18, size);
+  ctx.fillRect(18, 0, 20, size);
+  ctx.fillRect(size - 38, 0, 20, size);
 
-  // Subtle dashed centerline guide faint rubber edge
-  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  // Subtle curb border shoulder
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
   ctx.fillRect(0, 0, 12, size);
   ctx.fillRect(size - 12, 0, 12, size);
 
-  return setupTex(canvas, maxAnisotropy, 1, 56, false);
+  return setupTex(canvas, maxAnisotropy, 1, 90, false);
 }
 
 export function createCurbBiomeTexture(
