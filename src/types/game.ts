@@ -334,6 +334,24 @@ export interface RaceCarTelemetry {
   partHealth?: Record<PartType, number>;
 }
 
+export interface ChassisProfile {
+  tyreWear: number; // 1-5 stars
+  fuelEfficiency: number; // 1-5 stars
+  improvability: number; // 1-5 stars
+  repairability: number; // 1-5 stars
+}
+
+export interface LastSeasonSummary {
+  finishedSeason: number;
+  previousTier: SeriesTier;
+  newTier: SeriesTier;
+  standingPos: number;
+  points: number;
+  seasonBonus: number;
+  promoted: boolean;
+  relegated: boolean;
+}
+
 export interface CareerState {
   version: number;
   managerName: string;
@@ -357,6 +375,8 @@ export interface CareerState {
   calendars: Record<SeriesTier, string[]>; // circuit IDs
   circuits: Circuit[];
   activeRaceWeekend: RaceWeekendSetupState | null;
+  chassis?: ChassisProfile;
+  lastSeasonSummary?: LastSeasonSummary | null;
   lastRaceSummary: {
     circuitName: string;
     p1Name: string;

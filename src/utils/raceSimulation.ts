@@ -9,6 +9,7 @@ import {
 import {
   calculatePitStopMetrics,
   getCarRatingForSlot,
+  getChassisProfile,
   getCurrentCircuit,
   getDriverOverall,
   getPartLabel,
@@ -154,6 +155,7 @@ export function stepRaceSimulationTick(
   const refuelingAllowed = isGmaRuleActive(career, 'REFUELING_ALLOWED', playerTeam.tier);
   const tyreWarmupBan = isGmaRuleActive(career, 'TYRE_WARMUP_BAN', playerTeam.tier);
   const pitMetrics = calculatePitStopMetrics(career);
+  const chassis = getChassisProfile(career);
   const raceEngineers = career.staff.filter(
     (s) => s.teamId === career.playerTeamId && s.role === 'RACE_ENGINEER'
   );
@@ -185,7 +187,10 @@ export function stepRaceSimulationTick(
           const hadError = Math.random() * 100 < errorChance ? 2.1 : 0;
           const fuelAddSec =
             refuelingAllowed && car.nextFuelLaps > 0 ? Math.min(2.4, car.nextFuelLaps * 0.14) : 0;
-          car.pitTimerSec = baseStop + hadError + fuelAddSec + (car.repairInPit ? 3.2 : 0);
+          const repairDuration = car.isPlayer
+            ? Math.max(1.5, 3.2 - (chassis.repairability - 3) * 0.45)
+            : 3.2;
+          car.pitTimerSec = baseStop + hadError + fuelAddSec + (car.repairInPit ? repairDuration : 0);
         }
       } else if (car.pitPhase === 'STOPPED') {
         car.speedKmh = 0;
@@ -197,17 +202,18 @@ export function stepRaceSimulationTick(
           if (refuelingAllowed && car.nextFuelLaps > 0) {
             car.fuelLaps = Math.min(circuit.laps + 1.5, car.fuelLaps + car.nextFuelLaps);
           }
+          const repairHeal = car.isPlayer ? 32 + (chassis.repairability - 3) * 5 : 32;
           if (car.repairInPit && car.partHealth) {
             partKeys.forEach((pt) => {
               if (car.partHealth![pt] < 75) {
-                car.partHealth![pt] = Math.min(100, car.partHealth![pt] + 32);
+                car.partHealth![pt] = Math.min(100, car.partHealth![pt] + repairHeal);
               }
             });
             car.carCondition = Math.round(
               partKeys.reduce((sum, pt) => sum + car.partHealth![pt], 0) / partKeys.length
             );
           } else if (car.repairInPit) {
-            car.carCondition = Math.min(100, car.carCondition + 32);
+            car.carCondition = Math.min(100, car.carCondition + repairHeal);
           }
           car.pitRequested = false;
           car.repairInPit = false;
@@ -324,7 +330,14 @@ export function stepRaceSimulationTick(
             : 1.0) *
       (circuit.keyStats.usuraGomme * 0.3);
 
-    car.tireWear = Math.max(0, car.tireWear - deltaProg * 6.5 * wearRate);
+    const chassisWearMult = car.isPlayer
+      ? Math.max(0.78, 1 - (chassis.tyreWear - 3) * 0.08)
+      : 1.0;
+    const chassisFuelMult = car.isPlayer
+      ? Math.max(0.8, 1 - (chassis.fuelEfficiency - 3) * 0.07)
+      : 1.0;
+
+    car.tireWear = Math.max(0, car.tireWear - deltaProg * 6.5 * wearRate * chassisWearMult);
     const minTempFloor = car.tireTemp < 66 ? 66 : 66;
     const targetTempDelta =
       car.tireTemp < 66
@@ -341,7 +354,9 @@ export function stepRaceSimulationTick(
     car.fuelLaps = Math.max(
       0,
       car.fuelLaps -
-        deltaProg * (car.engineMode === 'SORPASSO' ? 1.22 : car.engineMode === 'RISPARMIO' ? 0.8 : 1.0)
+        deltaProg *
+          (car.engineMode === 'SORPASSO' ? 1.22 : car.engineMode === 'RISPARMIO' ? 0.8 : 1.0) *
+          chassisFuelMult
     );
 
     // Immediate Out-of-Fuel DNF

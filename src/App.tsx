@@ -31,6 +31,7 @@ import {
 import {
   advanceCareerDays,
   applyPostRaceResults,
+  applyPreSeasonSetup,
   createNewCareer,
   deleteCareer,
   getExpiredPersonnel,
@@ -124,7 +125,7 @@ export default function App() {
     );
   }
 
-  // Automatic Pre-Season Livery & Target Screen at start of every new season
+  // Automatic Pre-Season Objective, Chassis Builder & Livery Screen at start of every new season
   if (career.pendingPreSeasonSetup) {
     const playerTeam = getPlayerTeam(career);
     return (
@@ -135,19 +136,10 @@ export default function App() {
           team={playerTeam}
           seasonNumber={career.season}
           initialManagerName={career.managerName || 'Team Principal'}
-          onConfirm={({ livery, seasonTargetPos }) => {
-            setCareer((prev) => {
-              if (!prev) return prev;
-              return {
-                ...prev,
-                pendingPreSeasonSetup: false,
-                teams: prev.teams.map((t) =>
-                  t.id === prev.playerTeamId
-                    ? { ...t, livery, seasonTargetPos }
-                    : t
-                ),
-              };
-            });
+          lastSeasonSummary={career.lastSeasonSummary ?? null}
+          onConfirm={(payload) => {
+            setCareer((prev) => (prev ? applyPreSeasonSetup(prev, payload) : prev));
+            setActiveSection(NavSection.HOME);
           }}
         />
       </>

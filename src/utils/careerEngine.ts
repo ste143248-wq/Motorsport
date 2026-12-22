@@ -3,10 +3,12 @@ import {
   CarPart,
   CarSetup,
   CareerState,
+  ChassisProfile,
   Circuit,
   Driver,
   GMARule,
   HQBuilding,
+  LiveryConfig,
   NavSection,
   PartType,
   PitCrewMember,
@@ -417,14 +419,15 @@ export function advanceCareerDays(state: CareerState, daysToAdvance: number): Ca
     }
   }
 
-  // 2. Advance Factory Upgrades on parts (Fabbrica + Centro Design + Chief Engineer skills)
+  // 2. Advance Factory Upgrades on parts (Fabbrica + Centro Design + Chief Engineer + Chassis stats)
   const chief = next.staff.find((s) => s.teamId === next.playerTeamId && s.role === 'CHIEF_ENGINEER');
+  const chassis = getChassisProfile(next);
   const factoryBaseBonus =
     1 +
     (getBuildingLevel(next, 'fabbrica') - 1) * 0.22 +
     (getBuildingLevel(next, 'centroDesign') - 1) * 0.12;
-  const chiefPerfFactor = chief ? 1 + (chief.skillDesign - 10) * 0.025 : 1;
-  const chiefRelFactor = chief ? 1 + (chief.skillReliability - 10) * 0.03 : 1;
+  const chiefPerfFactor = (chief ? 1 + (chief.skillDesign - 10) * 0.025 : 1) * (1 + (chassis.improvability - 3) * 0.12);
+  const chiefRelFactor = (chief ? 1 + (chief.skillReliability - 10) * 0.03 : 1) * (1 + (chassis.repairability - 3) * 0.12);
 
   next.parts = next.parts.map((part) => {
     if (!part.upgradeTarget || part.assignedMechanics <= 0) return part;
@@ -1123,12 +1126,26 @@ export function applyPostRaceResults(
       d.seasonPoints = 0;
     });
 
+    const finishedSeason = next.season;
+    const finishedSeasonPts =
+      playerStandingsList.find((t) => t.id === next.playerTeamId)?.seasonPoints ?? 0;
+
     // Reset team season points & advance calendar
     next.teams.forEach((t) => (t.seasonPoints = 0));
     next.season += 1;
     next.currentRoundIndex = 0;
     next.day = 1;
     next.pendingPreSeasonSetup = true;
+    next.lastSeasonSummary = {
+      finishedSeason,
+      previousTier: playerTeam.tier,
+      newTier: next.teams[pTeamIdx].tier,
+      standingPos: playerStandingPos,
+      points: finishedSeasonPts,
+      seasonBonus,
+      promoted: promotedIds.has(next.playerTeamId),
+      relegated: relegatedIds.has(next.playerTeamId),
+    };
 
     // Resolve open GMA proposals and generate 3 NEW GMA proposals for the upcoming season!
     const resolvedRules = next.gmaRules.map((r) => {
@@ -1277,6 +1294,58 @@ export function getCarRadarStats(state: CareerState, slot: 1 | 2): CarRadarStats
     curveMedie: norm(sosp * 0.4 + alaAnt * 0.3 + alaPost * 0.3),
     curveVeloci: norm(alaPost * 0.55 + alaAnt * 0.25 + motore * 0.2),
   };
+}
+
+export function getChassisProfile(state: CareerState): ChassisProfile {
+  return (
+    state.chassis ?? {
+      tyreWear: 3,
+      fuelEfficiency: 3,
+      improvability: 3,
+      repairability: 3,
+    }
+  );
+}
+
+export function applyPreSeasonSetup(
+  state: CareerState,
+  payload: {
+    livery: LiveryConfig;
+    seasonTargetPos: number;
+    chairmanBudgetGrant?: number;
+    chassisCost?: number;
+    chassisProfile?: ChassisProfile;
+  }
+): CareerState {
+  const next = structuredClone(state) as CareerState;
+  const grant = Math.max(0, payload.chairmanBudgetGrant ?? 0);
+  const cost = Math.max(0, payload.chassisCost ?? 0);
+  const profile: ChassisProfile = payload.chassisProfile ?? getChassisProfile(next);
+  const imprDelta = (profile.improvability - 3) * 18;
+  const relDelta = (profile.repairability - 3) * 5;
+
+  next.pendingPreSeasonSetup = false;
+  next.chassis = profile;
+  next.teams = next.teams.map((t) =>
+    t.id === next.playerTeamId
+      ? {
+          ...t,
+          livery: payload.livery,
+          seasonTargetPos: payload.seasonTargetPos,
+          budget: Math.max(0, t.budget + grant - cost),
+        }
+      : t
+  );
+
+  if (imprDelta !== 0 || relDelta !== 0) {
+    next.parts = next.parts.map((p) => ({
+      ...p,
+      maxPerformance: Math.max(p.performance + 15, p.maxPerformance + imprDelta),
+      reliability: Math.max(55, Math.min(92, p.reliability + relDelta)),
+    }));
+  }
+
+  return next;
 }
 
 export { createNewCareer };
