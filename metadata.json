@@ -1,0 +1,6 @@
+{
+  "name": "Apex Principal — Motorsport Management",
+  "description": "Gestionale motorsport completo in formato orizzontale con sviluppo monoposto 3D, HQ campus, scouting su 3 campionati e regia gara 3D.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
