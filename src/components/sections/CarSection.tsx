@@ -29,8 +29,8 @@ import {
   TireCompound,
 } from '../../types/game';
 import {
-  estimateFactoryPartDays,
-  estimateTotalFactoryDays,
+  estimateFactoryPartSplitDays,
+  estimateTotalFactorySplitDays,
   formatMoney,
   getBuildingLevel,
   getCarRatingForSlot,
@@ -538,8 +538,7 @@ export default function CarSection({
   const [selectedSlots, setSelectedSlots] = useState<Partial<Record<1 | 2 | 3 | 4 | 5, string>>>({
     1: 't1_1',
   });
-  const [fitTypeFilter, setFitTypeFilter] = useState<PartType>(PartType.MOTORE);
-  const [fitTargetSlot, setFitTargetSlot] = useState<1 | 2>(1);
+  const [fitTypeFilter, setFitTypeFilter] = useState<'ALL' | PartType>(PartType.MOTORE);
 
   const getPartGradeBadge = (part: CarPart): { label: string; badgeClass: string } => {
     if (!part.grade) {
@@ -868,7 +867,7 @@ export default function CarSection({
   };
 
   const factoryPriority = career.factoryReliabilityPriority ?? 50;
-  const totalFactoryEtaDays = estimateTotalFactoryDays(career);
+  const totalFactorySplitEta = estimateTotalFactorySplitDays(career);
 
   const sectionTitle =
     activeTab === 'DESIGN' && designScreenOpen
@@ -1433,142 +1432,118 @@ export default function CarSection({
         </div>
       )}
 
-      {/* TAB 2: MONTA COMPONENTI (All-in-One 3-Column Zero-Scroll Layout: Auto 1 | Inventory | Auto 2) */}
+      {/* TAB 2: MONTA COMPONENTI (Clean 2-Column Layout: 65% Parts List | 35% Auto 1 & Auto 2 Summary) */}
       {activeTab === 'FIT' && (
-        <div className="flex-1 min-h-0 p-2.5 grid grid-cols-1 lg:grid-cols-[1fr_1.45fr_1fr] gap-2.5 overflow-hidden">
+        <div className="flex-1 min-h-0 p-3 grid grid-cols-1 lg:grid-cols-[65fr_35fr] gap-3 overflow-hidden">
           {(() => {
             const SLOT_ORDER: PartType[] = [
-              PartType.ALETTONE_ANT,
-              PartType.FRENI,
-              PartType.SOSPENSIONI,
               PartType.MOTORE,
               PartType.CAMBIO,
+              PartType.FRENI,
+              PartType.SOSPENSIONI,
+              PartType.ALETTONE_ANT,
               PartType.ALETTONE_POST,
             ];
 
-            const renderCarSlotColumn = (slot: 1 | 2, drv: typeof starter1) => {
+            const filteredParts = career.parts
+              .filter((p) => fitTypeFilter === 'ALL' || p.type === fitTypeFilter)
+              .sort((a, b) => {
+                if (fitTypeFilter === 'ALL' && a.type !== b.type) {
+                  return SLOT_ORDER.indexOf(a.type) - SLOT_ORDER.indexOf(b.type);
+                }
+                return b.performance - a.performance;
+              });
+
+            const renderCarSummaryCard = (slot: 1 | 2, drv: typeof starter1) => {
               const equippedParts = career.parts.filter((p) => p.equippedOn === slot);
-              const avgPerf = equippedParts.length
-                ? Math.round(
-                    equippedParts.reduce((s, p) => s + p.performance, 0) / equippedParts.length
-                  )
-                : 500;
+              const totalPerf = equippedParts.reduce((s, p) => s + p.performance, 0);
               const avgRel = equippedParts.length
                 ? Math.round(
                     equippedParts.reduce((s, p) => s + p.reliability, 0) / equippedParts.length
                   )
                 : 70;
-              const isSelectedCar = fitTargetSlot === slot;
 
               return (
                 <div
                   key={slot}
-                  className={`h-full min-h-0 bg-zinc-950/90 rounded-2xl p-3 flex flex-col gap-2 border transition-colors overflow-hidden ${
-                    isSelectedCar
-                      ? slot === 1
-                        ? 'border-orange-500/65 shadow-[0_0_20px_rgba(249,115,22,0.12)]'
-                        : 'border-sky-500/65 shadow-[0_0_20px_rgba(56,189,248,0.12)]'
-                      : 'border-white/10'
+                  className={`bg-zinc-950/90 rounded-2xl p-3 flex flex-col gap-2 border ${
+                    slot === 1 ? 'border-orange-500/45' : 'border-sky-500/45'
                   }`}
                 >
-                  {/* Header */}
-                  <div className="flex items-center justify-between border-b border-white/10 pb-1.5 shrink-0">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
                     <div className="min-w-0">
                       <div
                         className={`text-[10px] font-bold uppercase tracking-wider ${
                           slot === 1 ? 'text-orange-400' : 'text-sky-400'
                         }`}
                       >
-                        Auto {slot} · Morale {drv.morale}%
+                        Monoposto {slot}
                       </div>
-                      <div className="text-sm font-bold text-white truncate">{drv.name}</div>
+                      <div className="text-sm font-bold text-white truncate">
+                        Auto {slot} — {drv.name}
+                      </div>
                     </div>
-                    <div className="text-right font-mono-tabular shrink-0 pl-2">
-                      <div className="text-lg font-black text-white leading-none">
+                    <div className="text-right font-mono-tabular shrink-0 bg-zinc-900/90 border border-white/10 rounded-xl px-2.5 py-1">
+                      <div className="text-base font-black text-white leading-none">
                         {getCarRatingForSlot(career, slot)}
                       </div>
                       <div className="text-[9px] text-zinc-400 uppercase mt-0.5">Rating</div>
                     </div>
                   </div>
 
-                  {/* Compact Perf & Rel Bars */}
-                  <div className="grid grid-cols-2 gap-2 text-[10px] font-mono-tabular shrink-0">
-                    <div>
-                      <div className="flex justify-between text-zinc-300">
-                        <span>Prest.</span>
-                        <span className="text-violet-300 font-bold">{avgPerf} pt</span>
-                      </div>
-                      <div className="w-full h-1.5 bg-zinc-800 rounded-full mt-0.5 overflow-hidden">
-                        <div
-                          className="h-full bg-violet-500 rounded-full"
-                          style={{ width: `${Math.min(100, (avgPerf / 1000) * 100)}%` }}
-                        />
-                      </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs font-mono-tabular">
+                    <div className="rounded-xl bg-zinc-900/80 border border-white/10 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-sans text-zinc-400">Prest. totali</span>
+                      <span className="font-bold text-violet-300">{totalPerf} pt</span>
                     </div>
-                    <div>
-                      <div className="flex justify-between text-zinc-300">
-                        <span>Affid.</span>
-                        <span className={avgRel < 60 ? 'text-amber-400 font-bold' : 'text-emerald-400 font-bold'}>
-                          {avgRel}%
-                        </span>
-                      </div>
-                      <div className="w-full h-1.5 bg-zinc-800 rounded-full mt-0.5 overflow-hidden">
-                        <div
-                          className={`h-full rounded-full ${avgRel < 60 ? 'bg-amber-500' : 'bg-emerald-500'}`}
-                          style={{ width: `${avgRel}%` }}
-                        />
-                      </div>
+                    <div className="rounded-xl bg-zinc-900/80 border border-white/10 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-sans text-zinc-400">Affid. media</span>
+                      <span
+                        className={`font-bold ${
+                          avgRel < 60 ? 'text-amber-400' : 'text-emerald-400'
+                        }`}
+                      >
+                        {avgRel}%
+                      </span>
                     </div>
                   </div>
 
-                  {/* All 6 Slots Fitting in Full Column Height (Zero Scroll) */}
-                  <div className="flex-1 min-h-0 grid grid-rows-6 gap-1.5">
+                  <div className="space-y-1">
                     {SLOT_ORDER.map((pt) => {
                       const eq = equippedParts.find((p) => p.type === pt);
                       const eqGrade = eq ? getPartGradeBadge(eq) : null;
-                      const isActiveCategory = fitTypeFilter === pt;
-                      const activeExact = isActiveCategory && fitTargetSlot === slot;
+                      const isFiltered = fitTypeFilter === pt;
                       return (
                         <button
                           key={pt}
                           type="button"
-                          onClick={() => {
-                            setFitTypeFilter(pt);
-                            setFitTargetSlot(slot);
-                          }}
-                          className={`px-2.5 py-1.5 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 min-h-0 ${
-                            activeExact
+                          onClick={() => setFitTypeFilter(pt)}
+                          className={`w-full px-2.5 py-1.5 rounded-lg border text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                            isFiltered
                               ? slot === 1
-                                ? 'bg-orange-500/20 border-orange-500 text-white'
-                                : 'bg-sky-500/20 border-sky-400 text-white'
-                              : isActiveCategory
-                                ? 'bg-zinc-800/90 border-white/30 text-white'
-                                : 'bg-zinc-900/80 border-white/10 text-zinc-300 hover:border-white/25'
+                                ? 'bg-orange-500/15 border-orange-500/60 text-white'
+                                : 'bg-sky-500/15 border-sky-400/60 text-white'
+                              : 'bg-zinc-900/70 border-white/5 text-zinc-200 hover:border-white/20'
                           }`}
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-[10px] font-bold text-zinc-200 truncate">
-                                {getPartLabel(pt)}
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-[11px] font-semibold text-zinc-200 truncate">
+                              {getPartLabel(pt)}
+                            </span>
+                            {eqGrade && (
+                              <span
+                                className={`px-1.5 py-0 rounded text-[9px] font-semibold border shrink-0 ${eqGrade.badgeClass}`}
+                              >
+                                {eqGrade.label}
                               </span>
-                              {eqGrade && (
-                                <span
-                                  className={`px-1 py-0 rounded text-[8.5px] font-semibold border shrink-0 ${eqGrade.badgeClass}`}
-                                >
-                                  {eqGrade.label}
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[10px] text-zinc-400 truncate mt-0.5">
-                              {eq ? eq.name : 'Nessun componente'}
-                            </div>
+                            )}
                           </div>
-                          <div className="text-right font-mono-tabular shrink-0">
-                            <div className="text-xs font-black text-white leading-none">
+                          <div className="flex items-center gap-2 font-mono-tabular text-[11px] shrink-0">
+                            <span className="font-bold text-white">
                               {eq ? `${eq.performance} pt` : '--'}
-                            </div>
-                            <div
-                              className={`text-[10px] font-bold mt-0.5 ${
+                            </span>
+                            <span
+                              className={`font-semibold w-9 text-right ${
                                 !eq
                                   ? 'text-zinc-500'
                                   : eq.reliability < 60
@@ -1577,7 +1552,7 @@ export default function CarSection({
                               }`}
                             >
                               {eq ? `${eq.reliability}%` : ''}
-                            </div>
+                            </span>
                           </div>
                         </button>
                       );
@@ -1589,33 +1564,43 @@ export default function CarSection({
 
             return (
               <>
-                {/* Left Column: Auto 1 */}
-                {renderCarSlotColumn(1, starter1)}
-
-                {/* Center Column: Owned Parts List for Selected Slot with Monta Auto 1 / Monta Auto 2 */}
-                <div className="h-full min-h-0 bg-zinc-950/90 border border-white/10 rounded-2xl p-3 flex flex-col gap-2 overflow-hidden">
-                  <div className="flex flex-col gap-2 pb-2 border-b border-white/10 shrink-0">
+                {/* Left Column (65%): Filter Tabs + Complete Well-Spaced Parts List with Direct Auto 1 / Auto 2 Toggles */}
+                <div className="h-full min-h-0 bg-zinc-950/90 border border-white/10 rounded-2xl p-3.5 flex flex-col gap-3 overflow-hidden">
+                  <div className="flex flex-col gap-2.5 pb-2.5 border-b border-white/10 shrink-0">
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <div className="text-[10px] font-bold uppercase tracking-wider text-orange-400">
-                          Magazzino Componenti
+                          Magazzino Componenti Posseduti
                         </div>
                         <div className="text-sm font-bold text-white">
-                          {getPartLabel(fitTypeFilter)}
+                          {fitTypeFilter === 'ALL'
+                            ? 'Tutti i Componenti'
+                            : getPartLabel(fitTypeFilter)}
                         </div>
                       </div>
-                      <span className="text-[10px] font-mono-tabular text-zinc-400 bg-zinc-900 px-2 py-0.5 rounded border border-white/10">
-                        {career.parts.filter((p) => p.type === fitTypeFilter).length} pezzi
+                      <span className="text-xs font-mono-tabular text-zinc-300 bg-zinc-900 px-2.5 py-1 rounded-lg border border-white/10 shrink-0">
+                        {filteredParts.length} disponibili
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
+                    <div className="flex items-center flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setFitTypeFilter('ALL')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                          fitTypeFilter === 'ALL'
+                            ? 'bg-orange-500 border-orange-400 text-zinc-950 font-bold'
+                            : 'bg-zinc-900 border-white/10 text-zinc-300 hover:text-white hover:border-white/25'
+                        }`}
+                      >
+                        Tutti
+                      </button>
                       {SLOT_ORDER.map((pt) => (
                         <button
                           key={pt}
                           type="button"
                           onClick={() => setFitTypeFilter(pt)}
-                          className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold truncate cursor-pointer border transition-colors ${
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
                             fitTypeFilter === pt
                               ? 'bg-orange-500 border-orange-400 text-zinc-950 font-bold'
                               : 'bg-zinc-900 border-white/10 text-zinc-300 hover:text-white hover:border-white/25'
@@ -1627,124 +1612,100 @@ export default function CarSection({
                     </div>
                   </div>
 
-                  <div className="flex-1 min-h-0 panel-scroll overflow-y-auto space-y-2 pr-1">
-                    {career.parts
-                      .filter((p) => p.type === fitTypeFilter)
-                      .sort((a, b) => b.performance - a.performance)
-                      .map((part) => {
-                        const gradeInfo = getPartGradeBadge(part);
-                        const mountedLabel =
-                          part.equippedOn === 1
-                            ? `Su Auto 1 (${starter1.shortName})`
-                            : part.equippedOn === 2
-                              ? `Su Auto 2 (${starter2.shortName})`
-                              : 'In Scorta';
+                  <div className="flex-1 min-h-0 panel-scroll overflow-y-auto space-y-2.5 pr-1">
+                    {filteredParts.map((part) => {
+                      const gradeInfo = getPartGradeBadge(part);
+                      const onAuto1 = part.equippedOn === 1;
+                      const onAuto2 = part.equippedOn === 2;
 
-                        return (
-                          <div
-                            key={part.id}
-                            className={`rounded-xl p-2.5 border flex flex-col gap-2 transition-colors ${
-                              part.equippedOn === 1
-                                ? 'bg-orange-500/10 border-orange-500/45'
-                                : part.equippedOn === 2
-                                  ? 'bg-sky-500/10 border-sky-500/45'
-                                  : 'bg-zinc-900/78 border-white/10'
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="text-xs font-bold text-white truncate">
-                                    {part.name}
-                                  </span>
-                                  <span className="px-1.5 py-0.5 rounded text-[9px] font-mono-tabular font-semibold bg-zinc-800 text-zinc-300 border border-white/10">
-                                    Spec {part.specLevel}
-                                  </span>
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${gradeInfo.badgeClass}`}
-                                  >
-                                    {gradeInfo.label}
-                                  </span>
-                                  {part.isIllegal && (
-                                    <span className="text-[9px] text-amber-400 font-semibold">
-                                      Rischio {part.illegalRisk}%
-                                    </span>
-                                  )}
-                                </div>
-
-                                <div className="mt-1 flex items-center flex-wrap gap-x-3 gap-y-0.5 text-[11px] font-mono-tabular">
-                                  <span className="text-violet-300 font-semibold">
-                                    Prestazioni <strong className="text-white">{part.performance} pt</strong>
-                                    <span className="text-zinc-400">/{part.maxPerformance}</span>
-                                  </span>
-                                  <span
-                                    className={
-                                      part.reliability < 60
-                                        ? 'text-amber-400 font-semibold'
-                                        : 'text-emerald-400 font-semibold'
-                                    }
-                                  >
-                                    Affidabilità {part.reliability}%
-                                  </span>
-                                  <span
-                                    className={`text-[10px] font-sans font-semibold ${
-                                      part.equippedOn === 1
-                                        ? 'text-orange-300'
-                                        : part.equippedOn === 2
-                                          ? 'text-sky-300'
-                                          : 'text-zinc-400'
-                                    }`}
-                                  >
-                                    · {mountedLabel}
-                                  </span>
-                                </div>
-                              </div>
+                      return (
+                        <div
+                          key={part.id}
+                          className={`rounded-xl px-3.5 py-2.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                            onAuto1
+                              ? 'bg-orange-500/10 border-orange-500/50'
+                              : onAuto2
+                                ? 'bg-sky-500/10 border-sky-500/50'
+                                : 'bg-zinc-900/80 border-white/10'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-sm font-bold text-white truncate">
+                                {part.name}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold border shrink-0 ${gradeInfo.badgeClass}`}
+                              >
+                                {gradeInfo.label}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono-tabular bg-zinc-800 text-zinc-300 border border-white/10 shrink-0">
+                                Spec {part.specLevel}
+                              </span>
+                              {fitTypeFilter === 'ALL' && (
+                                <span className="text-[10px] text-zinc-400 font-semibold">
+                                  · {getPartLabel(part.type)}
+                                </span>
+                              )}
+                              {part.isIllegal && (
+                                <span className="text-[10px] text-amber-400 font-semibold">
+                                  · Rischio {part.illegalRisk}%
+                                </span>
+                              )}
                             </div>
 
-                            <div className="grid grid-cols-2 gap-2">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setFitTargetSlot(1);
-                                  onEquipPart(part.id, 1);
-                                }}
-                                disabled={part.equippedOn === 1}
-                                className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold tracking-wide border transition-colors ${
-                                  part.equippedOn === 1
-                                    ? 'bg-orange-500 border-orange-400 text-zinc-950 cursor-default'
-                                    : 'bg-orange-500/18 border-orange-500/60 text-orange-200 hover:bg-orange-500 hover:text-zinc-950 cursor-pointer'
+                            <div className="flex items-center flex-wrap gap-x-4 gap-y-1 text-xs font-mono-tabular">
+                              <span className="text-violet-300 font-semibold">
+                                Prestazioni <strong className="text-white">{part.performance} pt</strong>
+                                <span className="text-zinc-500">/{part.maxPerformance}</span>
+                              </span>
+                              <span
+                                className={`font-semibold ${
+                                  part.reliability < 60 ? 'text-amber-400' : 'text-emerald-400'
                                 }`}
                               >
-                                {part.equippedOn === 1
-                                  ? `Su Auto 1 (${starter1.shortName}) ✓`
-                                  : 'Monta Auto 1'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setFitTargetSlot(2);
-                                  onEquipPart(part.id, 2);
-                                }}
-                                disabled={part.equippedOn === 2}
-                                className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold tracking-wide border transition-colors ${
-                                  part.equippedOn === 2
-                                    ? 'bg-sky-500 border-sky-400 text-zinc-950 cursor-default'
-                                    : 'bg-sky-500/18 border-sky-400/60 text-sky-200 hover:bg-sky-500 hover:text-zinc-950 cursor-pointer'
-                                }`}
-                              >
-                                {part.equippedOn === 2
-                                  ? `Su Auto 2 (${starter2.shortName}) ✓`
-                                  : 'Monta Auto 2'}
-                              </button>
+                                Affidabilità {part.reliability}%
+                              </span>
                             </div>
                           </div>
-                        );
-                      })}
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onEquipPart(part.id, 1)}
+                              disabled={onAuto1}
+                              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap ${
+                                onAuto1
+                                  ? 'bg-orange-500 border-orange-400 text-zinc-950 shadow-sm cursor-default'
+                                  : 'bg-zinc-950 border-white/15 text-zinc-200 hover:bg-orange-500/20 hover:border-orange-400 hover:text-orange-200 cursor-pointer'
+                              }`}
+                            >
+                              {onAuto1 ? 'Auto 1 ✓' : 'Auto 1'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onEquipPart(part.id, 2)}
+                              disabled={onAuto2}
+                              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap ${
+                                onAuto2
+                                  ? 'bg-sky-500 border-sky-400 text-zinc-950 shadow-sm cursor-default'
+                                  : 'bg-zinc-950 border-white/15 text-zinc-200 hover:bg-sky-500/20 hover:border-sky-400 hover:text-sky-200 cursor-pointer'
+                              }`}
+                            >
+                              {onAuto2 ? 'Auto 2 ✓' : 'Auto 2'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 
-                {/* Right Column: Auto 2 */}
-                {renderCarSlotColumn(2, starter2)}
+                {/* Right Column (35%): Clean Stacked Summary Cards for Auto 1 & Auto 2 */}
+                <div className="h-full min-h-0 flex flex-col gap-3 overflow-y-auto panel-scroll pr-0.5">
+                  {renderCarSummaryCard(1, starter1)}
+                  {renderCarSummaryCard(2, starter2)}
+                </div>
               </>
             );
           })()}
@@ -1780,7 +1741,7 @@ export default function CarSection({
           {/* Scrollable Dense List: 6-7 component rows clearly visible */}
           <div className="flex-1 min-h-0 panel-scroll overflow-y-auto px-3 py-2 space-y-1.5">
             {career.parts.map((part: CarPart) => {
-              const partEta = estimateFactoryPartDays(career, part);
+              const splitEta = estimateFactoryPartSplitDays(career, part);
               const isPerfActive =
                 (part.upgradeTarget === 'PERFORMANCE' || part.upgradeTarget === 'BOTH') &&
                 part.assignedMechanics > 0;
@@ -1798,28 +1759,51 @@ export default function CarSection({
                   key={part.id}
                   className="bg-zinc-900/78 border border-white/10 rounded-xl px-3 py-2 flex flex-wrap md:flex-nowrap items-center justify-between gap-2.5"
                 >
-                  {/* Component Name & Slot + Real-Time ETA */}
-                  <div className="w-full md:w-48 shrink-0 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-bold text-white truncate">{part.name}</span>
-                      {part.isIllegal && (
-                        <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5 text-[10px] font-mono-tabular text-zinc-400">
-                      <span className={part.equippedOn ? 'text-orange-300 font-semibold' : ''}>
-                        {part.equippedOn ? `Montato Auto ${part.equippedOn}` : 'In Scorta'}
+                  {/* Component Name & Slot + Real-Time Split ETAs */}
+                  <div className="w-full md:w-64 shrink-0 min-w-0 space-y-0.5">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-bold text-white truncate">{part.name}</span>
+                        {part.isIllegal && (
+                          <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        )}
+                      </div>
+                      <span
+                        className={`text-[10px] font-mono-tabular shrink-0 ${
+                          part.equippedOn ? 'text-orange-300 font-semibold' : 'text-zinc-500'
+                        }`}
+                      >
+                        {part.equippedOn ? `Auto ${part.equippedOn}` : 'Scorta'}
                       </span>
-                      <span>·</span>
-                      {bothMaxed ? (
-                        <span className="text-zinc-500 font-bold" title="Prestazioni e Affidabilità al massimo">
-                          —
-                        </span>
-                      ) : partEta !== null ? (
-                        <span className="text-orange-300 font-semibold">{partEta}g stim.</span>
-                      ) : (
-                        <span className="text-zinc-500">—</span>
-                      )}
+                    </div>
+                    <div className="flex items-center gap-2 text-[10px] font-mono-tabular whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-violet-400 shrink-0" />
+                        <span className="text-zinc-400">Prest:</span>
+                        {splitEta.perf.kind === 'DAYS' ? (
+                          <span className="text-violet-300 font-bold">{splitEta.perf.days}g</span>
+                        ) : splitEta.perf.kind === 'PAUSED' ? (
+                          <span className="text-amber-300 font-semibold">Pausa</span>
+                        ) : splitEta.perf.kind === 'MAX' ? (
+                          <span className="text-violet-300 font-bold">MAX</span>
+                        ) : (
+                          <span className="text-zinc-500">—</span>
+                        )}
+                      </span>
+                      <span className="text-zinc-600">·</span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                        <span className="text-zinc-400">Affid:</span>
+                        {splitEta.rel.kind === 'DAYS' ? (
+                          <span className="text-emerald-300 font-bold">{splitEta.rel.days}g</span>
+                        ) : splitEta.rel.kind === 'PAUSED' ? (
+                          <span className="text-amber-300 font-semibold">Pausa</span>
+                        ) : splitEta.rel.kind === 'MAX' ? (
+                          <span className="text-emerald-300 font-bold">100%</span>
+                        ) : (
+                          <span className="text-zinc-500">—</span>
+                        )}
+                      </span>
                     </div>
                   </div>
 
@@ -2009,21 +1993,39 @@ export default function CarSection({
               </span>
             </div>
 
-            <div className="flex items-center gap-4 text-xs font-mono-tabular shrink-0 whitespace-nowrap">
+            <div className="flex items-center gap-3 text-xs font-mono-tabular shrink-0 whitespace-nowrap">
               <span className="text-zinc-300">
                 Assegnati: <strong className="text-white">{usedMechs}/{maxMechs}</strong>
               </span>
-              <span className="px-2.5 py-0.5 rounded bg-zinc-900 border border-white/10 text-zinc-200">
-                {totalFactoryEtaDays > 0 ? (
-                  <>
-                    Giorni mancanti: <strong className="text-orange-400">{totalFactoryEtaDays}g</strong>
-                  </>
-                ) : (
-                  <>
-                    Giorni mancanti: <strong className="text-zinc-400">—</strong>
-                  </>
-                )}
-              </span>
+              <div className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-white/10 flex items-center gap-2.5 text-zinc-200">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-violet-400 shrink-0" />
+                  <span className="text-zinc-400">Prest:</span>
+                  {totalFactorySplitEta.perf.kind === 'DAYS' ? (
+                    <strong className="text-violet-300">{totalFactorySplitEta.perf.days}g</strong>
+                  ) : totalFactorySplitEta.perf.kind === 'PAUSED' ? (
+                    <strong className="text-amber-300">Pausa</strong>
+                  ) : totalFactorySplitEta.perf.kind === 'MAX' ? (
+                    <strong className="text-violet-300">MAX</strong>
+                  ) : (
+                    <strong className="text-zinc-500">—</strong>
+                  )}
+                </span>
+                <span className="text-zinc-600">·</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                  <span className="text-zinc-400">Affid:</span>
+                  {totalFactorySplitEta.rel.kind === 'DAYS' ? (
+                    <strong className="text-emerald-300">{totalFactorySplitEta.rel.days}g</strong>
+                  ) : totalFactorySplitEta.rel.kind === 'PAUSED' ? (
+                    <strong className="text-amber-300">Pausa</strong>
+                  ) : totalFactorySplitEta.rel.kind === 'MAX' ? (
+                    <strong className="text-emerald-300">100%</strong>
+                  ) : (
+                    <strong className="text-zinc-500">—</strong>
+                  )}
+                </span>
+              </div>
             </div>
           </div>
         </div>

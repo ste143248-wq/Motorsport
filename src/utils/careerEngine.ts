@@ -862,20 +862,18 @@ export function calculateWeeklyFinancePreview(state: CareerState) {
 export function getFactoryPriorityMultipliers(priority: 0 | 25 | 50 | 75 | 100 = 50): {
   perfMult: number;
   relMult: number;
+  perfPct: number;
+  relPct: number;
 } {
-  switch (priority) {
-    case 0:
-      return { perfMult: 1.35, relMult: 0.72 };
-    case 25:
-      return { perfMult: 1.18, relMult: 0.85 };
-    case 75:
-      return { perfMult: 0.85, relMult: 1.18 };
-    case 100:
-      return { perfMult: 0.72, relMult: 1.35 };
-    case 50:
-    default:
-      return { perfMult: 1.0, relMult: 1.0 };
-  }
+  const perfPct = Math.max(0, Math.min(100, 100 - priority));
+  const relPct = Math.max(0, Math.min(100, priority));
+  // 50/50 -> 1.0x each; 100/0 -> 2.0x Perf / 0x (Paused) Rel; 75/25 -> 1.5x / 0.5x
+  return {
+    perfMult: perfPct / 50,
+    relMult: relPct / 50,
+    perfPct,
+    relPct,
+  };
 }
 
 export function getFactoryMechanicScale(assignedMechanics: number): number {
@@ -883,12 +881,20 @@ export function getFactoryMechanicScale(assignedMechanics: number): number {
   return 1 + (assignedMechanics - 1) * 0.62;
 }
 
-export function estimateFactoryPartDays(state: CareerState, part: CarPart): number | null {
-  const perfRem = Math.max(0, part.maxPerformance - part.performance);
-  const relRem = Math.max(0, 100 - part.reliability);
-  if (perfRem <= 0 && relRem <= 0) return null;
-  if (!part.upgradeTarget || part.assignedMechanics <= 0) return null;
+export type FactoryAxisEta =
+  | { kind: 'DAYS'; days: number }
+  | { kind: 'MAX' }
+  | { kind: 'PAUSED' }
+  | { kind: 'IDLE' };
 
+export interface FactoryPartSplitEta {
+  perf: FactoryAxisEta;
+  rel: FactoryAxisEta;
+  perfDays: number | null;
+  relDays: number | null;
+}
+
+function getFactoryRates(state: CareerState, assignedMechanics: number) {
   const chief = state.staff.find((s) => s.teamId === state.playerTeamId && s.role === 'CHIEF_ENGINEER');
   const chassis = getChassisProfile(state);
   const factoryBaseBonus =
@@ -903,39 +909,137 @@ export function estimateFactoryPartDays(state: CareerState, part: CarPart): numb
     0.85,
     (chief ? 1 + (chief.skillReliability - 10) * 0.025 : 1) * (1 + (chassis.repairability - 3) * 0.08)
   );
-  const { perfMult, relMult } = getFactoryPriorityMultipliers(state.factoryReliabilityPriority ?? 50);
+  const { perfMult, relMult, perfPct, relPct } = getFactoryPriorityMultipliers(
+    state.factoryReliabilityPriority ?? 50
+  );
+  const mechScale = getFactoryMechanicScale(assignedMechanics);
 
-  const isBoth = part.upgradeTarget === 'BOTH';
-  const splitFactor = isBoth ? 0.82 : 1.0;
-  const mechScale = getFactoryMechanicScale(part.assignedMechanics);
+  return {
+    perfPct,
+    relPct,
+    perfRate: mechScale * 2.45 * factoryBaseBonus * chiefPerfFactor * perfMult,
+    relRate: mechScale * 2.45 * factoryBaseBonus * chiefRelFactor * relMult,
+  };
+}
 
-  const perfRate = mechScale * 2.45 * factoryBaseBonus * chiefPerfFactor * perfMult * splitFactor;
-  const relRate = mechScale * 2.45 * factoryBaseBonus * chiefRelFactor * relMult * splitFactor;
+export function estimateFactoryPartSplitDays(
+  state: CareerState,
+  part: CarPart
+): FactoryPartSplitEta {
+  const perfRem = Math.max(0, part.maxPerformance - part.performance);
+  const relRem = Math.max(0, 100 - part.reliability);
 
-  if (part.upgradeTarget === 'PERFORMANCE') {
-    if (perfRem <= 0) return null;
-    return Math.max(1, Math.ceil(perfRem / Math.max(0.5, perfRate)));
+  const isPerfSelected =
+    part.assignedMechanics > 0 &&
+    (part.upgradeTarget === 'PERFORMANCE' || part.upgradeTarget === 'BOTH');
+  const isRelSelected =
+    part.assignedMechanics > 0 &&
+    (part.upgradeTarget === 'RELIABILITY' || part.upgradeTarget === 'BOTH');
+
+  const { perfPct, relPct, perfRate, relRate } = getFactoryRates(state, part.assignedMechanics);
+
+  let perf: FactoryAxisEta;
+  let perfDays: number | null = null;
+  if (perfRem <= 0) {
+    perf = { kind: 'MAX' };
+  } else if (!isPerfSelected) {
+    perf = { kind: 'IDLE' };
+  } else if (perfPct <= 0 || perfRate <= 0) {
+    perf = { kind: 'PAUSED' };
+  } else {
+    perfDays = Math.max(1, Math.ceil(perfRem / Math.max(0.2, perfRate)));
+    perf = { kind: 'DAYS', days: perfDays };
   }
 
-  if (part.upgradeTarget === 'RELIABILITY') {
-    if (relRem <= 0) return null;
-    return Math.max(1, Math.ceil(relRem / Math.max(0.5, relRate)));
+  let rel: FactoryAxisEta;
+  let relDays: number | null = null;
+  if (relRem <= 0) {
+    rel = { kind: 'MAX' };
+  } else if (!isRelSelected) {
+    rel = { kind: 'IDLE' };
+  } else if (relPct <= 0 || relRate <= 0) {
+    rel = { kind: 'PAUSED' };
+  } else {
+    relDays = Math.max(1, Math.ceil(relRem / Math.max(0.2, relRate)));
+    rel = { kind: 'DAYS', days: relDays };
   }
 
-  // 'BOTH'
-  const perfDays = perfRem > 0 ? Math.max(1, Math.ceil(perfRem / Math.max(0.5, perfRate))) : 0;
-  const relDays = relRem > 0 ? Math.max(1, Math.ceil(relRem / Math.max(0.5, relRate))) : 0;
-  const combined = Math.max(perfDays, relDays);
-  return combined > 0 ? combined : null;
+  return { perf, rel, perfDays, relDays };
+}
+
+export function estimateTotalFactorySplitDays(state: CareerState): {
+  perf: FactoryAxisEta;
+  rel: FactoryAxisEta;
+} {
+  let maxPerfDays = 0;
+  let hasPerfDays = false;
+  let hasPerfPaused = false;
+  let hasPerfMaxOnly = false;
+
+  let maxRelDays = 0;
+  let hasRelDays = false;
+  let hasRelPaused = false;
+  let hasRelMaxOnly = false;
+
+  for (const part of state.parts) {
+    if (part.assignedMechanics <= 0 || !part.upgradeTarget) continue;
+    const split = estimateFactoryPartSplitDays(state, part);
+
+    if (part.upgradeTarget === 'PERFORMANCE' || part.upgradeTarget === 'BOTH') {
+      if (split.perf.kind === 'DAYS') {
+        hasPerfDays = true;
+        if (split.perf.days > maxPerfDays) maxPerfDays = split.perf.days;
+      } else if (split.perf.kind === 'PAUSED') {
+        hasPerfPaused = true;
+      } else if (split.perf.kind === 'MAX') {
+        hasPerfMaxOnly = true;
+      }
+    }
+
+    if (part.upgradeTarget === 'RELIABILITY' || part.upgradeTarget === 'BOTH') {
+      if (split.rel.kind === 'DAYS') {
+        hasRelDays = true;
+        if (split.rel.days > maxRelDays) maxRelDays = split.rel.days;
+      } else if (split.rel.kind === 'PAUSED') {
+        hasRelPaused = true;
+      } else if (split.rel.kind === 'MAX') {
+        hasRelMaxOnly = true;
+      }
+    }
+  }
+
+  const perf: FactoryAxisEta = hasPerfDays
+    ? { kind: 'DAYS', days: maxPerfDays }
+    : hasPerfPaused
+      ? { kind: 'PAUSED' }
+      : hasPerfMaxOnly
+        ? { kind: 'MAX' }
+        : { kind: 'IDLE' };
+
+  const rel: FactoryAxisEta = hasRelDays
+    ? { kind: 'DAYS', days: maxRelDays }
+    : hasRelPaused
+      ? { kind: 'PAUSED' }
+      : hasRelMaxOnly
+        ? { kind: 'MAX' }
+        : { kind: 'IDLE' };
+
+  return { perf, rel };
+}
+
+export function estimateFactoryPartDays(state: CareerState, part: CarPart): number | null {
+  const split = estimateFactoryPartSplitDays(state, part);
+  const vals = [split.perfDays, split.relDays].filter((v): v is number => v !== null);
+  return vals.length ? Math.max(...vals) : null;
 }
 
 export function estimateTotalFactoryDays(state: CareerState): number {
-  let maxDays = 0;
-  for (const part of state.parts) {
-    const est = estimateFactoryPartDays(state, part);
-    if (est !== null && est > maxDays) maxDays = est;
-  }
-  return maxDays;
+  const split = estimateTotalFactorySplitDays(state);
+  const vals = [
+    split.perf.kind === 'DAYS' ? split.perf.days : 0,
+    split.rel.kind === 'DAYS' ? split.rel.days : 0,
+  ];
+  return Math.max(...vals);
 }
 
 export function advanceCareerDays(state: CareerState, daysToAdvance: number): CareerState {
@@ -987,48 +1091,25 @@ export function advanceCareerDays(state: CareerState, daysToAdvance: number): Ca
   }
 
   // 2. Advance Factory Upgrades on parts (Fabbrica + Centro Design + Chief Engineer + Chassis stats + Priority Slider)
-  const chief = next.staff.find((s) => s.teamId === next.playerTeamId && s.role === 'CHIEF_ENGINEER');
-  const chassis = getChassisProfile(next);
-  const factoryBaseBonus =
-    1 +
-    (getBuildingLevel(next, 'fabbrica') - 1) * 0.22 +
-    (getBuildingLevel(next, 'centroDesign') - 1) * 0.1;
-  const chiefPerfFactor = Math.max(
-    0.85,
-    (chief ? 1 + (chief.skillDesign - 10) * 0.02 : 1) * (1 + (chassis.improvability - 3) * 0.08)
-  );
-  const chiefRelFactor = Math.max(
-    0.85,
-    (chief ? 1 + (chief.skillReliability - 10) * 0.025 : 1) * (1 + (chassis.repairability - 3) * 0.08)
-  );
-  const { perfMult, relMult } = getFactoryPriorityMultipliers(next.factoryReliabilityPriority ?? 50);
-
   next.parts = next.parts.map((part) => {
     if (!part.upgradeTarget || part.assignedMechanics <= 0) return part;
 
     const isBoth = part.upgradeTarget === 'BOTH';
-    const splitFactor = isBoth ? 0.82 : 1.0;
-    const mechScale = getFactoryMechanicScale(part.assignedMechanics);
+    const { perfRate, relRate } = getFactoryRates(next, part.assignedMechanics);
 
     let nextPerf = part.performance;
     let nextRel = part.reliability;
 
-    if (part.upgradeTarget === 'PERFORMANCE' || isBoth) {
+    if ((part.upgradeTarget === 'PERFORMANCE' || isBoth) && perfRate > 0) {
       if (part.performance < part.maxPerformance) {
-        const gainPerf = Math.max(
-          1,
-          Math.round(elapsed * mechScale * 2.45 * factoryBaseBonus * chiefPerfFactor * perfMult * splitFactor)
-        );
+        const gainPerf = Math.max(1, Math.round(elapsed * perfRate));
         nextPerf = Math.min(part.maxPerformance, part.performance + gainPerf);
       }
     }
 
-    if (part.upgradeTarget === 'RELIABILITY' || isBoth) {
+    if ((part.upgradeTarget === 'RELIABILITY' || isBoth) && relRate > 0) {
       if (part.reliability < 100) {
-        const gainRel = Math.max(
-          1,
-          Math.round(elapsed * mechScale * 2.45 * factoryBaseBonus * chiefRelFactor * relMult * splitFactor)
-        );
+        const gainRel = Math.max(1, Math.round(elapsed * relRate));
         nextRel = Math.min(100, part.reliability + gainRel);
       }
     }
