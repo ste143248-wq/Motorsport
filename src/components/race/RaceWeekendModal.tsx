@@ -1297,12 +1297,14 @@ export default function RaceWeekendModal({
         : weatherCenterLevel === 3
           ? 10
           : circuit.laps;
-  const baseForecastLap = phase === 'RACE_3D' ? Math.max(1, leaderLap) : 0;
-  const remainingForecastLaps = Math.max(1, circuit.laps - baseForecastLap);
+  const currentForecastLap = phase === 'RACE_3D' ? Math.max(1, Math.min(circuit.laps, leaderLap)) : 1;
+  const remainingForecastLaps = Math.max(1, circuit.laps - currentForecastLap + 1);
   const totalChartLaps =
     weatherCenterLevel >= 4
       ? remainingForecastLaps
-      : Math.min(remainingForecastLaps, Math.max(visibleForecastHorizon + 5, 12));
+      : Math.min(remainingForecastLaps, Math.max(visibleForecastHorizon + 6, 12));
+  const unlockedChartBars =
+    weatherCenterLevel >= 4 ? totalChartLaps : Math.min(totalChartLaps, visibleForecastHorizon + 1);
 
   const renderDriverCard = (
     slot: 1 | 2,
@@ -2088,17 +2090,17 @@ export default function RaceWeekendModal({
       )}
 
       {/* TOP-LEFT COMPACT SESSION TITLE (aligned with compact w-[156px] timing tower) */}
-      <div className="absolute top-2 left-2.5 z-20 w-[156px] pointer-events-auto">
-        <div className="bg-[#0c0f14]/92 border border-white/15 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs">
+      <div className="absolute top-1.5 left-2.5 z-20 w-[156px] pointer-events-auto">
+        <div className="bg-[#0c0f14]/92 border border-white/15 rounded-lg px-2.5 py-1 flex items-center justify-between gap-1.5 text-[10px]">
           <div className="min-w-0">
-            <div className="font-display text-xs font-bold text-white leading-tight truncate">
+            <div className="font-display text-[10.5px] font-bold text-white leading-none truncate">
               {phase === 'PRACTICE'
                 ? `Libere · ${circuit.name}`
                 : phase === 'QUALIFYING'
                   ? `${qualiStage === 'FINISHED' ? 'Griglia' : qualiStage} · ${circuit.name}`
                   : circuit.name}
             </div>
-            <div className="text-[10px] font-mono-tabular text-rose-400 leading-tight mt-0.5 truncate">
+            <div className="text-[9px] font-mono-tabular text-rose-400 leading-none mt-0.5 truncate">
               {phase === 'RACE_3D'
                 ? `GIRO ${leaderLap}/${circuit.laps} · ${Math.floor(raceTimeSec)}s`
                 : phase === 'QUALIFYING'
@@ -2114,7 +2116,7 @@ export default function RaceWeekendModal({
           </div>
 
           {phase === 'RACE_3D' && safetyCarLaps > 0 && (
-            <div className="px-1.5 py-0.5 rounded bg-amber-400 text-zinc-950 font-black text-[9px] flex items-center gap-0.5 shrink-0 animate-pulse">
+            <div className="px-1 py-0.5 rounded bg-amber-400 text-zinc-950 font-black text-[8.5px] leading-none flex items-center gap-0.5 shrink-0 animate-pulse">
               <AlertTriangle className="w-2.5 h-2.5" />
               {safetyCarType === 'VSC' ? 'VSC' : 'SC'} {safetyCarLaps}G
             </div>
@@ -2558,21 +2560,26 @@ export default function RaceWeekendModal({
             {/* Lap-by-lap rain forecast bar chart scaled by HQ Weather/Telemetry Center level */}
             <div className="pt-1 border-t border-white/10">
               <div className="flex items-center justify-between text-[8.5px] mb-1">
-                <span className="text-zinc-400 font-semibold uppercase tracking-wide">
-                  Pioggia/Giro
-                </span>
-                <span className="font-mono-tabular text-sky-300 font-semibold">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-zinc-400 font-semibold uppercase tracking-wide">
+                    Pioggia/Giro
+                  </span>
+                  <span className="px-1 py-0 rounded bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 font-mono-tabular font-bold text-[7.5px] leading-tight whitespace-nowrap">
+                    ORA · G.{currentForecastLap}
+                  </span>
+                </div>
+                <span className="font-mono-tabular text-sky-300 font-semibold shrink-0">
                   {weatherCenterLevel >= 4
                     ? `Lv.${weatherCenterLevel} · Fine`
-                    : `Lv.${weatherCenterLevel} · +${Math.min(visibleForecastHorizon, remainingForecastLaps)}G`}
+                    : `Lv.${weatherCenterLevel} · +${Math.min(visibleForecastHorizon, Math.max(0, remainingForecastLaps - 1))}G`}
                 </span>
               </div>
 
-              <div className="relative h-14 rounded-lg bg-zinc-950/90 border border-white/10 px-1.5 pt-2 pb-1 overflow-hidden">
+              <div className="relative h-16 rounded-lg bg-zinc-950/90 border border-white/10 px-1.5 pt-3.5 pb-1 overflow-hidden">
                 {/* Wet & Inter threshold dashed lines */}
                 <div
                   className="absolute inset-x-1 border-t border-dashed border-blue-400/50 pointer-events-none"
-                  style={{ bottom: '65%' }}
+                  style={{ bottom: '58%' }}
                 >
                   <span className="absolute right-0 -top-2.5 text-[7px] font-bold text-blue-300/90 bg-zinc-950/85 px-0.5 rounded">
                     Wet
@@ -2580,21 +2587,26 @@ export default function RaceWeekendModal({
                 </div>
                 <div
                   className="absolute inset-x-1 border-t border-dashed border-sky-400/50 pointer-events-none"
-                  style={{ bottom: '25%' }}
+                  style={{ bottom: '24%' }}
                 >
                   <span className="absolute right-0 -top-2.5 text-[7px] font-bold text-sky-300/90 bg-zinc-950/85 px-0.5 rounded">
                     Inter
                   </span>
                 </div>
 
-                {/* Vertical forecast bars */}
+                {/* Vertical forecast bars (first column = live current lap ORA) */}
                 <div className="relative z-10 h-full flex items-end gap-[2px]">
                   {Array.from({ length: totalChartLaps }, (_, idx) => {
-                    const offset = idx + 1;
-                    const targetLap = Math.min(circuit.laps, baseForecastLap + offset);
-                    const locked = offset > visibleForecastHorizon;
-                    const pct = estimateLapWaterPct(targetLap, circuit.laps, weekend.forecast);
-                    const barHeightPct = locked ? Math.max(18, Math.min(82, 22 + ((idx * 17) % 45))) : Math.max(8, pct);
+                    const isCurrentBar = idx === 0;
+                    const targetLap = Math.min(circuit.laps, currentForecastLap + idx);
+                    const locked = idx > visibleForecastHorizon && weatherCenterLevel < 4;
+                    const pct =
+                      isCurrentBar && phase === 'RACE_3D'
+                        ? waterPct
+                        : estimateLapWaterPct(targetLap, circuit.laps, weekend.forecast);
+                    const barHeightPct = locked
+                      ? Math.max(18, Math.min(82, 22 + ((idx * 17) % 45)))
+                      : Math.max(10, pct);
                     const barColor = locked
                       ? 'bg-zinc-700/45'
                       : pct >= 65
@@ -2606,16 +2618,31 @@ export default function RaceWeekendModal({
                             : 'bg-zinc-600/75';
                     return (
                       <div
-                        key={offset}
+                        key={targetLap}
                         title={
-                          locked
-                            ? `G+${offset}: Potenzia Centro Meteo`
-                            : `G+${offset} (Giro ${targetLap}): ${pct}% acqua`
+                          isCurrentBar
+                            ? `ORA (Giro ${targetLap}): ${pct}% acqua`
+                            : locked
+                              ? `Giro ${targetLap}: Potenzia Centro Meteo`
+                              : `Giro ${targetLap}: ${pct}% acqua`
                         }
-                        className={`flex-1 h-full flex items-end ${locked ? 'opacity-35' : ''}`}
+                        className={`relative flex-1 h-full flex items-end ${locked ? 'opacity-35' : ''}`}
                       >
+                        {isCurrentBar && (
+                          <>
+                            <div
+                              className="absolute left-0 -top-3 z-30 flex items-center gap-0.5 px-1 py-0 rounded bg-cyan-500/35 border border-cyan-300/90 text-[6.5px] font-black leading-tight text-white shadow-[0_0_8px_rgba(34,211,238,0.85)] whitespace-nowrap pointer-events-none"
+                            >
+                              <span className="w-1 h-1 rounded-full bg-cyan-300 animate-pulse" />
+                              LIVE
+                            </div>
+                            <div className="absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-[2px] bg-gradient-to-b from-white via-cyan-300 to-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.95)] z-20 pointer-events-none" />
+                          </>
+                        )}
                         <div
-                          className={`w-full rounded-t-[2px] transition-all duration-300 ${barColor}`}
+                          className={`w-full rounded-t-[2px] transition-all duration-300 ${barColor} ${
+                            isCurrentBar ? 'ring-1 ring-cyan-300/90' : ''
+                          }`}
                           style={{ height: `${barHeightPct}%` }}
                         />
                       </div>
@@ -2624,11 +2651,11 @@ export default function RaceWeekendModal({
                 </div>
 
                 {/* Locked horizon overlay when level < 4 and more laps remain */}
-                {totalChartLaps > visibleForecastHorizon && (
+                {totalChartLaps > unlockedChartBars && (
                   <div
                     className="absolute inset-y-0 right-0 z-20 bg-zinc-950/70 border-l border-amber-400/35 flex flex-col items-center justify-center px-1 text-center pointer-events-none"
                     style={{
-                      left: `${Math.round((visibleForecastHorizon / totalChartLaps) * 100)}%`,
+                      left: `${Math.round((unlockedChartBars / totalChartLaps) * 100)}%`,
                     }}
                   >
                     <Lock className="w-3 h-3 text-amber-400 mb-0.5 shrink-0" />
@@ -2639,13 +2666,17 @@ export default function RaceWeekendModal({
                 )}
               </div>
 
-              {/* Future lap axis ticks */}
+              {/* Real lap number axis ticks */}
               <div className="flex items-center justify-between text-[8px] font-mono-tabular text-zinc-400 mt-0.5 px-0.5">
-                <span>G+1</span>
+                <span className="text-cyan-300 font-bold">ORA (G.{currentForecastLap})</span>
                 {totalChartLaps >= 4 && (
-                  <span>G+{Math.ceil(totalChartLaps / 2)}</span>
+                  <span>
+                    G.{Math.min(circuit.laps, currentForecastLap + Math.floor((totalChartLaps - 1) / 2))}
+                  </span>
                 )}
-                <span>G+{totalChartLaps}</span>
+                {totalChartLaps >= 2 && (
+                  <span>G.{Math.min(circuit.laps, currentForecastLap + totalChartLaps - 1)}</span>
+                )}
               </div>
             </div>
           </div>
@@ -2654,15 +2685,15 @@ export default function RaceWeekendModal({
 
       {/* LEFT COMPACT LIVE TIMING TOWER (1..20 visible simultaneously without scroll, zero overlap with Driver 1) */}
       <div
-        className={`absolute top-[52px] left-2.5 w-[156px] z-20 bg-[#0c0f14]/92 border border-white/15 rounded-xl p-1 flex flex-col overflow-hidden pointer-events-auto ${
-          timingCollapsed ? '' : 'max-h-[calc(100vh-205px)]'
+        className={`absolute top-[37px] left-2.5 w-[156px] z-20 bg-[#0c0f14]/92 border border-white/15 rounded-xl p-1 flex flex-col overflow-hidden pointer-events-auto ${
+          timingCollapsed ? '' : 'max-h-[calc(100vh-175px)]'
         }`}
       >
         <button
           type="button"
           onClick={() => setTimingCollapsed((v) => !v)}
           title={timingCollapsed ? 'Espandi classifica' : 'Comprimi classifica'}
-          className={`w-full h-[18px] text-[8.5px] font-bold text-zinc-300 px-1 flex items-center justify-between uppercase tracking-wide cursor-pointer hover:text-white shrink-0 ${
+          className={`w-full h-[15px] text-[8px] font-bold text-zinc-300 px-1 flex items-center justify-between uppercase tracking-wide cursor-pointer hover:text-white shrink-0 ${
             timingCollapsed ? '' : 'border-b border-white/10'
           }`}
         >
@@ -2676,14 +2707,14 @@ export default function RaceWeekendModal({
           <span className="flex items-center gap-1">
             <span>{phase === 'QUALIFYING' ? 'Tempo' : 'Gap'}</span>
             {timingCollapsed ? (
-              <ChevronDown className="w-3 h-3 text-zinc-400" />
+              <ChevronDown className="w-2.5 h-2.5 text-zinc-400" />
             ) : (
-              <ChevronUp className="w-3 h-3 text-zinc-400" />
+              <ChevronUp className="w-2.5 h-2.5 text-zinc-400" />
             )}
           </span>
         </button>
         {!timingCollapsed && (
-          <div className="flex flex-col pt-0.5 gap-[1px] overflow-hidden">
+          <div className="flex-1 min-h-0 flex flex-col pt-0.5 gap-[1px] overflow-y-auto panel-scroll">
             {phase === 'QUALIFYING'
               ? (() => {
                   const allIds = liveCars.map((c) => c.driverId);
@@ -2804,7 +2835,7 @@ export default function RaceWeekendModal({
                         <div
                           onClick={() => handleSelectDriver(row.driverId, isP1, isP2)}
                           title={`Inquadra ${drv?.shortName ?? liveCar?.shortName ?? ''}`}
-                          className={`h-[16px] px-1 rounded flex items-center justify-between text-[10px] leading-none cursor-pointer transition-colors ${
+                          className={`h-[14px] py-0.5 px-1 rounded flex items-center justify-between text-[9.5px] leading-none cursor-pointer transition-colors shrink-0 ${
                             row.elimTag ? 'opacity-45' : ''
                           } ${
                             isFollowedOpponent
@@ -2819,11 +2850,11 @@ export default function RaceWeekendModal({
                           }`}
                         >
                           <div className="flex items-center gap-1 min-w-0">
-                            <span className="w-3.5 font-mono-tabular text-zinc-400 text-right text-[9.5px]">
+                            <span className="w-3.5 font-mono-tabular text-zinc-400 text-right text-[9px]">
                               {idx + 1}
                             </span>
                             <span
-                              className="w-1 h-2.5 rounded-xs shrink-0"
+                              className="w-1 h-2 rounded-xs shrink-0"
                               style={{ backgroundColor: tm?.livery.primaryColor ?? '#fff' }}
                             />
                             <span className="truncate font-semibold">
@@ -2893,7 +2924,7 @@ export default function RaceWeekendModal({
                         }
                       }}
                       title={`Clicca per inquadrare ${car.shortName} (${car.driverName})`}
-                      className={`h-[16px] px-1 rounded flex items-center justify-between text-[10px] leading-none cursor-pointer transition-colors ${
+                      className={`h-[14px] py-0.5 px-1 rounded flex items-center justify-between text-[9.5px] leading-none cursor-pointer transition-colors shrink-0 ${
                         isFollowedOpponent
                           ? 'bg-amber-500/25 border border-amber-400/80 text-white font-bold'
                           : isP1
@@ -2904,18 +2935,18 @@ export default function RaceWeekendModal({
                       }`}
                     >
                       <div className="flex items-center gap-1 min-w-0">
-                        <span className="w-3.5 font-mono-tabular text-zinc-400 text-right text-[9.5px]">
+                        <span className="w-3.5 font-mono-tabular text-zinc-400 text-right text-[9px]">
                           {car.position}
                         </span>
                         <span
-                          className="w-1 h-2.5 rounded-xs shrink-0"
+                          className="w-1 h-2 rounded-xs shrink-0"
                           style={{ backgroundColor: car.livery.primaryColor }}
                         />
                         <span className="truncate font-semibold">{car.shortName}</span>
                       </div>
                       <div className="flex items-center gap-1 shrink-0 font-mono-tabular">
                         <span
-                          className={`text-[9px] ${
+                          className={`text-[8.5px] ${
                             car.retired
                               ? 'text-rose-400 font-bold'
                               : car.inPitLane
@@ -2928,7 +2959,7 @@ export default function RaceWeekendModal({
                           {gapLabel}
                         </span>
                         <span
-                          className="w-3 h-3 rounded-full text-[7.5px] font-black flex items-center justify-center text-zinc-950 shrink-0"
+                          className="w-2.5 h-2.5 rounded-full text-[7px] font-black flex items-center justify-center text-zinc-950 shrink-0"
                           style={{ backgroundColor: getTireCompoundColor(car.compound) }}
                         >
                           {compoundShort(car.compound)}
