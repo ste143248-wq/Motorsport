@@ -619,6 +619,104 @@ const _pitCenterPt = new THREE.Vector3();
 const _pitOffset = new THREE.Vector3();
 const _pitLatDir = new THREE.Vector3();
 const _moveDir = new THREE.Vector3();
+const _tanA = new THREE.Vector3();
+const _tanB = new THREE.Vector3();
+const _sideCurv = new THREE.Vector3();
+const _tanBehind = new THREE.Vector3();
+const _tanMid = new THREE.Vector3();
+const _tanFar = new THREE.Vector3();
+const _tanEntry = new THREE.Vector3();
+const _actualVel = new THREE.Vector3();
+
+const MAX_STEER_RAD = 0.42; // ±24°
+const MAX_ROLL_RAD = THREE.MathUtils.degToRad(3.5);
+const MAX_PITCH_BRAKE_RAD = THREE.MathUtils.degToRad(2.4);
+const MAX_PITCH_ACCEL_RAD = THREE.MathUtils.degToRad(1.6);
+
+interface CarDynamicRig {
+  frontLeftPivot: THREE.Group;
+  frontRightPivot: THREE.Group;
+  bodyPivot: THREE.Group;
+  steerAngle: number;
+  pitch: number;
+  roll: number;
+  prevSpeedKmh: number;
+  prevLateral: number;
+}
+
+function attachCarDynamicRig(handle: BuiltCarHandle): CarDynamicRig {
+  const wheelSet = new Set<THREE.Object3D>(handle.wheels);
+
+  // Move non-wheel chassis meshes into a center-of-gravity pivot so tires stay planted while body rolls/pitches
+  const bodyPivot = new THREE.Group();
+  bodyPivot.position.set(0, 0.30, 0);
+  const bodyContent = new THREE.Group();
+  bodyContent.position.set(0, -0.30, 0);
+  bodyPivot.add(bodyContent);
+
+  const nonWheelChildren = handle.group.children.filter((child) => !wheelSet.has(child));
+  for (let i = 0; i < nonWheelChildren.length; i++) {
+    bodyContent.add(nonWheelChildren[i]);
+  }
+  handle.group.add(bodyPivot);
+
+  // Separate front wheels into dedicated Y-axis steering pivots (independent of X-axis wheel spin)
+  const frontLeftPivot = new THREE.Group();
+  const frontRightPivot = new THREE.Group();
+  for (let i = 0; i < handle.wheels.length; i++) {
+    const wheelObj = handle.wheels[i];
+    if (wheelObj.position.z > 0) {
+      const targetPivot = wheelObj.position.x >= 0 ? frontLeftPivot : frontRightPivot;
+      targetPivot.position.copy(wheelObj.position);
+      wheelObj.position.set(0, 0, 0);
+      targetPivot.add(wheelObj);
+      handle.group.add(targetPivot);
+    }
+  }
+
+  return {
+    frontLeftPivot,
+    frontRightPivot,
+    bodyPivot,
+    steerAngle: 0,
+    pitch: 0,
+    roll: 0,
+    prevSpeedKmh: 0,
+    prevLateral: 0,
+  };
+}
+
+function sampleSignedCurvature(
+  curve: THREE.CatmullRomCurve3,
+  rawU: number,
+  deltaU = 0.012
+): number {
+  const u0 = ((rawU % 1) + 1) % 1;
+  const u1 = ((rawU + deltaU) % 1 + 1) % 1;
+  curve.getTangentAt(u0, _tanA);
+  _tanA.y = 0;
+  if (_tanA.lengthSq() < 1e-6) return 0;
+  _tanA.normalize();
+  curve.getTangentAt(u1, _tanB);
+  _tanB.y = 0;
+  if (_tanB.lengthSq() < 1e-6) return 0;
+  _tanB.normalize();
+  _sideCurv.crossVectors(_up, _tanA).normalize();
+  // > 0 means track bends toward +side (LEFT in car local +Z forward), < 0 toward -side (RIGHT)
+  return _tanB.dot(_sideCurv);
+}
+
+function getHorizontalTurnAngle(a: THREE.Vector3, b: THREE.Vector3): number {
+  const ax = a.x;
+  const az = a.z;
+  const bx = b.x;
+  const bz = b.z;
+  const la = Math.hypot(ax, az);
+  const lb = Math.hypot(bx, bz);
+  if (la < 1e-5 || lb < 1e-5) return 0;
+  const dot = THREE.MathUtils.clamp((ax * bx + az * bz) / (la * lb), -1, 1);
+  return Math.acos(dot);
+}
 
 // Exact TV Broadcast 3/4 camera constants relative to followed car (forward = tangent, right = (-tangent.z, 0, tangent.x))
 const P1_CAM_BACK = 5.0;
@@ -1415,6 +1513,7 @@ function RaceCircuit3D({
     // Build 20 Formula 3D Cars + Badges ONLY for P1 & P2
     const initialCars = carsRef.current;
     const carHandles = new Map<string, BuiltCarHandle>();
+    const carRigs = new Map<string, CarDynamicRig>();
     const carBadges = new Map<string, PositionBadgeHandle>();
     const carCompounds = new Map<string, TireCompound>();
     const gridSlotMap = new Map<string, number>();
@@ -1441,12 +1540,14 @@ function RaceCircuit3D({
     initialCars.forEach((c, idx) => {
       gridSlotMap.set(c.driverId, idx);
       const handle = buildFormulaCar(c.livery, c.teamShortCode, c.compound, maxAniso, CAR_SCALE);
+      const rig = attachCarDynamicRig(handle);
       // Prevent any car mesh from popping/disappearing near viewport edges
       handle.group.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) obj.frustumCulled = false;
       });
       scene.add(handle.group);
       carHandles.set(c.driverId, handle);
+      carRigs.set(c.driverId, rig);
       carCompounds.set(c.driverId, c.compound);
 
       if (c.isPlayer) {
@@ -2517,14 +2618,25 @@ function RaceCircuit3D({
           const simCtx = simCtxRef.current;
           let lastTickOut: ReturnType<typeof stepRaceSimulationTick> | null = null;
 
-          // Natural corner braking comparing tangent at u with u + 0.015
+          // Progressive corner braking: 0.58x hairpins, 0.78x medium corners, 1.18x straights/exits
           const getCornerBrakeFactor = (rawProgress: number): number => {
             const uNow = ((rawProgress % 1) + 1) % 1;
-            const uLook = (uNow + 0.015) % 1;
-            activeCurve.getTangentAt(uNow, _prevTan).normalize();
-            activeCurve.getTangentAt(uLook, _nextTan).normalize();
-            const straightness = THREE.MathUtils.clamp(_prevTan.dot(_nextTan), 0, 1);
-            return 0.56 + 0.5 * Math.pow(straightness, 1.35);
+            const uMid = (uNow + 0.010) % 1;
+            const uFar = (uNow + 0.022) % 1;
+            const uEntry = (uNow + 0.036) % 1;
+            activeCurve.getTangentAt(uNow, _prevTan);
+            activeCurve.getTangentAt(uMid, _tanMid);
+            activeCurve.getTangentAt(uFar, _tanFar);
+            activeCurve.getTangentAt(uEntry, _tanEntry);
+
+            const curAngle = getHorizontalTurnAngle(_prevTan, _tanMid);
+            const nearAngle = getHorizontalTurnAngle(_tanMid, _tanFar);
+            const entryAngle = getHorizontalTurnAngle(_tanFar, _tanEntry);
+
+            // Peak upcoming severity starts deceleration early in the braking zone and releases cleanly on exit
+            const maxAngle = Math.max(curAngle, nearAngle * 0.92, entryAngle * 0.65);
+            const severity = THREE.MathUtils.clamp(maxAngle / 0.52, 0, 1);
+            return 1.18 - 0.60 * Math.pow(severity, 0.72);
           };
 
           // Exact 9.5s pit-lane transit at x1 (5.6s ENTERING over 0.115 + 3.9s EXITING over 0.08), scaled automatically by raceSpeed via stepDt
@@ -3382,7 +3494,7 @@ function RaceCircuit3D({
           _tan.add(_nextTan).normalize();
           _side.crossVectors(_up, _tan).normalize();
 
-          // Staggered 2-file grid launch; center racing line during session with smooth overtake lane
+          // Staggered 2-file grid launch; dynamic outside->apex->outside racing line during sessions
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
           const avoidTargetLat = avoidLatMap.get(car.driverId);
           let targetLateral = 0;
@@ -3390,15 +3502,22 @@ function RaceCircuit3D({
             targetLateral = avoidTargetLat ?? (gridSlot % 2 === 0 ? -1 : 1) * gridLatMag;
           } else if (avoidTargetLat !== undefined) {
             targetLateral = avoidTargetLat;
+          } else {
+            // Smooth racing line toward the inside curb (±trackHalfWidth * 0.42) at mid-corner, widening on entry/exit
+            const kNow = THREE.MathUtils.clamp(sampleSignedCurvature(activeCurve, u, 0.012) / 0.34, -1, 1);
+            const kPrev = THREE.MathUtils.clamp(sampleSignedCurvature(activeCurve, u - 0.016, 0.012) / 0.34, -1, 1);
+            const kNext = THREE.MathUtils.clamp(sampleSignedCurvature(activeCurve, u + 0.016, 0.012) / 0.34, -1, 1);
+            const apexNorm = THREE.MathUtils.clamp(kNow * 1.15 - kPrev * 0.28 - kNext * 0.24, -1, 1);
+            targetLateral = apexNorm * (trackHalfWidth * 0.42);
           }
 
           const prevLat = car.smoothLateral ?? targetLateral;
-          const mergingFromPit = avoidTargetLat === undefined && Math.abs(prevLat) > 0.7;
+          const mergingFromPit = avoidTargetLat === undefined && Math.abs(prevLat) > trackHalfWidth * 0.52;
           const latRate = mergingFromPit
             ? 2.2 * Math.max(1, speed)
             : avoidTargetLat !== undefined
               ? 8.0
-              : 4.5;
+              : 3.6;
           const latAlpha = 1 - Math.exp(-latRate * frameDelta);
           car.smoothLateral =
             curSession === 'RACE' && !raceStarted
@@ -3417,12 +3536,20 @@ function RaceCircuit3D({
           }
         }
 
+        // Orient car nose strictly from actual 3D displacement vector (forward spline + lateral apex/overtake motion)
         const prevPos = prevCarPosMap.get(car.driverId);
+        let didMoveThisFrame = false;
         if (prevPos) {
-          _moveDir.subVectors(_carPos, prevPos);
-          const moveLenSq = _moveDir.lengthSq();
-          if (moveLenSq > 1e-6 && moveLenSq < 100 && (!car.inPitLane || car.pitPhase !== 'STOPPED')) {
-            _tan.copy(_moveDir.normalize());
+          _actualVel.subVectors(_carPos, prevPos);
+          const moveLenSq = _actualVel.lengthSq();
+          const isStationary = isPreStartGrid || (car.inPitLane && car.pitPhase === 'STOPPED');
+          if (!isStationary && moveLenSq > 1e-6 && moveLenSq < 400) {
+            const horizLen = Math.hypot(_actualVel.x, _actualVel.z);
+            if (horizLen > 1e-4) {
+              _actualVel.y = THREE.MathUtils.clamp(_actualVel.y, -horizLen * 0.35, horizLen * 0.35);
+            }
+            _tan.copy(_actualVel).normalize();
+            didMoveThisFrame = true;
           }
           prevPos.copy(_carPos);
         } else {
@@ -3438,8 +3565,84 @@ function RaceCircuit3D({
           handle.group.quaternion.copy(_targetQuat);
           initializedQuatSet.add(car.driverId);
         } else {
-          const rotAlpha = 1 - Math.exp(-7.0 * frameDelta);
+          const rotAlpha = 1 - Math.exp(-10.0 * frameDelta);
           handle.group.quaternion.slerp(_targetQuat, rotAlpha);
+        }
+
+        // Front wheel steering (±24° / ±0.42 rad) + chassis suspension pitch & roll dynamics
+        const rig = carRigs.get(car.driverId);
+        if (rig) {
+          const curLat = car.smoothLateral ?? 0;
+          const lateralDelta = curLat - rig.prevLateral;
+          rig.prevLateral = curLat;
+
+          const speedDeltaKmh = car.speedKmh - rig.prevSpeedKmh;
+          rig.prevSpeedKmh = car.speedKmh;
+
+          const dtSafe = Math.max(0.004, frameDelta);
+          const isStaticCar = isPreStartGrid || (car.inPitLane && car.pitPhase === 'STOPPED') || !didMoveThisFrame;
+
+          let targetSteer = 0;
+          let targetRoll = 0;
+          let targetPitch = 0;
+
+          if (!isStaticCar) {
+            const uNow = ((visualUMap.get(car.driverId) ?? car.trackProgress) % 1 + 1) % 1;
+            const curveNear = sampleSignedCurvature(activeCurve, uNow, 0.009);
+            const curveFar = sampleSignedCurvature(activeCurve, uNow + 0.010, 0.012);
+            const signedCurv = car.inPitLane
+              ? curveNear * 0.45
+              : curveNear * 0.65 + curveFar * 0.35;
+
+            // Combine upcoming track curvature with real lateral displacement velocity (lateralDelta)
+            const latVelPerSec = lateralDelta / dtSafe;
+            const fwdSpeedEst = Math.max(12, car.currentSpeed || (car.speedKmh / 3.6) || 28);
+            const lateralSteer = Math.atan2(latVelPerSec, fwdSpeedEst) * 1.15;
+            const curvSteer = signedCurv * 0.85;
+            targetSteer = THREE.MathUtils.clamp(curvSteer + lateralSteer, -MAX_STEER_RAD, MAX_STEER_RAD);
+
+            // Body roll leans toward the outside of the corner (up to ±3.5°, scaled by speed)
+            const speedLoad = THREE.MathUtils.clamp(car.speedKmh / 185, 0.15, 1.15);
+            const rawRoll = (signedCurv * 0.075 + (targetSteer / MAX_STEER_RAD) * 0.025) * speedLoad;
+            targetRoll = THREE.MathUtils.clamp(rawRoll, -MAX_ROLL_RAD, MAX_ROLL_RAD);
+
+            // Body pitch: nose dives down (+X) in braking zones, squats nose up (-X) accelerating on exits
+            if (!car.inPitLane) {
+              const simDtSafe = dtSafe * Math.max(0.5, speed);
+              const accelKmhPerSec = speedDeltaKmh / simDtSafe;
+              activeCurve.getTangentAt(uNow, _tanBehind);
+              activeCurve.getTangentAt((uNow + 0.014) % 1, _tanMid);
+              const brakeAhead = THREE.MathUtils.clamp(
+                getHorizontalTurnAngle(_tanBehind, _tanMid) / 0.48,
+                0,
+                1
+              );
+              // Braking dive when decelerating or approaching heavy turn; squat when accelerating out
+              const accelPitch = THREE.MathUtils.clamp(
+                -accelKmhPerSec / 1400,
+                -MAX_PITCH_ACCEL_RAD,
+                MAX_PITCH_BRAKE_RAD
+              );
+              const cornerDive = brakeAhead * MAX_PITCH_BRAKE_RAD * 0.45 * speedLoad;
+              targetPitch = THREE.MathUtils.clamp(
+                accelPitch + cornerDive * (accelKmhPerSec <= 18 ? 1 : 0.2),
+                -MAX_PITCH_ACCEL_RAD,
+                MAX_PITCH_BRAKE_RAD
+              );
+            }
+          }
+
+          if (speed > 0 || isPreStartGrid || (car.inPitLane && car.pitPhase === 'STOPPED')) {
+            const steerAlpha = 1 - Math.exp(-12.0 * frameDelta);
+            const suspAlpha = 1 - Math.exp(-9.0 * frameDelta);
+            rig.steerAngle = THREE.MathUtils.lerp(rig.steerAngle, targetSteer, steerAlpha);
+            rig.roll = THREE.MathUtils.lerp(rig.roll, targetRoll, suspAlpha);
+            rig.pitch = THREE.MathUtils.lerp(rig.pitch, targetPitch, suspAlpha);
+          }
+
+          rig.frontLeftPivot.rotation.y = rig.steerAngle;
+          rig.frontRightPivot.rotation.y = rig.steerAngle;
+          rig.bodyPivot.rotation.set(rig.pitch, 0, rig.roll);
         }
 
         const movingNow = curSession !== 'RACE' || raceStarted;
