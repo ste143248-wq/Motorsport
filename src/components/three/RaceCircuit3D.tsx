@@ -668,8 +668,11 @@ function RaceCircuit3D({
     scene: THREE.Scene;
     renderer: THREE.WebGLRenderer;
     asphaltMat: THREE.MeshStandardMaterial;
+    pitAsphaltMat: THREE.MeshStandardMaterial | null;
     dryTex: THREE.CanvasTexture;
     wetTex: THREE.CanvasTexture;
+    pitDryTex: THREE.CanvasTexture;
+    pitWetTex: THREE.CanvasTexture;
     rainSystem: THREE.LineSegments;
     spraySystem: THREE.Points;
     sunLight: THREE.DirectionalLight;
@@ -745,6 +748,13 @@ function RaceCircuit3D({
     refs.asphaltMat.roughness = isWet ? 0.14 : biome === 'NIGHT' ? 0.24 : 0.78;
     refs.asphaltMat.metalness = glossy ? 0.34 : 0.08;
     refs.asphaltMat.needsUpdate = true;
+
+    if (refs.pitAsphaltMat) {
+      refs.pitAsphaltMat.map = isWet ? refs.pitWetTex : refs.pitDryTex;
+      refs.pitAsphaltMat.roughness = isWet ? 0.14 : biome === 'NIGHT' ? 0.28 : 0.9;
+      refs.pitAsphaltMat.metalness = glossy ? 0.34 : 0.05;
+      refs.pitAsphaltMat.needsUpdate = true;
+    }
 
     refs.rainSystem.visible = !isLow && isWet;
     refs.spraySystem.visible = !isLow && isWet;
@@ -885,6 +895,13 @@ function RaceCircuit3D({
     // 3. Asphalt Road Ribbon (width = 20, y = 0.08, polygonOffset -2, DoubleSide)
     const dryTex = trackDisp(createTrackAsphaltTexture(false, isNightInit, maxAniso));
     const wetTex = trackDisp(createTrackAsphaltTexture(true, isNightInit, maxAniso));
+    const pitDryTex = trackDisp(dryTex.clone());
+    pitDryTex.repeat.set(1, 5);
+    pitDryTex.needsUpdate = true;
+    const pitWetTex = trackDisp(wetTex.clone());
+    pitWetTex.repeat.set(1, 5);
+    pitWetTex.needsUpdate = true;
+    let pitAsphaltMatRef: THREE.MeshStandardMaterial | null = null;
     const trackGeo = buildRibbonGeometry(curve, 480, TRACK_WIDTH, 0, Y_ASPHALT, 1);
     geoms.push(trackGeo);
     const asphaltMat = trackDisp(
@@ -1472,10 +1489,18 @@ function RaceCircuit3D({
     let activeCurve: THREE.CatmullRomCurve3 = curve;
     let activeGlb: LoadedGlbTrack | null = null;
     let trackHalfWidth = HALF_TRACK;
-    // Dedicated 3D pit lane anchored to the main start/finish straight (inside of track)
+    // Dedicated 3D dual-lane pit lane anchored to the main start/finish straight
     const PIT_LANE_LENGTH = 55;
-    const PIT_LANE_WIDTH = 3.8;
+    const PIT_LANE_WIDTH = 6.5;
     const PIT_SURFACE_LIFT = 0.03;
+    const PIT_STALL_LAT = 8.6;
+    const PIT_TRANSIT_LAT = 5.8;
+    const OPPOSITE_PIT_SIDE_TRACKS = new Set<string>([
+      'silverstone',
+      'spa',
+      'yas_marina',
+      'suzuka',
+    ]);
     let glbPitLaneGroup: THREE.Group | null = null;
     const glbPitDisposables: { dispose: () => void }[] = [];
     let gridGroup: THREE.Group | null = null;
@@ -1485,9 +1510,9 @@ function RaceCircuit3D({
     let pitStraightRight = new THREE.Vector3(-1, 0, 0);
     let pitStraightMidY = 0;
     let pitStraightSlopePerUnit = 0;
-    let pitSide: 1 | -1 = 1;
+    let pitSide: 1 | -1 = -1;
     let pitInwardSign: 1 | -1 = 1;
-    let pitLateralDist = 4.6;
+    let pitLateralDist = 7.4;
     let hasRealGlbPitAsphalt = false;
     const pitStallHeights: number[] = [];
     const pitBoxPosition = new THREE.Vector3(0, 0, 0);
@@ -1889,8 +1914,10 @@ function RaceCircuit3D({
         }
       }
 
-      pitSide = pitInwardSign;
-      pitLateralDist = 4.6;
+      pitSide = (
+        OPPOSITE_PIT_SIDE_TRACKS.has(glbTrack?.key ?? '') ? pitInwardSign : -pitInwardSign
+      ) as 1 | -1;
+      pitLateralDist = 7.4;
       hasRealGlbPitAsphalt = false;
     };
 
@@ -1938,14 +1965,24 @@ function RaceCircuit3D({
       );
       group.quaternion.setFromRotationMatrix(basisMat);
 
+      const isWetNow =
+        weatherRef.current === WeatherCondition.LIGHT_RAIN ||
+        weatherRef.current === WeatherCondition.HEAVY_RAIN;
+      const glossyNow = isWetNow || biome === 'NIGHT';
+      // Reuse the track's grainy dryTex/wetTex (with neutral tint so albedo matches #25282e-range asphalt without crushing to black)
       const asphaltMat = new THREE.MeshStandardMaterial({
-        color: 0x1e222a,
-        roughness: 0.92,
-        metalness: 0.04,
+        color: 0xffffff,
+        map: isWetNow ? pitWetTex : pitDryTex,
+        roughness: isWetNow ? 0.14 : biome === 'NIGHT' ? 0.28 : 0.9,
+        metalness: glossyNow ? 0.34 : 0.05,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
       });
+      pitAsphaltMatRef = asphaltMat;
+      if (envRefs.current) {
+        envRefs.current.pitAsphaltMat = asphaltMat;
+      }
       const whiteMat = new THREE.MeshStandardMaterial({
         color: 0xf1f5f9,
         roughness: 0.65,
@@ -1971,7 +2008,7 @@ function RaceCircuit3D({
       });
       glbPitDisposables.push(asphaltMat, whiteMat, redMat, wallMat, accentMat);
 
-      // Continuous dark asphalt strip (width = 3.8, length = 55) resting at Y + 0.03
+      // Continuous dark asphalt strip (width = 6.5, length = 55) resting at Y + 0.03, centered at 7.4 (edges 4.15 .. 10.65)
       const slabThickness = 0.5;
       const slabGeo = new THREE.BoxGeometry(PIT_LANE_WIDTH, slabThickness, PIT_LANE_LENGTH);
       glbPitDisposables.push(slabGeo);
@@ -1980,34 +2017,32 @@ function RaceCircuit3D({
       slab.receiveShadow = true;
       group.add(slab);
 
-      // Entry and exit merge ramps connecting pit lane ends smoothly to the main straight
-      const rampLen = 12;
-      const rampGeo = new THREE.BoxGeometry(PIT_LANE_WIDTH * 0.78, slabThickness * 0.9, rampLen);
+      const stallLocalX = -trackSideSign * (PIT_STALL_LAT - pitLateralDist);
+      const transitLocalX = -trackSideSign * (PIT_TRANSIT_LAT - pitLateralDist);
+      const dividerLocalX =
+        -trackSideSign * ((PIT_STALL_LAT + PIT_TRANSIT_LAT) * 0.5 - pitLateralDist);
+
+      // Entry and exit merge ramps connecting the 5.8 fast/transit lane smoothly to the main straight
+      const rampLen = 13;
+      const rampGeo = new THREE.BoxGeometry(3.2, slabThickness * 0.9, rampLen);
       glbPitDisposables.push(rampGeo);
+      const rampMidX = (trackSideSign * pitLateralDist + transitLocalX) * 0.5;
       const entryRamp = new THREE.Mesh(rampGeo, asphaltMat);
-      entryRamp.position.set(
-        trackSideSign * pitLateralDist * 0.42,
-        -slabThickness * 0.47,
-        -halfLen - rampLen * 0.42
-      );
-      entryRamp.rotation.y = -trackSideSign * 0.32;
+      entryRamp.position.set(rampMidX * 0.78, -slabThickness * 0.47, -halfLen - rampLen * 0.42);
+      entryRamp.rotation.y = -trackSideSign * 0.36;
       entryRamp.receiveShadow = true;
       group.add(entryRamp);
       const exitRamp = new THREE.Mesh(rampGeo, asphaltMat);
-      exitRamp.position.set(
-        trackSideSign * pitLateralDist * 0.42,
-        -slabThickness * 0.47,
-        halfLen + rampLen * 0.42
-      );
-      exitRamp.rotation.y = trackSideSign * 0.32;
+      exitRamp.position.set(rampMidX * 0.78, -slabThickness * 0.47, halfLen + rampLen * 0.42);
+      exitRamp.rotation.y = trackSideSign * 0.36;
       exitRamp.receiveShadow = true;
       group.add(exitRamp);
 
-      // White longitudinal boundary stripes on both sides of the pit lane
+      // White longitudinal boundary stripes on both sides of the dual-lane pit road
       const stripeGeo = new THREE.BoxGeometry(0.18, 0.035, PIT_LANE_LENGTH);
       glbPitDisposables.push(stripeGeo);
-      const trackSideX = trackSideSign * (PIT_LANE_WIDTH * 0.5 - 0.14);
-      const outerSideX = -trackSideSign * (PIT_LANE_WIDTH * 0.5 - 0.14);
+      const trackSideX = trackSideSign * (PIT_LANE_WIDTH * 0.5 - 0.16);
+      const outerSideX = -trackSideSign * (PIT_LANE_WIDTH * 0.5 - 0.16);
       const innerStripe = new THREE.Mesh(stripeGeo, whiteMat);
       innerStripe.position.set(trackSideX, 0.02, 0);
       group.add(innerStripe);
@@ -2015,12 +2050,21 @@ function RaceCircuit3D({
       outerStripe.position.set(outerSideX, 0.02, 0);
       group.add(outerStripe);
 
-      // Low pit wall between track and pit lane (height = 0.85, width = 0.35)
+      // Dashed white divider line separating the fast transit lane (5.8) from the garage stall lane (8.6)
+      const dashGeo = new THREE.BoxGeometry(0.14, 0.035, 2.2);
+      glbPitDisposables.push(dashGeo);
+      for (let zDash = -halfLen + 2.5; zDash <= halfLen - 2.5; zDash += 4.2) {
+        const dash = new THREE.Mesh(dashGeo, whiteMat);
+        dash.position.set(dividerLocalX, 0.022, zDash);
+        group.add(dash);
+      }
+
+      // Low pit wall between track and pit lane at exactly 4.15 units from track center (height = 0.85, width = 0.35)
       const wallLen = PIT_LANE_LENGTH - 2.0;
       const wallGeo = new THREE.BoxGeometry(0.35, 0.85, wallLen);
       const railGeo = new THREE.BoxGeometry(0.38, 0.1, wallLen);
       glbPitDisposables.push(wallGeo, railGeo);
-      const wallX = trackSideSign * (PIT_LANE_WIDTH * 0.5 + 0.22);
+      const wallX = trackSideSign * (PIT_LANE_WIDTH * 0.5);
       const pitWall = new THREE.Mesh(wallGeo, wallMat);
       pitWall.position.set(wallX, 0.425, 0);
       pitWall.castShadow = false;
@@ -2030,8 +2074,8 @@ function RaceCircuit3D({
       pitRail.position.set(wallX, 0.89, 0);
       group.add(pitRail);
 
-      // Red/white speed-limit lines at pit lane entry and exit
-      const speedSegCount = 6;
+      // Red/white speed-limit lines across full 6.5 pit lane width at entry and exit
+      const speedSegCount = 10;
       const segW = (PIT_LANE_WIDTH - 0.36) / speedSegCount;
       const speedSegGeo = new THREE.BoxGeometry(segW, 0.04, 0.34);
       glbPitDisposables.push(speedSegGeo);
@@ -2044,20 +2088,20 @@ function RaceCircuit3D({
         }
       }
 
-      // 10 painted pit stall boxes centered on the drawn pit lane (-21 .. +21)
+      // 10 painted pit stall boxes on the garage side lane (8.6 units from track center, -21 .. +21)
       const stallFrontGeo = new THREE.BoxGeometry(2.1, 0.035, 0.14);
       const stallSideGeo = new THREE.BoxGeometry(0.12, 0.035, 3.6);
       glbPitDisposables.push(stallFrontGeo, stallSideGeo);
       for (let i = 0; i < 10; i++) {
         const zStall = -21 + (i / 9) * 42;
         const frontBar = new THREE.Mesh(stallFrontGeo, whiteMat);
-        frontBar.position.set(0, 0.022, zStall + 1.8);
+        frontBar.position.set(stallLocalX, 0.022, zStall + 1.8);
         group.add(frontBar);
         const leftBar = new THREE.Mesh(stallSideGeo, whiteMat);
-        leftBar.position.set(-1.05, 0.022, zStall);
+        leftBar.position.set(stallLocalX - 1.05, 0.022, zStall);
         group.add(leftBar);
         const rightBar = new THREE.Mesh(stallSideGeo, whiteMat);
-        rightBar.position.set(1.05, 0.022, zStall);
+        rightBar.position.set(stallLocalX + 1.05, 0.022, zStall);
         group.add(rightBar);
       }
 
@@ -2069,12 +2113,13 @@ function RaceCircuit3D({
         pitStallHeights.push(baseY + 0.34);
       }
 
-      // Cache exact player garage pit box world position for the dedicated Box TV camera
+      // Cache exact player garage stall world position (at 8.6 units) for the dedicated Box TV camera
       const playerStallMidY = (pitStallHeights[4] + pitStallHeights[5]) * 0.5;
+      const stallWorldOffset = pitSide * PIT_STALL_LAT;
       pitBoxPosition.set(
-        pitStraightOrigin.x + pitStraightRight.x * latOffset,
+        pitStraightOrigin.x + pitStraightRight.x * stallWorldOffset,
         playerStallMidY,
-        pitStraightOrigin.z + pitStraightRight.z * latOffset
+        pitStraightOrigin.z + pitStraightRight.z * stallWorldOffset
       );
       pitBoxForward.copy(pitStraightTan).normalize();
 
@@ -2522,10 +2567,10 @@ function RaceCircuit3D({
             : gridSlot % 10;
 
           if (activeGlb && glbPitLaneGroup) {
-            // Centered strictly along the dedicated 3D pit lane (lateral = pitSide * 4.6)
+            // Dual-lane pit road: transit/fast lane at 5.8 (pit wall side), parked stalls at 8.6 (garage side)
             const stallAlong = -21 + (stallIdx / 9) * 42;
-            const pitLat = pitSide * pitLateralDist;
-            const stallLat = pitLat;
+            const transitLat = pitSide * PIT_TRANSIT_LAT;
+            const stallLat = pitSide * PIT_STALL_LAT;
             const pitEndClearAlong = 28.0;
             const pitWallEntryAlong = -27.5;
             const speedScale = Math.max(1, speed);
@@ -2579,11 +2624,18 @@ function RaceCircuit3D({
                     );
               const smoothEntry = entryT * entryT * (3 - 2 * entryT);
               if (alongFromOrigin >= pitWallEntryAlong) {
-                pitMotion.lateral = pitLat;
+                // Drive along the fast transit lane (5.8) and pull sideways into the 8.6 stall only at the final 5.5 units
+                const pullInT = THREE.MathUtils.clamp(
+                  (alongFromOrigin - (stallAlong - 5.5)) / 5.5,
+                  0,
+                  1
+                );
+                const smoothPullIn = pullInT * pullInT * (3 - 2 * pullInT);
+                pitMotion.lateral = THREE.MathUtils.lerp(transitLat, stallLat, smoothPullIn);
               } else {
                 pitMotion.lateral = THREE.MathUtils.lerp(
                   pitMotion.lateral,
-                  pitLat * smoothEntry,
+                  transitLat * smoothEntry,
                   1 - Math.exp(-8.5 * frameDelta * speedScale)
                 );
               }
@@ -2628,7 +2680,7 @@ function RaceCircuit3D({
               const alongFromOrigin =
                 (_pitCenterPt.x - pitStraightOrigin.x) * pitStraightTan.x +
                 (_pitCenterPt.z - pitStraightOrigin.z) * pitStraightTan.z;
-              // Hold straight along the drawn pit lane (lateral = ±4.6) at 0.32x until +28 units past S/F
+              // Pull smoothly out of stall (8.6) into fast transit lane (5.8) and hold straight at 0.32x until +28 units past S/F
               const pastPitWall = alongFromOrigin >= pitEndClearAlong;
               if (pastPitWall) {
                 pitLimiterActiveSet.delete(car.driverId);
@@ -2638,7 +2690,9 @@ function RaceCircuit3D({
                 car.speedKmh = Math.round(THREE.MathUtils.lerp(80, 220, accelT));
               } else {
                 pitLimiterActiveSet.add(car.driverId);
-                pitMotion.lateral = stallLat;
+                const pullOutT = THREE.MathUtils.clamp((alongFromOrigin - stallAlong) / 5.5, 0, 1);
+                const smoothPullOut = pullOutT * pullOutT * (3 - 2 * pullOutT);
+                pitMotion.lateral = THREE.MathUtils.lerp(stallLat, transitLat, smoothPullOut);
                 car.speedKmh = 80;
               }
 
@@ -2655,7 +2709,7 @@ function RaceCircuit3D({
 
               const straightTan = _sampleFront.set(pitStraightTan.x, pitStraightSlopePerUnit, pitStraightTan.z).normalize();
               const mergeTanT = pastPitWall
-                ? THREE.MathUtils.clamp(1 - Math.abs(pitMotion.lateral) / Math.max(0.1, Math.abs(stallLat)), 0, 1)
+                ? THREE.MathUtils.clamp(1 - Math.abs(pitMotion.lateral) / Math.max(0.1, Math.abs(transitLat)), 0, 1)
                 : 0;
               _tan.copy(straightTan).lerp(_nextTan, mergeTanT).normalize();
               car.smoothLateral = -pitMotion.lateral;
@@ -3061,8 +3115,11 @@ function RaceCircuit3D({
       scene,
       renderer,
       asphaltMat,
+      pitAsphaltMat: pitAsphaltMatRef,
       dryTex,
       wetTex,
+      pitDryTex,
+      pitWetTex,
       rainSystem,
       spraySystem,
       sunLight,
