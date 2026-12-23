@@ -1925,6 +1925,22 @@ function RaceCircuit3D({
       }
     });
 
+    // Measure real 3D car dimensions via THREE.Box3 (world units at current scale)
+    let carLength = 4.6 * CAR_SCALE;
+    let carWidth = 1.9 * CAR_SCALE;
+    const sampleCarHandle = initialCars[0] ? carHandles.get(initialCars[0].driverId) : undefined;
+    if (sampleCarHandle) {
+      const carBox = new THREE.Box3();
+      const carSize = new THREE.Vector3();
+      sampleCarHandle.group.updateMatrixWorld(true);
+      carBox.setFromObject(sampleCarHandle.group);
+      carBox.getSize(carSize);
+      carLength = Math.max(0.5, carSize.z);
+      carWidth = Math.max(0.3, carSize.x);
+    }
+    const baseCarLength = carLength / CAR_SCALE;
+    const baseCarWidth = carWidth / CAR_SCALE;
+
     const scHandle = buildSafetyCar3D(CAR_SCALE * 1.12);
     scHandle.group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) obj.frustumCulled = false;
@@ -2824,8 +2840,11 @@ function RaceCircuit3D({
           scene.fog = new THREE.FogExp2(fogCol, baseFogDensity * (isWetInit ? 1.45 : 1));
 
           // Proportionally wider track for side-by-side overtakes (0.68x car scale inside real .glb circuits)
-          carHandles.forEach((h) => h.group.scale.setScalar(0.68));
+          const GLB_CAR_SCALE = 0.68;
+          carHandles.forEach((h) => h.group.scale.setScalar(GLB_CAR_SCALE));
           scHandle.group.scale.setScalar(0.72);
+          carLength = baseCarLength * GLB_CAR_SCALE;
+          carWidth = baseCarWidth * GLB_CAR_SCALE;
 
           // Compute exact real track bounding box center & max radius for Panoramica & inward pit lane side
           const bSize = new THREE.Vector3();
@@ -3511,6 +3530,9 @@ function RaceCircuit3D({
         tan: THREE.Vector3;
         basePt: THREE.Vector3;
         baseSide: THREE.Vector3;
+        u: number;
+        s: number;
+        lateral: number;
         wasConstrained: boolean;
       }
       const frameCarEntries: FrameCarEntry[] = [];
@@ -4269,6 +4291,7 @@ function RaceCircuit3D({
           }
         }
 
+        const entryU = visualUMap.get(car.driverId) ?? ((car.trackProgress % 1) + 1) % 1;
         frameCarEntries.push({
           car,
           idx,
@@ -4278,112 +4301,129 @@ function RaceCircuit3D({
           tan: _tan.clone(),
           basePt: _pt.clone(),
           baseSide: _side.clone(),
+          u: entryU,
+          s: entryU * totalTrackLength,
+          lateral: car.smoothLateral ?? 0,
           wasConstrained: false,
         });
       });
 
-      // Post-calculation 4-iteration 360° Rectangular Collision Shield (active on-track cars only, ordered 1st -> 20th)
+      // Post-calculation 5-iteration curvilinear (s, lateral) anti-penetration lock using real Box3 car dimensions
       if (!isPreStartGrid && frameCarEntries.length > 1) {
-        const trackOrdered = frameCarEntries
+        const minLongitudinalGap = carLength * 1.12;
+        const minLateralGap = carWidth * 1.18;
+        const checkRangeLong = minLongitudinalGap * 1.5;
+        const sideBySideRangeLong = minLongitudinalGap * 0.85;
+        const halfTrackLen = totalTrackLength * 0.5;
+
+        const onTrackSorted = frameCarEntries
           .filter((e) => !e.car.inPitLane && !e.car.retired)
-          .sort((a, b) => a.car.position - b.car.position);
+          .sort((a, b) => a.s - b.s);
 
-        const BOX_ALONG = 5.45;
-        const BOX_ACROSS = 2.30;
-        const CHECK_DIST_SQ = 100; // 10m radius
+        const activeCount = onTrackSorted.length;
+        if (activeCount > 1) {
+          // Order strictly from pack leader backwards across the 0 <-> totalTrackLength start/finish wrap
+          let packLeaderIdx = 0;
+          let maxRingGap = -1;
+          for (let i = 0; i < activeCount; i++) {
+            const next = onTrackSorted[(i + 1) % activeCount];
+            let gap = next.s - onTrackSorted[i].s;
+            if (gap < 0) gap += totalTrackLength;
+            if (gap > maxRingGap) {
+              maxRingGap = gap;
+              packLeaderIdx = i;
+            }
+          }
 
-        for (let iter = 0; iter < 4; iter++) {
-          for (let backIdx = 1; backIdx < trackOrdered.length; backIdx++) {
-            const back = trackOrdered[backIdx];
-            for (let frontIdx = 0; frontIdx < backIdx; frontIdx++) {
-              const front = trackOrdered[frontIdx];
-              const dx = back.pos.x - front.pos.x;
-              const dz = back.pos.z - front.pos.z;
-              if (dx * dx + dz * dz > CHECK_DIST_SQ) continue;
+          const orderedCars: FrameCarEntry[] = new Array(activeCount);
+          for (let k = 0; k < activeCount; k++) {
+            orderedCars[k] = onTrackSorted[(packLeaderIdx - k + activeCount) % activeCount];
+          }
 
-              // Local horizontal axes of the front car (never push front car)
-              const fLen = Math.hypot(front.tan.x, front.tan.z);
-              if (fLen < 1e-5) continue;
-              const fx = front.tan.x / fLen;
-              const fz = front.tan.z / fLen;
-              // right = cross(up(0,1,0), forward(fx,0,fz)) = (fz, 0, -fx)
-              const rx = fz;
-              const rz = -fx;
+          for (let iter = 0; iter < 5; iter++) {
+            for (let bIdx = 1; bIdx < activeCount; bIdx++) {
+              const carB = orderedCars[bIdx];
+              for (let aIdx = 0; aIdx < bIdx; aIdx++) {
+                const carA = orderedCars[aIdx];
 
-              const along = dx * fx + dz * fz;
-              const across = dx * rx + dz * rz;
+                let dLong = carA.s - carB.s;
+                if (dLong > halfTrackLen) dLong -= totalTrackLength;
+                if (dLong < -halfTrackLen) dLong += totalTrackLength;
 
-              if (Math.abs(along) >= BOX_ALONG || Math.abs(across) >= BOX_ACROSS) continue;
+                if (dLong < -minLongitudinalGap * 0.5 || dLong > checkRangeLong) continue;
 
-              const penAlong = BOX_ALONG - Math.abs(along);
-              const penAcross = BOX_ACROSS - Math.abs(across);
+                const dLat = Math.abs(carA.lateral - carB.lateral);
+                if (dLat >= minLateralGap) continue;
 
-              if (penAcross < penAlong) {
-                // Minimum penetration on lateral axis: push only back car toward the free side within ±maxSafeLateral
-                const naturalSign =
-                  Math.abs(across) > 0.02
-                    ? across >= 0
-                      ? 1
-                      : -1
-                    : back.car.driverId < front.car.driverId
-                      ? -1
-                      : 1;
+                // Side-by-side cars: shift carB laterally by exact minLateralGap toward the freer asphalt side
+                if (dLong < sideBySideRangeLong && dLat >= minLateralGap * 0.35) {
+                  const candPlus = carA.lateral + minLateralGap;
+                  const candMinus = carA.lateral - minLateralGap;
+                  const plusValid = candPlus <= maxSafeLateral;
+                  const minusValid = candMinus >= -maxSafeLateral;
 
-                const candAcross = naturalSign * BOX_ACROSS;
-                const candX = front.pos.x + fx * along + rx * candAcross;
-                const candZ = front.pos.z + fz * along + rz * candAcross;
-                const candLat =
-                  (candX - back.basePt.x) * back.baseSide.x +
-                  (candZ - back.basePt.z) * back.baseSide.z;
-
-                if (Math.abs(candLat) <= maxSafeLateral) {
-                  back.pos.x = candX;
-                  back.pos.z = candZ;
-                  back.car.smoothLateral = THREE.MathUtils.clamp(
-                    candLat,
-                    -maxSafeLateral,
-                    maxSafeLateral
-                  );
-                  back.wasConstrained = true;
-                  continue;
+                  if (plusValid || minusValid) {
+                    let chosenLat: number;
+                    if (plusValid && minusValid) {
+                      if (carB.lateral > carA.lateral + 0.15) {
+                        chosenLat = candPlus;
+                      } else if (carB.lateral < carA.lateral - 0.15) {
+                        chosenLat = candMinus;
+                      } else {
+                        const freePlus = maxSafeLateral - candPlus;
+                        const freeMinus = maxSafeLateral + candMinus;
+                        chosenLat = freePlus >= freeMinus ? candPlus : candMinus;
+                      }
+                    } else {
+                      chosenLat = plusValid ? candPlus : candMinus;
+                    }
+                    carB.lateral = chosenLat;
+                    carB.wasConstrained = true;
+                    continue;
+                  }
                 }
 
-                // Try opposite side of track if it fits cleanly within ±maxSafeLateral
-                const oppAcross = -naturalSign * BOX_ACROSS;
-                const oppX = front.pos.x + fx * along + rx * oppAcross;
-                const oppZ = front.pos.z + fz * along + rz * oppAcross;
-                const oppLat =
-                  (oppX - back.basePt.x) * back.baseSide.x +
-                  (oppZ - back.basePt.z) * back.baseSide.z;
-
-                if (Math.abs(oppLat) <= maxSafeLateral) {
-                  back.pos.x = oppX;
-                  back.pos.z = oppZ;
-                  back.car.smoothLateral = THREE.MathUtils.clamp(
-                    oppLat,
-                    -maxSafeLateral,
-                    maxSafeLateral
-                  );
-                  back.wasConstrained = true;
-                  continue;
+                // Same lane (or no lateral room inside ±maxSafeLateral): hard longitudinal clamp behind carA
+                if (dLong < minLongitudinalGap) {
+                  let newS = carA.s - minLongitudinalGap;
+                  if (newS < 0) newS += totalTrackLength;
+                  carB.s = newS % totalTrackLength;
+                  carB.u = carB.s / totalTrackLength;
+                  carB.wasConstrained = true;
                 }
               }
+            }
+          }
 
-              // Minimum penetration on longitudinal axis (or narrow-track fallback): push only back car along -forward
-              const clampedAcross = THREE.MathUtils.clamp(across, -maxSafeLateral, maxSafeLateral);
-              back.pos.x = front.pos.x - fx * BOX_ALONG + rx * clampedAcross;
-              back.pos.z = front.pos.z - fz * BOX_ALONG + rz * clampedAcross;
-              const backLat =
-                (back.pos.x - back.basePt.x) * back.baseSide.x +
-                (back.pos.z - back.basePt.z) * back.baseSide.z;
-              if (Math.abs(backLat) > maxSafeLateral) {
-                const clampedLat = THREE.MathUtils.clamp(backLat, -maxSafeLateral, maxSafeLateral);
-                const corr = clampedLat - backLat;
-                back.pos.x += back.baseSide.x * corr;
-                back.pos.z += back.baseSide.z * corr;
-                back.car.smoothLateral = clampedLat;
-              }
-              back.wasConstrained = true;
+          // Recompute exact 3D spline positions & sync visual tracking for any car adjusted by the solver
+          for (let ci = 0; ci < activeCount; ci++) {
+            const entry = orderedCars[ci];
+            if (!entry.wasConstrained) continue;
+
+            const rawU = ((entry.car.trackProgress % 1) + 1) % 1;
+            let dU = entry.u - rawU;
+            if (dU > 0.5) dU -= 1;
+            if (dU < -0.5) dU += 1;
+            visualLagMap.set(entry.car.driverId, THREE.MathUtils.clamp(dU * totalTrackLength, -80, 0));
+            visualUMap.set(entry.car.driverId, entry.u);
+
+            entry.car.smoothLateral = THREE.MathUtils.clamp(
+              entry.lateral,
+              -maxSafeLateral,
+              maxSafeLateral
+            );
+            const uAhead = (entry.u + 0.005) % 1;
+            activeCurve.getPointAt(entry.u, entry.basePt);
+            activeCurve.getTangentAt(entry.u, entry.tan).normalize();
+            activeCurve.getTangentAt(uAhead, _nextTan).normalize();
+            entry.tan.add(_nextTan).normalize();
+            entry.baseSide.crossVectors(_up, entry.tan).normalize();
+            entry.pos.copy(entry.basePt).addScaledVector(entry.baseSide, entry.car.smoothLateral);
+            if (activeGlb) {
+              entry.pos.y = entry.basePt.y;
+              carGroundYCache.set(entry.car.driverId, entry.basePt.y);
+            } else {
+              entry.pos.y = Y_CARS;
             }
           }
         }
