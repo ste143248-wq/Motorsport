@@ -597,6 +597,30 @@ function createSoftParticleTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function createSparkGlowTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+  const center = size * 0.5;
+  const grad = ctx.createRadialGradient(center, center, 0, center, center, size * 0.46);
+  grad.addColorStop(0.0, 'rgba(255, 252, 230, 1.0)');
+  grad.addColorStop(0.28, 'rgba(255, 198, 92, 0.92)');
+  grad.addColorStop(0.58, 'rgba(255, 170, 34, 0.48)');
+  grad.addColorStop(1.0, 'rgba(255, 140, 16, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(center, center, size * 0.46, 0, Math.PI * 2);
+  ctx.fill();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  return tex;
+}
+
 interface SafetyCarHandle {
   group: THREE.Group;
   wheels: THREE.Object3D[];
@@ -1830,7 +1854,8 @@ function RaceCircuit3D({
     scene.add(spraySystem);
 
     // Lightweight race-event particle pools (sparks, engine smoke, gravel/dust)
-    const sparksPool = createDynamicParticlePool(240, sprayTex, 1.15, true, 0.95, true, 0xffffff);
+    const sparkGlowTex = trackDisp(createSparkGlowTexture());
+    const sparksPool = createDynamicParticlePool(64, sparkGlowTex, 0.14, true, 0.95, false, 0xffaa22);
     const smokePool = createDynamicParticlePool(260, sprayTex, 2.8, false, 0.42, false, 0xd4d4d8);
     const dustPool = createDynamicParticlePool(220, sprayTex, 3.5, false, 0.5, false, 0xc2a87e);
     scene.add(sparksPool.points, smokePool.points, dustPool.points);
@@ -4540,33 +4565,49 @@ function RaceCircuit3D({
 
         // Race-event VFX (active cars only, paused cleanly when speed === 0)
         if (speed > 0 && !isPreStartGrid && !(car.inPitLane && car.pitPhase === 'STOPPED')) {
-          const isHighPush =
-            !car.inPitLane &&
-            car.speedKmh > 225 &&
-            (car.engineMode === 'SORPASSO' || car.paceMode === 'ATTACCO' || Boolean(car.ersBoostActive));
-          const isWheelToWheel = !car.inPitLane && wheelToWheelSet.has(car.driverId) && car.speedKmh > 95;
-
-          // 1. Bright orange/gold sparks under floor/flank on close battles or full attack/overtake speed
-          if (isWheelToWheel || isHighPush) {
-            const sparkCount = isWheelToWheel ? 2 : Math.random() < 0.65 ? 1 : 0;
-            const rx = -_tan.z;
-            const rz = _tan.x;
-            for (let sp = 0; sp < sparkCount; sp++) {
-              const sideSpread = (Math.random() - 0.5) * (isWheelToWheel ? 1.8 : 0.9);
-              const rearOff = 0.6 + Math.random() * 1.4;
-              const isGold = Math.random() < 0.45;
-              sparksPool.spawn(
-                _carPos.x - _tan.x * rearOff + rx * sideSpread,
-                _carPos.y + 0.14 + Math.random() * 0.12,
-                _carPos.z - _tan.z * rearOff + rz * sideSpread,
-                -_tan.x * (10 + Math.random() * 8) + rx * (Math.random() - 0.5) * 3.0,
-                1.4 + Math.random() * 2.8,
-                -_tan.z * (10 + Math.random() * 8) + rz * (Math.random() - 0.5) * 3.0,
-                0.18 + Math.random() * 0.16,
-                1.0,
-                isGold ? 0.82 : 0.54,
-                isGold ? 0.24 : 0.08
-              );
+          // 1. Rare glowing orange-gold micro-sparks (prob < 0.015/frame): ONLY in < 6.0m close duels or high-speed kerbs
+          if (!car.inPitLane && Math.random() < 0.014) {
+            let isCloseDuel = false;
+            if (car.speedKmh > 95) {
+              for (let oi = 0; oi < frameCarEntries.length; oi++) {
+                if (oi === fi) continue;
+                const other = frameCarEntries[oi];
+                if (other.car.inPitLane || other.car.retired) continue;
+                const dx = other.pos.x - _carPos.x;
+                const dz = other.pos.z - _carPos.z;
+                if (dx * dx + dz * dz < 36.0) {
+                  isCloseDuel = true;
+                  break;
+                }
+              }
+            }
+            let isHighSpeedKerb = false;
+            if (!isCloseDuel && car.speedKmh > 215) {
+              const uSpark = visualUMap.get(car.driverId) ?? ((car.trackProgress % 1) + 1) % 1;
+              if (
+                Math.abs(car.smoothLateral ?? 0) >= Math.max(0.85, maxSafeLateral * 0.42) &&
+                Math.abs(sampleSignedCurvature(activeCurve, uSpark, 0.012)) > 0.08
+              ) {
+                isHighSpeedKerb = true;
+              }
+            }
+            if (isCloseDuel || isHighSpeedKerb) {
+              const sparkCount = Math.random() < 0.3 ? 2 : 1;
+              const rx = -_tan.z;
+              const rz = _tan.x;
+              for (let sp = 0; sp < sparkCount; sp++) {
+                const sideSpread = (Math.random() - 0.5) * (isCloseDuel ? 1.5 : 0.75);
+                const rearOff = 0.7 + Math.random() * 1.2;
+                sparksPool.spawn(
+                  _carPos.x - _tan.x * rearOff + rx * sideSpread,
+                  _carPos.y + 0.12 + Math.random() * 0.08,
+                  _carPos.z - _tan.z * rearOff + rz * sideSpread,
+                  -_tan.x * (9 + Math.random() * 6) + rx * (Math.random() - 0.5) * 2.2,
+                  1.0 + Math.random() * 1.8,
+                  -_tan.z * (9 + Math.random() * 6) + rz * (Math.random() - 0.5) * 2.2,
+                  0.14 + Math.random() * 0.12
+                );
+              }
             }
           }
 
