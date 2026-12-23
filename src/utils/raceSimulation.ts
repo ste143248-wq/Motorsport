@@ -666,21 +666,148 @@ export function stepRaceSimulationTick(
         ? 0.8
         : 1.0;
 
-    // Balanced Pace + Engine delta: stronger pace & engine spread between ATTACCO+SORPASSO and CONSERVATIVO+RISPARMIO
+    // Scan closest ahead/behind cars once for AI racecraft modes, slipstream, and non-zeroing traffic damping
+    let closestAheadGap = Infinity;
+    let closestBehindGap = Infinity;
+    let closestSameLaneGap = Infinity;
+    let closestSameLaneAhead: RaceCarTelemetry | null = null;
+    if (!car.inPitLane && !car.retired) {
+      const myU = ((car.trackProgress % 1) + 1) % 1;
+      const myLat = car.smoothLateral ?? 0;
+      for (let oi = 0; oi < cars.length; oi++) {
+        const other = cars[oi];
+        if (other.driverId === car.driverId || other.retired || other.inPitLane) continue;
+        const otherU = ((other.trackProgress % 1) + 1) % 1;
+        let dU = otherU - myU;
+        if (dU < 0) dU += 1;
+        const gapMeters = dU * totalTrackLength;
+        if (gapMeters > 0 && gapMeters <= 30) {
+          if (gapMeters < closestAheadGap) {
+            closestAheadGap = gapMeters;
+          }
+          const otherLat = other.smoothLateral ?? 0;
+          if (Math.abs(otherLat - myLat) < 1.65 && gapMeters < closestSameLaneGap) {
+            closestSameLaneGap = gapMeters;
+            closestSameLaneAhead = other;
+          }
+        }
+        const behindMeters = (1 - dU) * totalTrackLength;
+        if (behindMeters > 0 && behindMeters < closestBehindGap && behindMeters <= 30) {
+          closestBehindGap = behindMeters;
+        }
+      }
+    }
+
+    const drvConc = drv?.attributes.difesa ?? 12; // Concentrazione (1-20)
+    const drvCost = drv?.attributes.costanza ?? 12; // Costanza (1-20)
+    const drvSorp = drv?.attributes.sorpasso ?? 12;
+    const drvPurePace = drv
+      ? (drv.attributes.frenata + drv.attributes.curva + drv.attributes.rettilineo) / 3
+      : drvOvr;
+
+    // Deterministic half-lap hash per driver & race weekend so rhythm & AI calls hold steady across ticks within each half-lap
+    const halfLapIdx = Math.floor(Math.max(0, car.lap - 1 + car.trackProgress) * 2);
+    let drvHash = 2166136261;
+    for (let hi = 0; hi < car.driverId.length; hi++) {
+      drvHash ^= car.driverId.charCodeAt(hi);
+      drvHash = Math.imul(drvHash, 16777619);
+    }
+    const raceSeed = Math.imul(career.day + 17, 374761393) ^ Math.imul(career.currentRoundIndex + 3, 668265263);
+    const mixA = Math.imul(drvHash ^ raceSeed ^ Math.imul(halfLapIdx + 1, 2654435761), 2246822519) >>> 0;
+    const mixB = Math.imul(mixA ^ Math.imul(halfLapIdx + 11, 3266489917), 668265263) >>> 0;
+    const halfRandA = (mixA % 10000) / 10000; // 0..1
+    const halfRandB = (mixB % 10000) / 10000; // 0..1
+    const aiStrategyRoll = mixA % 100;
+
+    // Dynamic AI mode variation (actively spread across ATTACCO, SPINGI, NEUTRO, CONSERVATIVO + SORPASSO)
+    if (!car.isPlayer && isRaceMode) {
+      if (
+        safetyCarActive ||
+        car.outOfFuelLimp ||
+        car.hasCriticalPart ||
+        car.tireWear < 30 ||
+        car.fuelLaps < 2.2
+      ) {
+        car.paceMode = 'CONSERVATIVO';
+        car.engineMode = 'RISPARMIO';
+        car.ersBoostActive = false;
+      } else if (car.lap <= 2) {
+        // Opening 2 laps: natural spread between aggressive starters, pushers, and cautious tyre-savers
+        if ((drvSorp >= 14 && aiStrategyRoll < 52) || aiStrategyRoll < 28) {
+          car.paceMode = 'ATTACCO';
+          car.engineMode = 'SORPASSO';
+        } else if (aiStrategyRoll < 64) {
+          car.paceMode = 'SPINGI';
+          car.engineMode = car.lap === 1 || closestAheadGap < 18 ? 'SORPASSO' : 'NORMALE';
+        } else if (aiStrategyRoll < 88) {
+          car.paceMode = 'NEUTRO';
+          car.engineMode = 'NORMALE';
+        } else {
+          car.paceMode = 'CONSERVATIVO';
+          car.engineMode = 'NORMALE';
+        }
+        if (
+          tierRegs.ersAllowed &&
+          (car.ersCharge ?? 0) > 45 &&
+          closestAheadGap < 16 &&
+          (car.paceMode === 'ATTACCO' || car.paceMode === 'SPINGI')
+        ) {
+          car.ersBoostActive = true;
+        } else {
+          car.ersBoostActive = false;
+        }
+      } else {
+        // Mid/late race: prevent whole pack locking into identical ATTACCO+SORPASSO trains
+        const inAttackWindow = closestAheadGap < 13 && car.tireWear > 44 && car.fuelLaps > 2.6;
+        const underPressure = closestBehindGap < 9 && car.tireWear > 40;
+        const needsTyreMgmt =
+          car.tireWear < 54 ||
+          (car.compound === TireCompound.SOFT && car.tireWear < 68 && aiStrategyRoll >= 58);
+
+        if (inAttackWindow && (drvSorp >= 13 || aiStrategyRoll < 46)) {
+          car.paceMode = aiStrategyRoll < 34 || drvSorp >= 15 ? 'ATTACCO' : 'SPINGI';
+          car.engineMode = 'SORPASSO';
+          car.ersBoostActive =
+            tierRegs.ersAllowed && (car.ersCharge ?? 0) > 38 && closestAheadGap < 12 && aiStrategyRoll < 60;
+        } else if (underPressure && aiStrategyRoll < 52) {
+          car.paceMode = 'SPINGI';
+          car.engineMode = closestBehindGap < 6.5 && aiStrategyRoll < 32 ? 'SORPASSO' : 'NORMALE';
+          car.ersBoostActive =
+            tierRegs.ersAllowed && (car.ersCharge ?? 0) > 48 && closestBehindGap < 6 && aiStrategyRoll < 35;
+        } else {
+          car.ersBoostActive = false;
+          if (needsTyreMgmt || (drvCost >= 14 && aiStrategyRoll >= 72) || aiStrategyRoll >= 76) {
+            car.paceMode = 'CONSERVATIVO';
+            car.engineMode = car.fuelLaps < 4.5 || aiStrategyRoll >= 86 ? 'RISPARMIO' : 'NORMALE';
+          } else if (aiStrategyRoll < 18 && car.tireWear > 58 && car.fuelLaps > 3.2) {
+            car.paceMode = 'ATTACCO';
+            car.engineMode = aiStrategyRoll < 9 ? 'SORPASSO' : 'NORMALE';
+          } else if (aiStrategyRoll < 46 && car.tireWear > 48) {
+            car.paceMode = 'SPINGI';
+            car.engineMode = 'NORMALE';
+          } else {
+            car.paceMode = 'NEUTRO';
+            car.engineMode = car.fuelLaps < 3.5 && aiStrategyRoll >= 55 ? 'RISPARMIO' : 'NORMALE';
+          }
+        }
+      }
+    }
+
+    // Balanced Pace + Engine delta: clear lap-time spread across ATTACCO+SORPASSO vs CONSERVATIVO+RISPARMIO
     const paceMult =
       car.paceMode === 'ATTACCO'
-        ? 1.006
+        ? 1.0065
         : car.paceMode === 'SPINGI'
-          ? 1.003
+          ? 1.0032
           : car.paceMode === 'CONSERVATIVO'
-            ? 0.994
+            ? 0.9935
             : 1.0;
 
     const engMult =
       car.engineMode === 'SORPASSO'
-        ? 1.005
+        ? 1.0052
         : car.engineMode === 'RISPARMIO'
-          ? 0.996
+          ? 0.9958
           : 1.0;
 
     const tireDegPenalty = car.tireWear < 22 ? 0.91 : car.tireWear < 40 ? 0.96 : 1.0;
@@ -731,7 +858,7 @@ export function stepRaceSimulationTick(
     } else if (isRaceMode) {
       const curCharge = car.ersCharge ?? 100;
       if (car.ersBoostActive && curCharge > 0) {
-        ersMult = 1.0095;
+        ersMult = 1.0085;
         car.ersCharge = Math.max(0, curCharge - dt * 11.5);
         if (car.ersCharge <= 0) car.ersBoostActive = false;
       } else {
@@ -744,8 +871,41 @@ export function stepRaceSimulationTick(
 
     const limpMult = isRaceMode && car.outOfFuelLimp ? 0.38 : 1.0;
 
+    // Half-lap dynamic pace micro-variation: Concentrazione-based small errors (+0.15s..+0.35s) & push bursts (-0.20s)
+    let halfLapPaceMult = 1.0;
+    if (isRaceMode && !safetyCarActive && !car.outOfFuelLimp) {
+      const mistakeProb = Math.min(
+        0.42,
+        Math.max(
+          0.07,
+          0.34 - drvConc * 0.013 + (car.paceMode === 'ATTACCO' ? 0.05 : 0) + (isWetTrack ? 0.06 : 0)
+        )
+      );
+      const pushProb = Math.min(
+        0.38,
+        0.14 + drvCost * 0.0065 + (car.paceMode === 'ATTACCO' || car.paceMode === 'SPINGI' ? 0.07 : 0)
+      );
+      if (halfRandA < mistakeProb) {
+        // +0.15s .. +0.35s lost over the half-lap (scaled to 45s sim lap / 22.5s half-lap)
+        const secLoss = 0.15 + ((20 - drvConc) / 19) * 0.10 + halfRandB * 0.10;
+        halfLapPaceMult = Math.max(0.982, 1 - secLoss / (baseLapDuration * 0.5));
+      } else if (halfRandA > 1 - pushProb) {
+        // Crisp push sector: -0.10s .. -0.20s gained over the half-lap
+        const secGain = 0.10 + (drvCost / 20) * 0.04 + halfRandB * 0.06;
+        halfLapPaceMult = 1 + secGain / (baseLapDuration * 0.5);
+      } else {
+        // Subtle natural rhythm jitter (±0.10s/lap) inversely scaled by Costanza
+        const jitterAmp = 0.0032 * (1.25 - drvCost * 0.025);
+        halfLapPaceMult = 1 + (halfRandB - 0.5) * 2 * jitterAmp;
+      }
+    }
+
+    // Stronger car performance & driver skill pace weight (~0.8-1.5s/lap gap between top teams and midfield)
+    const baseCarDriverFactor =
+      0.868 + carPerf * 0.00125 + drvOvr * 0.0022 + drvPurePace * 0.0011;
+
     const speedFactor =
-      (0.9 + carPerf * 0.00095 + drvOvr * 0.0028) *
+      baseCarDriverFactor *
       compoundGrip *
       wetPenalty *
       paceMult *
@@ -754,6 +914,7 @@ export function stepRaceSimulationTick(
       tireDegPenalty *
       coldTirePenalty *
       partPerfPenalty *
+      halfLapPaceMult *
       scCap *
       limpMult;
 
@@ -761,53 +922,36 @@ export function stepRaceSimulationTick(
       ? Math.max(0.32, Math.min(1.25, getCornerBrakeFactor(car.trackProgress)))
       : 1.0;
 
-    // Unified aerodynamic slipstream (8m..28m on fast sections) & real traffic slowdown (< 7.5m when not alongside)
-    let closestAheadGap = Infinity;
-    let closestSameLaneGap = Infinity;
-    let closestSameLaneAhead: RaceCarTelemetry | null = null;
-    if (!car.inPitLane && !car.retired) {
-      const myU = ((car.trackProgress % 1) + 1) % 1;
-      const myLat = car.smoothLateral ?? 0;
-      for (let oi = 0; oi < cars.length; oi++) {
-        const other = cars[oi];
-        if (other.driverId === car.driverId || other.retired || other.inPitLane) continue;
-        const otherU = ((other.trackProgress % 1) + 1) % 1;
-        let dU = otherU - myU;
-        if (dU < 0) dU += 1;
-        const gapMeters = dU * totalTrackLength;
-        if (gapMeters <= 0 || gapMeters > 30) continue;
-
-        if (gapMeters < closestAheadGap) {
-          closestAheadGap = gapMeters;
-        }
-        const otherLat = other.smoothLateral ?? 0;
-        if (Math.abs(otherLat - myLat) < 1.65 && gapMeters < closestSameLaneGap) {
-          closestSameLaneGap = gapMeters;
-          closestSameLaneAhead = other;
-        }
-      }
-    }
-
     // Progressive standing-start acceleration ramp over the first 2.5 seconds after lights out (RACE only)
     const launchT = Math.max(0, Math.min(1, simCtx.raceTimeSec / 2.5));
-    const launchRamp =
+    const launchBase =
       !isRaceMode || simCtx.raceTimeSec >= 2.5 ? 1.0 : launchT * (2 - launchT);
+    const launchStartDelta =
+      isRaceMode && simCtx.raceTimeSec < 4.0
+        ? 0.96 + (drvOvr / 20) * 0.05 + (halfRandA - 0.5) * 0.03
+        : 1.0;
+    const launchRamp = launchBase * launchStartDelta;
+
     let targetSpeedMs =
       (totalTrackLength / baseLapDuration) * speedFactor * cornerMult * launchRamp;
 
+    // Distance-graduated aerodynamic slipstream (8m..28m on fast sections) so packs don't glue into trains
     if (isRaceMode && cornerMult >= 0.90 && closestAheadGap >= 8.0 && closestAheadGap <= 28.0) {
-      targetSpeedMs *= 1.022;
+      const slipT = 1 - (closestAheadGap - 8.0) / 20.0; // 1.0 at 8m -> 0.0 at 28m
+      const slipGain = 0.007 + slipT * 0.011; // +0.7% .. +1.8%
+      targetSpeedMs *= 1 + slipGain;
     }
 
-    if (closestSameLaneAhead && closestSameLaneGap < 7.5) {
+    if (closestSameLaneAhead && closestSameLaneGap < 6.5) {
       const aheadSpeedMs = Math.max(
         0,
         closestSameLaneAhead.currentSpeed ?? closestSameLaneAhead.speedKmh / 3.6
       );
       if (aheadSpeedMs > 0 && aheadSpeedMs < targetSpeedMs) {
-        const blockT = Math.max(0, Math.min(1, (7.5 - closestSameLaneGap) / 4.2));
+        const blockT = Math.max(0, Math.min(1, (6.5 - closestSameLaneGap) / 4.0));
         const smoothBlock = blockT * blockT * (3 - 2 * blockT);
-        targetSpeedMs = targetSpeedMs + (aheadSpeedMs - targetSpeedMs) * smoothBlock;
+        // Cap traffic speed blend at 0.50 so dirty air slows without zeroing out pace differences across the pack
+        targetSpeedMs = targetSpeedMs + (aheadSpeedMs - targetSpeedMs) * (smoothBlock * 0.50);
       }
     }
     const prevSpeedMs = car.currentSpeed ?? 0;
