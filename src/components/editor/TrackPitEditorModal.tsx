@@ -6,9 +6,12 @@ import {
   Copy,
   Crosshair,
   Loader2,
+  Pencil,
   Play,
   Save,
   Square,
+  Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import * as THREE from 'three';
@@ -103,6 +106,221 @@ function createNumberSprite(num: number, isPlayerBox: boolean): {
   };
 }
 
+const CUSTOM_PIT_POINTS_STORAGE_KEY = 'apex_custom_pit_points';
+const MAX_CUSTOM_PIT_POINTS = 6;
+type PitPoint3 = [number, number, number];
+type CustomPitPointsMap = Partial<Record<GlbTrackKey, PitPoint3[]>>;
+
+interface DrawnPitData {
+  curve: THREE.CatmullRomCurve3;
+  visualCurve: THREE.CatmullRomCurve3;
+  yellowStartT: number;
+  yellowEndT: number;
+  stallTs: number[];
+  length: number;
+}
+
+function isValidPitPoint(p: unknown): p is PitPoint3 {
+  return (
+    Array.isArray(p) &&
+    p.length === 3 &&
+    typeof p[0] === 'number' &&
+    typeof p[1] === 'number' &&
+    typeof p[2] === 'number' &&
+    Number.isFinite(p[0]) &&
+    Number.isFinite(p[1]) &&
+    Number.isFinite(p[2])
+  );
+}
+
+function loadCustomPitPoints(): CustomPitPointsMap {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_PIT_POINTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: CustomPitPointsMap = {};
+    for (const key of GLB_TRACK_ORDER) {
+      const val = parsed[key];
+      if (Array.isArray(val)) {
+        const clean = val.filter(isValidPitPoint).slice(0, MAX_CUSTOM_PIT_POINTS);
+        if (clean.length > 0) out[key] = clean;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveCustomPitPoints(trackKey: GlbTrackKey, points: PitPoint3[]): CustomPitPointsMap {
+  const all = loadCustomPitPoints();
+  if (points.length >= 4) {
+    all[trackKey] = points
+      .slice(0, MAX_CUSTOM_PIT_POINTS)
+      .map((p) => [
+        Math.round(p[0] * 100) / 100,
+        Math.round(p[1] * 100) / 100,
+        Math.round(p[2] * 100) / 100,
+      ]);
+  } else {
+    delete all[trackKey];
+  }
+  try {
+    window.localStorage.setItem(CUSTOM_PIT_POINTS_STORAGE_KEY, JSON.stringify(all));
+  } catch {
+    // ignore storage quota errors
+  }
+  return all;
+}
+
+function findClosestCurveT(curve: THREE.CatmullRomCurve3, target: THREE.Vector3, samples = 240): number {
+  let bestT = 0;
+  let bestDistSq = Infinity;
+  const probe = new THREE.Vector3();
+  for (let i = 0; i <= samples; i++) {
+    const t = i / samples;
+    curve.getPointAt(t, probe);
+    const dSq = probe.distanceToSquared(target);
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestT = t;
+    }
+  }
+  return bestT;
+}
+
+function buildDrawnPitData(points: PitPoint3[]): DrawnPitData | null {
+  if (points.length < 2) return null;
+  const carVecs = points.map((p) => new THREE.Vector3(p[0], p[1] + 0.34, p[2]));
+  const visVecs = points.map((p) => new THREE.Vector3(p[0], p[1] + 0.24, p[2]));
+
+  const curve = new THREE.CatmullRomCurve3(carVecs, false, 'centripetal', 0.4);
+  curve.arcLengthDivisions = 1200;
+  curve.updateArcLengths();
+
+  const visualCurve = new THREE.CatmullRomCurve3(visVecs, false, 'centripetal', 0.4);
+  visualCurve.arcLengthDivisions = 1200;
+  visualCurve.updateArcLengths();
+
+  let yellowStartT = 0;
+  let yellowEndT = 1;
+  if (points.length >= 3) {
+    const startIdx = 1;
+    const endIdx = points.length >= 4 ? points.length - 2 : 2;
+    yellowStartT = findClosestCurveT(curve, carVecs[startIdx]);
+    yellowEndT = findClosestCurveT(curve, carVecs[endIdx]);
+    if (yellowEndT < yellowStartT) {
+      const tmp = yellowStartT;
+      yellowStartT = yellowEndT;
+      yellowEndT = tmp;
+    }
+  }
+
+  const stallTs: number[] = [];
+  for (let i = 0; i < 10; i++) {
+    stallTs.push(THREE.MathUtils.lerp(yellowStartT, yellowEndT, i / 9));
+  }
+
+  return {
+    curve,
+    visualCurve,
+    yellowStartT,
+    yellowEndT,
+    stallTs,
+    length: Math.max(1, curve.getLength()),
+  };
+}
+
+function createPointBadgeSprite(label: string, colorHex: string): {
+  sprite: THREE.Sprite;
+  dispose: () => void;
+} {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 96);
+
+  ctx.fillStyle = '#09090b';
+  ctx.strokeStyle = colorHex;
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.roundRect(12, 12, 232, 72, 18);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = 'bold 38px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(label, 128, 50);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    depthTest: false,
+    depthWrite: false,
+    transparent: true,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.renderOrder = 22;
+  sprite.scale.set(7.6, 2.85, 1);
+
+  return {
+    sprite,
+    dispose: () => {
+      tex.dispose();
+      mat.dispose();
+    },
+  };
+}
+
+function generateExportTsWithPoints(
+  configs: Partial<Record<GlbTrackKey, TrackPitConfig>>,
+  allPoints: CustomPitPointsMap
+): string {
+  const hasAnyPoints = GLB_TRACK_ORDER.some((k) => (allPoints[k]?.length ?? 0) >= 4);
+  if (!hasAnyPoints) {
+    return generateCustomPitConfigsTs(configs);
+  }
+  const lines: string[] = [
+    '// Configurazioni Corsia Box calibrate tramite Editor Box 3D',
+    `import { GlbTrackKey } from './glbTracks';`,
+    `import { TrackPitConfig } from './customPitConfigs';`,
+    '',
+    'export interface SavedTrackPitExport extends TrackPitConfig {',
+    '  customPitPoints?: [number, number, number][];',
+    '}',
+    '',
+    'export const DEFAULT_TRACK_PIT_CONFIGS: Partial<Record<GlbTrackKey, SavedTrackPitExport>> = {',
+  ];
+  for (const key of GLB_TRACK_ORDER) {
+    const cfg = configs[key];
+    const pts = allPoints[key];
+    if (!cfg && (!pts || pts.length < 4)) continue;
+    const c = cfg ?? DEFAULT_PIT_CONFIG_FALLBACK;
+    lines.push(`  ${key}: {`);
+    lines.push(`    pitSide: ${c.pitSide},`);
+    lines.push(`    pitLateralDist: ${c.pitLateralDist.toFixed(2)},`);
+    lines.push(`    pitCenterU: ${c.pitCenterU.toFixed(4)},`);
+    lines.push(`    pitLengthU: ${c.pitLengthU.toFixed(4)},`);
+    lines.push(`    rampLengthU: ${c.rampLengthU.toFixed(4)},`);
+    if (pts && pts.length >= 4) {
+      const formattedPts = pts
+        .map((p) => `[${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${p[2].toFixed(2)}]`)
+        .join(', ');
+      lines.push(`    customPitPoints: [${formattedPts}],`);
+    }
+    lines.push(`  },`);
+  }
+  lines.push('};');
+  lines.push('');
+  return lines.join('\n');
+}
+
 function copyTextFallback(text: string): boolean {
   try {
     const el = document.createElement('textarea');
@@ -141,10 +359,17 @@ export default function TrackPitEditorModal({
   const [savedConfigs, setSavedConfigs] = useState<Partial<Record<GlbTrackKey, TrackPitConfig>>>(
     () => loadCustomPitConfigs()
   );
+  const [savedPointsMap, setSavedPointsMap] = useState<CustomPitPointsMap>(() =>
+    loadCustomPitPoints()
+  );
   const [trackKey, setTrackKey] = useState<GlbTrackKey>(initialTrackKey);
   const [config, setConfig] = useState<TrackPitConfig>(
     () => loadCustomPitConfigs()[initialTrackKey] ?? { ...DEFAULT_PIT_CONFIG_FALLBACK }
   );
+  const [customPoints, setCustomPoints] = useState<PitPoint3[]>(
+    () => loadCustomPitPoints()[initialTrackKey] ?? []
+  );
+  const [isDrawMode, setIsDrawMode] = useState(false);
   const [panelOpen, setPanelOpen] = useState(true);
   const [isTestingPit, setIsTestingPit] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState(false);
@@ -160,13 +385,21 @@ export default function TrackPitEditorModal({
   });
 
   const savedCount = useMemo(
-    () => GLB_TRACK_ORDER.filter((k) => Boolean(savedConfigs[k])).length,
-    [savedConfigs]
+    () =>
+      GLB_TRACK_ORDER.filter(
+        (k) => Boolean(savedConfigs[k]) || (savedPointsMap[k]?.length ?? 0) >= 4
+      ).length,
+    [savedConfigs, savedPointsMap]
   );
 
   const mountRef = useRef<HTMLDivElement | null>(null);
   const configRef = useRef<TrackPitConfig>(config);
+  const customPointsRef = useRef<PitPoint3[]>(customPoints);
+  const isDrawModeRef = useRef<boolean>(isDrawMode);
   const isTestingRef = useRef<boolean>(isTestingPit);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const rendererDomRef = useRef<HTMLCanvasElement | null>(null);
+  const drawnPitDataRef = useRef<DrawnPitData | null>(null);
   const rebuildOverlayFnRef = useRef<((focusIfMissing?: boolean) => void) | null>(null);
   const centerCameraFnRef = useRef<(() => void) | null>(null);
   const testAnimRef = useRef<{ phase: 'ENTRY' | 'STOP' | 'EXIT'; t: number }>({
@@ -175,6 +408,8 @@ export default function TrackPitEditorModal({
   });
 
   configRef.current = config;
+  customPointsRef.current = customPoints;
+  isDrawModeRef.current = isDrawMode;
   isTestingRef.current = isTestingPit;
 
   const handleSelectTrack = useCallback(
@@ -182,11 +417,13 @@ export default function TrackPitEditorModal({
       setTrackKey(nextKey);
       const nextCfg = savedConfigs[nextKey] ?? { ...DEFAULT_PIT_CONFIG_FALLBACK };
       setConfig(nextCfg);
+      setCustomPoints(savedPointsMap[nextKey] ?? []);
+      setIsDrawMode(false);
       setIsTestingPit(false);
       testAnimRef.current = { phase: 'ENTRY', t: 0 };
       setSaveFeedback(false);
     },
-    [savedConfigs]
+    [savedConfigs, savedPointsMap]
   );
 
   const updateField = useCallback(<K extends keyof TrackPitConfig>(field: K, value: TrackPitConfig[K]) => {
@@ -194,9 +431,36 @@ export default function TrackPitEditorModal({
     setSaveFeedback(false);
   }, []);
 
+  const handleToggleDrawMode = useCallback(() => {
+    setIsDrawMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsTestingPit(false);
+        testAnimRef.current = { phase: 'ENTRY', t: 0 };
+      }
+      return next;
+    });
+  }, []);
+
+  const handleUndoPoint = useCallback(() => {
+    setCustomPoints((prev) => prev.slice(0, -1));
+    setIsTestingPit(false);
+    testAnimRef.current = { phase: 'ENTRY', t: 0 };
+    setSaveFeedback(false);
+  }, []);
+
+  const handleClearPoints = useCallback(() => {
+    setCustomPoints([]);
+    setIsTestingPit(false);
+    testAnimRef.current = { phase: 'ENTRY', t: 0 };
+    setSaveFeedback(false);
+  }, []);
+
   const handleSaveCurrent = useCallback(() => {
     const next = saveCustomPitConfig(trackKey, configRef.current);
+    const nextPoints = saveCustomPitPoints(trackKey, customPointsRef.current);
     setSavedConfigs(next);
+    setSavedPointsMap(nextPoints);
     setSaveFeedback(true);
     onConfigSaved?.(trackKey, next[trackKey]!);
     window.setTimeout(() => setSaveFeedback(false), 2600);
@@ -204,8 +468,10 @@ export default function TrackPitEditorModal({
 
   const handleCopyCode = useCallback(async () => {
     const latest = saveCustomPitConfig(trackKey, configRef.current);
+    const latestPoints = saveCustomPitPoints(trackKey, customPointsRef.current);
     setSavedConfigs(latest);
-    const code = generateCustomPitConfigsTs(latest);
+    setSavedPointsMap(latestPoints);
+    const code = generateExportTsWithPoints(latest, latestPoints);
     let copied = false;
     try {
       if (navigator.clipboard?.writeText) {
@@ -227,15 +493,30 @@ export default function TrackPitEditorModal({
   const handleToggleTestPit = useCallback(() => {
     setIsTestingPit((prev) => {
       const next = !prev;
+      if (next) {
+        setIsDrawMode(false);
+      }
       testAnimRef.current = { phase: 'ENTRY', t: 0 };
       return next;
     });
   }, []);
 
-  // Live rebuild 3D overlays whenever any of the 5 sliders change
+  // Toggle OrbitControls rotation/pan when entering/exiting tap-to-draw mode without reloading .glb
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (controls) {
+      controls.enableRotate = !isDrawMode;
+      controls.enablePan = !isDrawMode;
+    }
+    if (rendererDomRef.current) {
+      rendererDomRef.current.style.cursor = isDrawMode ? 'crosshair' : 'grab';
+    }
+  }, [isDrawMode]);
+
+  // Live rebuild 3D overlays whenever sliders or manually tapped points change
   useEffect(() => {
     rebuildOverlayFnRef.current?.(false);
-  }, [config]);
+  }, [config, customPoints]);
 
   // Reset test car back into garage stall #5 when stopping test
   useEffect(() => {
@@ -297,13 +578,16 @@ export default function TrackPitEditorModal({
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
-    controls.enableRotate = true;
+    controls.enableRotate = !isDrawModeRef.current;
     controls.enableZoom = true;
-    controls.enablePan = true;
+    controls.enablePan = !isDrawModeRef.current;
     controls.minDistance = 6;
     controls.maxDistance = 650;
     controls.maxPolarAngle = Math.PI * 0.49;
     controls.screenSpacePanning = true;
+    controlsRef.current = controls;
+    rendererDomRef.current = renderer.domElement;
+    renderer.domElement.style.cursor = isDrawModeRef.current ? 'crosshair' : 'grab';
 
     let camTransitionActive = false;
     const cancelCamTransition = () => {
@@ -372,11 +656,77 @@ export default function TrackPitEditorModal({
       testCar.group.quaternion.copy(_targetQuat);
     };
 
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    let pointerDownPos = { x: 0, y: 0, active: false };
+    const isTreeLikeMesh = (obj: THREE.Object3D): boolean => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (/tree|bush|foliage|leaf|leaves|palm|pine|hedge|sky|cloud|banner|stand/i.test(cur.name)) {
+          return true;
+        }
+        cur = cur.parent;
+      }
+      return false;
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      pointerDownPos = { x: e.clientX, y: e.clientY, active: true };
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (!pointerDownPos.active) return;
+      pointerDownPos.active = false;
+      if (!isDrawModeRef.current || !activeGlb) return;
+      if (customPointsRef.current.length >= MAX_CUSTOM_PIT_POINTS) return;
+      const distPx = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+      if (distPx > 8) return;
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+      raycaster.setFromCamera(pointerNdc, camera);
+      const preferredTargets: THREE.Object3D[] = [];
+      for (let i = 0; i < activeGlb.pitMeshes.length; i++) preferredTargets.push(activeGlb.pitMeshes[i]);
+      for (let i = 0; i < activeGlb.roadMeshes.length; i++) preferredTargets.push(activeGlb.roadMeshes[i]);
+
+      let hits = preferredTargets.length > 0 ? raycaster.intersectObjects(preferredTargets, false) : [];
+      if (hits.length === 0) {
+        const fallbackTargets: THREE.Object3D[] = [];
+        activeGlb.root.traverse((obj) => {
+          if (obj instanceof THREE.Mesh && !isTreeLikeMesh(obj)) {
+            fallbackTargets.push(obj);
+          }
+        });
+        hits = raycaster.intersectObjects(fallbackTargets, false);
+      }
+      if (hits.length === 0) return;
+
+      const hp = hits[0].point;
+      const nextPt: PitPoint3 = [
+        Math.round(hp.x * 100) / 100,
+        Math.round(hp.y * 100) / 100,
+        Math.round(hp.z * 100) / 100,
+      ];
+      setCustomPoints((prev) => {
+        if (prev.length >= MAX_CUSTOM_PIT_POINTS) return prev;
+        return [...prev, nextPt];
+      });
+      setSaveFeedback(false);
+    };
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+
     const rebuildOverlay = (snapCamera = false) => {
       clearOverlay();
       if (!activeCurve || !activeGlb) return;
 
       const cfg = configRef.current;
+      const pts = customPointsRef.current;
       const layout = computePitLaneLayout(activeCurve, cfg, sampleGlbY, 0.24);
       currentLayoutCenter.copy(layout.centerWorld);
       currentLayoutForward.copy(layout.centerForward);
@@ -396,10 +746,10 @@ export default function TrackPitEditorModal({
 
       const group = new THREE.Group();
 
-      const addTube = (pts: THREE.Vector3[], colorHex: number, radius: number) => {
-        if (pts.length < 2) return;
-        const path = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.4);
-        const geo = new THREE.TubeGeometry(path, Math.max(16, pts.length * 2), radius, 8, false);
+      const addTube = (tubePts: THREE.Vector3[], colorHex: number, radius: number) => {
+        if (tubePts.length < 2) return;
+        const path = new THREE.CatmullRomCurve3(tubePts, false, 'centripetal', 0.4);
+        const geo = new THREE.TubeGeometry(path, Math.max(16, tubePts.length * 2), radius, 8, false);
         const mat = new THREE.MeshStandardMaterial({
           color: colorHex,
           emissive: colorHex,
@@ -416,29 +766,6 @@ export default function TrackPitEditorModal({
         group.add(mesh);
       };
 
-      // 1. Entry Green -> Pit Yellow -> Exit Red guide lines
-      addTube(layout.entryPoints, 0x22c55e, 0.36);
-      addTube(layout.pitPoints, 0xfacc15, 0.44);
-      addTube(layout.exitPoints, 0xef4444, 0.36);
-
-      // 2. Subtle reference centerline along main straight
-      const refPts: THREE.Vector3[] = [];
-      for (let i = 0; i <= 28; i++) {
-        const s = -layout.totalSpanU * 0.5 + layout.totalSpanU * (i / 28);
-        const u = (((cfg.pitCenterU + s) % 1) + 1) % 1;
-        const p = activeCurve.getPointAt(u);
-        refPts.push(new THREE.Vector3(p.x, p.y - 0.14, p.z));
-      }
-      const refGeo = new THREE.BufferGeometry().setFromPoints(refPts);
-      const refMat = new THREE.LineBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.5,
-      });
-      overlayDisposables.push(refGeo, refMat);
-      group.add(new THREE.Line(refGeo, refMat));
-
-      // 3. 10 numbered pit stall boxes (1..10) evenly spaced along the yellow line
       const boxGeo = new THREE.BoxGeometry(2.3, 0.16, 4.2);
       const normalPadMat = new THREE.MeshStandardMaterial({
         color: 0xfacc15,
@@ -462,32 +789,172 @@ export default function TrackPitEditorModal({
       });
       overlayDisposables.push(boxGeo, normalPadMat, playerPadMat);
 
-      for (let i = 0; i < layout.stalls.length; i++) {
-        const st = layout.stalls[i];
-        const isPlayerBox = i === 4;
-        const pad = new THREE.Mesh(boxGeo, isPlayerBox ? playerPadMat : normalPadMat);
-        pad.position.set(st.position.x, st.groundY + 0.16, st.position.z);
-        _xAxis.crossVectors(_up, st.tangent).normalize();
-        _yAxis.crossVectors(st.tangent, _xAxis).normalize();
-        _lookMat.makeBasis(_xAxis, _yAxis, st.tangent);
-        pad.quaternion.setFromRotationMatrix(_lookMat);
-        pad.renderOrder = 9;
-        group.add(pad);
+      if (pts.length > 0) {
+        const drawn = buildDrawnPitData(pts);
+        drawnPitDataRef.current = drawn;
 
-        const badge = createNumberSprite(i + 1, isPlayerBox);
-        badge.sprite.position.set(st.position.x, st.groundY + 2.8, st.position.z);
-        overlayDisposables.push(badge);
-        group.add(badge.sprite);
-      }
+        // Sphere markers + labels for each manually tapped point
+        const markerGeo = new THREE.SphereGeometry(0.95, 16, 12);
+        overlayDisposables.push(markerGeo);
 
-      scene.add(group);
-      overlayGroup = group;
+        for (let i = 0; i < pts.length; i++) {
+          let colorHex = '#facc15';
+          let colorNum = 0xfacc15;
+          let label = `P${i + 1}`;
+          if (i === 0) {
+            colorHex = '#22c55e';
+            colorNum = 0x22c55e;
+            label = 'ING';
+          } else if (i === 1) {
+            colorHex = '#facc15';
+            colorNum = 0xfacc15;
+            label = 'BOX 1';
+          } else if (pts.length >= 4 && i === pts.length - 1) {
+            colorHex = '#ef4444';
+            colorNum = 0xef4444;
+            label = 'USC';
+          } else if ((pts.length >= 4 && i === pts.length - 2) || (pts.length === 3 && i === 2)) {
+            colorHex = '#facc15';
+            colorNum = 0xfacc15;
+            label = 'BOX 10';
+          }
 
-      // Park test car at player box #5 when not running pit stop preview
-      testCar.group.visible = true;
-      if (!isTestingRef.current) {
-        const st5 = layout.stalls[4];
-        placeCarBasis(st5.position, st5.tangent);
+          const markerMat = new THREE.MeshStandardMaterial({
+            color: colorNum,
+            emissive: colorNum,
+            emissiveIntensity: 0.55,
+            roughness: 0.3,
+          });
+          overlayDisposables.push(markerMat);
+          const sphere = new THREE.Mesh(markerGeo, markerMat);
+          sphere.position.set(pts[i][0], pts[i][1] + 0.65, pts[i][2]);
+          sphere.renderOrder = 15;
+          group.add(sphere);
+
+          const tag = createPointBadgeSprite(label, colorHex);
+          tag.sprite.position.set(pts[i][0], pts[i][1] + 4.8, pts[i][2]);
+          overlayDisposables.push(tag);
+          group.add(tag.sprite);
+        }
+
+        if (drawn) {
+          const sampleVisualRange = (t0: number, t1: number, steps: number): THREE.Vector3[] => {
+            const arr: THREE.Vector3[] = [];
+            for (let s = 0; s <= steps; s++) {
+              arr.push(drawn.visualCurve.getPointAt(THREE.MathUtils.lerp(t0, t1, s / steps)));
+            }
+            return arr;
+          };
+
+          if (pts.length === 2) {
+            addTube(sampleVisualRange(0, 1, 18), 0x22c55e, 0.38);
+          } else {
+            addTube(sampleVisualRange(0, drawn.yellowStartT, 16), 0x22c55e, 0.38);
+            addTube(sampleVisualRange(drawn.yellowStartT, drawn.yellowEndT, 28), 0xfacc15, 0.46);
+            if (pts.length >= 4) {
+              addTube(sampleVisualRange(drawn.yellowEndT, 1, 16), 0xef4444, 0.38);
+            }
+
+            // 10 numbered team stall pads distributed evenly between Box #1 and Box #10
+            for (let i = 0; i < drawn.stallTs.length; i++) {
+              const t = drawn.stallTs[i];
+              const stPos = drawn.curve.getPointAt(t);
+              const stTan = drawn.curve.getTangentAt(t).setY(0).normalize();
+              if (stTan.lengthSq() < 1e-6) stTan.set(0, 0, 1);
+              const isPlayerBox = i === 4;
+              const pad = new THREE.Mesh(boxGeo, isPlayerBox ? playerPadMat : normalPadMat);
+              pad.position.set(stPos.x, stPos.y - 0.18, stPos.z);
+              _xAxis.crossVectors(_up, stTan).normalize();
+              _yAxis.crossVectors(stTan, _xAxis).normalize();
+              _lookMat.makeBasis(_xAxis, _yAxis, stTan);
+              pad.quaternion.setFromRotationMatrix(_lookMat);
+              pad.renderOrder = 9;
+              group.add(pad);
+
+              const badge = createNumberSprite(i + 1, isPlayerBox);
+              badge.sprite.position.set(stPos.x, stPos.y + 2.46, stPos.z);
+              overlayDisposables.push(badge);
+              group.add(badge.sprite);
+            }
+          }
+
+          // Focus camera centering around the user's drawn pit lane
+          const pMin = drawn.visualCurve.getPointAt(0);
+          const pMid = drawn.visualCurve.getPointAt(0.5);
+          const pMax = drawn.visualCurve.getPointAt(1);
+          currentLayoutCenter.copy(pMid);
+          currentLayoutForward.subVectors(pMax, pMin).setY(0).normalize();
+          if (currentLayoutForward.lengthSq() < 1e-6) currentLayoutForward.set(0, 0, 1);
+          currentLayoutRight.crossVectors(_up, currentLayoutForward).normalize();
+          currentLayoutSpanM = Math.max(32, pMin.distanceTo(pMax) * 0.72);
+        }
+
+        scene.add(group);
+        overlayGroup = group;
+
+        if (drawn && pts.length >= 3) {
+          testCar.group.visible = true;
+          if (!isTestingRef.current) {
+            const st5Pos = drawn.curve.getPointAt(drawn.stallTs[4]);
+            const st5Tan = drawn.curve.getTangentAt(drawn.stallTs[4]);
+            placeCarBasis(st5Pos, st5Tan);
+          }
+        } else {
+          testCar.group.visible = false;
+        }
+      } else {
+        drawnPitDataRef.current = null;
+
+        // 1. Entry Green -> Pit Yellow -> Exit Red guide lines (5-slider fallback)
+        addTube(layout.entryPoints, 0x22c55e, 0.36);
+        addTube(layout.pitPoints, 0xfacc15, 0.44);
+        addTube(layout.exitPoints, 0xef4444, 0.36);
+
+        // 2. Subtle reference centerline along main straight
+        const refPts: THREE.Vector3[] = [];
+        for (let i = 0; i <= 28; i++) {
+          const s = -layout.totalSpanU * 0.5 + layout.totalSpanU * (i / 28);
+          const u = (((cfg.pitCenterU + s) % 1) + 1) % 1;
+          const p = activeCurve.getPointAt(u);
+          refPts.push(new THREE.Vector3(p.x, p.y - 0.14, p.z));
+        }
+        const refGeo = new THREE.BufferGeometry().setFromPoints(refPts);
+        const refMat = new THREE.LineBasicMaterial({
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.5,
+        });
+        overlayDisposables.push(refGeo, refMat);
+        group.add(new THREE.Line(refGeo, refMat));
+
+        // 3. 10 numbered pit stall boxes (1..10) evenly spaced along the yellow line
+        for (let i = 0; i < layout.stalls.length; i++) {
+          const st = layout.stalls[i];
+          const isPlayerBox = i === 4;
+          const pad = new THREE.Mesh(boxGeo, isPlayerBox ? playerPadMat : normalPadMat);
+          pad.position.set(st.position.x, st.groundY + 0.16, st.position.z);
+          _xAxis.crossVectors(_up, st.tangent).normalize();
+          _yAxis.crossVectors(st.tangent, _xAxis).normalize();
+          _lookMat.makeBasis(_xAxis, _yAxis, st.tangent);
+          pad.quaternion.setFromRotationMatrix(_lookMat);
+          pad.renderOrder = 9;
+          group.add(pad);
+
+          const badge = createNumberSprite(i + 1, isPlayerBox);
+          badge.sprite.position.set(st.position.x, st.groundY + 2.8, st.position.z);
+          overlayDisposables.push(badge);
+          group.add(badge.sprite);
+        }
+
+        scene.add(group);
+        overlayGroup = group;
+
+        // Park test car at player box #5 when not running pit stop preview
+        testCar.group.visible = true;
+        if (!isTestingRef.current) {
+          const st5 = layout.stalls[4];
+          placeCarBasis(st5.position, st5.tangent);
+        }
       }
 
       if (snapCamera) {
@@ -624,52 +1091,95 @@ export default function TrackPitEditorModal({
 
       // Animate test car looping smoothly along Green -> Yellow -> Stop at #5 -> Yellow -> Red
       if (isTestingRef.current && activeCurve && activeGlb) {
-        const cfg = configRef.current;
-        const startS = -(cfg.pitLengthU * 0.5 + cfg.rampLengthU);
-        const endS = cfg.pitLengthU * 0.5 + cfg.rampLengthU;
         const anim = testAnimRef.current;
-
-        if (anim.phase === 'ENTRY') {
-          anim.t += dt / 3.4;
-          const ease = Math.min(1, anim.t);
-          const s = THREE.MathUtils.lerp(startS, currentStall5OffsetS, ease);
-          sampleCustomPitPathAtOffset(activeCurve, cfg, s, _carPos, _carTan, _carRight, sampleGlbY);
-          placeCarBasis(_carPos, _carTan);
-          testCar.wheels.forEach((w) => {
-            w.rotation.x += dt * 12;
-          });
-          if (anim.t >= 1) {
-            anim.phase = 'STOP';
-            anim.t = 0;
-          }
-        } else if (anim.phase === 'STOP') {
-          anim.t += dt;
-          sampleCustomPitPathAtOffset(
-            activeCurve,
-            cfg,
-            currentStall5OffsetS,
-            _carPos,
-            _carTan,
-            _carRight,
-            sampleGlbY
-          );
-          placeCarBasis(_carPos, _carTan);
-          if (anim.t >= 1.8) {
-            anim.phase = 'EXIT';
-            anim.t = 0;
+        const drawn = drawnPitDataRef.current;
+        if (drawn && customPointsRef.current.length >= 4) {
+          const stall5T = drawn.stallTs[4];
+          if (anim.phase === 'ENTRY') {
+            anim.t += dt / 3.4;
+            const ease = Math.min(1, anim.t);
+            const t = THREE.MathUtils.lerp(0, stall5T, ease);
+            drawn.curve.getPointAt(t, _carPos);
+            drawn.curve.getTangentAt(t, _carTan);
+            placeCarBasis(_carPos, _carTan);
+            testCar.wheels.forEach((w) => {
+              w.rotation.x += dt * 12;
+            });
+            if (anim.t >= 1) {
+              anim.phase = 'STOP';
+              anim.t = 0;
+            }
+          } else if (anim.phase === 'STOP') {
+            anim.t += dt;
+            drawn.curve.getPointAt(stall5T, _carPos);
+            drawn.curve.getTangentAt(stall5T, _carTan);
+            placeCarBasis(_carPos, _carTan);
+            if (anim.t >= 1.8) {
+              anim.phase = 'EXIT';
+              anim.t = 0;
+            }
+          } else {
+            anim.t += dt / 3.0;
+            const ease = Math.min(1, anim.t);
+            const t = THREE.MathUtils.lerp(stall5T, 1, ease);
+            drawn.curve.getPointAt(t, _carPos);
+            drawn.curve.getTangentAt(t, _carTan);
+            placeCarBasis(_carPos, _carTan);
+            testCar.wheels.forEach((w) => {
+              w.rotation.x += dt * 14;
+            });
+            if (anim.t >= 1) {
+              anim.phase = 'ENTRY';
+              anim.t = 0;
+            }
           }
         } else {
-          anim.t += dt / 3.0;
-          const ease = Math.min(1, anim.t);
-          const s = THREE.MathUtils.lerp(currentStall5OffsetS, endS, ease);
-          sampleCustomPitPathAtOffset(activeCurve, cfg, s, _carPos, _carTan, _carRight, sampleGlbY);
-          placeCarBasis(_carPos, _carTan);
-          testCar.wheels.forEach((w) => {
-            w.rotation.x += dt * 14;
-          });
-          if (anim.t >= 1) {
-            anim.phase = 'ENTRY';
-            anim.t = 0;
+          const cfg = configRef.current;
+          const startS = -(cfg.pitLengthU * 0.5 + cfg.rampLengthU);
+          const endS = cfg.pitLengthU * 0.5 + cfg.rampLengthU;
+
+          if (anim.phase === 'ENTRY') {
+            anim.t += dt / 3.4;
+            const ease = Math.min(1, anim.t);
+            const s = THREE.MathUtils.lerp(startS, currentStall5OffsetS, ease);
+            sampleCustomPitPathAtOffset(activeCurve, cfg, s, _carPos, _carTan, _carRight, sampleGlbY);
+            placeCarBasis(_carPos, _carTan);
+            testCar.wheels.forEach((w) => {
+              w.rotation.x += dt * 12;
+            });
+            if (anim.t >= 1) {
+              anim.phase = 'STOP';
+              anim.t = 0;
+            }
+          } else if (anim.phase === 'STOP') {
+            anim.t += dt;
+            sampleCustomPitPathAtOffset(
+              activeCurve,
+              cfg,
+              currentStall5OffsetS,
+              _carPos,
+              _carTan,
+              _carRight,
+              sampleGlbY
+            );
+            placeCarBasis(_carPos, _carTan);
+            if (anim.t >= 1.8) {
+              anim.phase = 'EXIT';
+              anim.t = 0;
+            }
+          } else {
+            anim.t += dt / 3.0;
+            const ease = Math.min(1, anim.t);
+            const s = THREE.MathUtils.lerp(currentStall5OffsetS, endS, ease);
+            sampleCustomPitPathAtOffset(activeCurve, cfg, s, _carPos, _carTan, _carRight, sampleGlbY);
+            placeCarBasis(_carPos, _carTan);
+            testCar.wheels.forEach((w) => {
+              w.rotation.x += dt * 14;
+            });
+            if (anim.t >= 1) {
+              anim.phase = 'ENTRY';
+              anim.t = 0;
+            }
           }
         }
       }
@@ -701,6 +1211,11 @@ export default function TrackPitEditorModal({
       ro.disconnect();
       controls.removeEventListener('start', cancelCamTransition);
       controls.dispose();
+      controlsRef.current = null;
+      rendererDomRef.current = null;
+      drawnPitDataRef.current = null;
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('webglcontextlost', onLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onRestored);
       clearOverlay();
@@ -739,7 +1254,7 @@ export default function TrackPitEditorModal({
             className="bg-zinc-900 border border-white/20 rounded-lg px-3 py-1.5 text-xs font-medium text-white focus:outline-none focus:border-amber-400 cursor-pointer max-w-[260px]"
           >
             {GLB_TRACK_ORDER.map((key) => {
-              const saved = Boolean(savedConfigs[key]);
+              const saved = Boolean(savedConfigs[key]) || (savedPointsMap[key]?.length ?? 0) >= 4;
               return (
                 <option key={key} value={key} className="bg-zinc-950 text-white">
                   {saved ? '✓ ' : ''}
@@ -810,17 +1325,69 @@ export default function TrackPitEditorModal({
         </div>
       </header>
 
-      {/* Bottom-Left Quick Camera Focus + Compact Guide Legend */}
-      <div className="absolute bottom-4 left-4 z-20 flex flex-wrap items-center gap-3">
-        <button
-          onClick={() => centerCameraFnRef.current?.()}
-          className="px-3 py-2 rounded-lg bg-zinc-950/92 hover:bg-zinc-900 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-        >
-          <Crosshair className="w-3.5 h-3.5 text-amber-400" />
-          Centra sui Box
-        </button>
+      {/* Active Draw Mode Hint */}
+      {isDrawMode && (
+        <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-4 py-2 rounded-lg bg-zinc-950/92 border border-amber-400/70 text-xs font-medium text-white whitespace-nowrap shadow-lg">
+          {customPoints.length === 0 && 'Tocca asfalto: 1° punto Verde (Ingresso Box)'}
+          {customPoints.length === 1 && 'Tocca asfalto: 2° punto Giallo (Inizio Garage #1)'}
+          {customPoints.length === 2 && 'Tocca asfalto: 3° punto Giallo (Fine Garage #10)'}
+          {customPoints.length === 3 && 'Tocca asfalto: 4° punto Rosso (Uscita Box)'}
+          {customPoints.length >= 4 && customPoints.length < MAX_CUSTOM_PIT_POINTS &&
+            `Tracciato pronto (${customPoints.length}/${MAX_CUSTOM_PIT_POINTS}). Puoi aggiungere altri punti o salvare.`}
+          {customPoints.length >= MAX_CUSTOM_PIT_POINTS &&
+            `Limite raggiunto (${MAX_CUSTOM_PIT_POINTS}/${MAX_CUSTOM_PIT_POINTS}). Premi Salva Circuito o Testa Pit Stop.`}
+        </div>
+      )}
 
-        <div className="flex items-center gap-3 px-3 py-2 rounded-lg bg-zinc-950/88 border border-white/10 text-[11px] text-zinc-300">
+      {/* Bottom-Left Quick Camera Focus + Tap-to-Draw Controls + Compact Guide Legend */}
+      <div className="absolute bottom-4 left-4 right-4 z-20 flex flex-wrap items-center gap-2 pointer-events-none">
+        <div className="flex flex-wrap items-center gap-2 pointer-events-auto">
+          <button
+            onClick={() => centerCameraFnRef.current?.()}
+            className="px-3 py-2 rounded-lg bg-zinc-950/92 hover:bg-zinc-900 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <Crosshair className="w-3.5 h-3.5 text-amber-400" />
+            Centra sui Box
+          </button>
+
+          <button
+            onClick={handleToggleDrawMode}
+            disabled={isLoading || loadStatus.phase === 'FALLBACK'}
+            className={`px-3 py-2 rounded-lg border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-50 ${
+              isDrawMode
+                ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-300 text-white'
+                : 'bg-amber-500 hover:bg-amber-400 border-amber-300 text-zinc-950'
+            }`}
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            {isDrawMode ? 'Disegno Attivo (Stop)' : 'Disegna con Tocco'}
+          </button>
+
+          <button
+            onClick={handleUndoPoint}
+            disabled={customPoints.length === 0}
+            className="px-2.5 py-2 rounded-lg bg-zinc-950/92 hover:bg-zinc-900 border border-white/15 text-xs font-semibold text-zinc-200 hover:text-white flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+            Annulla Ultimo Punto
+          </button>
+
+          <button
+            onClick={handleClearPoints}
+            disabled={customPoints.length === 0}
+            className="px-2.5 py-2 rounded-lg bg-zinc-950/92 hover:bg-zinc-900 border border-white/15 text-xs font-semibold text-rose-300 hover:text-rose-200 flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Cancella Punti
+          </button>
+
+          <span className="px-2.5 py-2 rounded-lg bg-zinc-950/88 border border-white/10 text-[11px] font-mono tabular-nums text-zinc-300 whitespace-nowrap">
+            Punti: {customPoints.length}/{MAX_CUSTOM_PIT_POINTS}
+            {customPoints.length >= 4 ? ' ✓' : ''}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-3 px-3 py-2 rounded-lg bg-zinc-950/88 border border-white/10 text-[11px] text-zinc-300 pointer-events-auto">
           <span className="flex items-center gap-1.5 whitespace-nowrap">
             <span className="w-2.5 h-1 rounded-xs bg-emerald-500" />
             Ingresso

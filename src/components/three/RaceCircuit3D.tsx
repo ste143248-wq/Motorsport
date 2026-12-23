@@ -1503,6 +1503,78 @@ function RaceCircuit3D({
     let pitAlongMax = 22;
     let pitAsphaltTargets: THREE.Object3D[] = [];
     let customPitLayout: ComputedPitLayout | null = null;
+    interface CustomDrawnPitLane {
+      curve: THREE.CatmullRomCurve3;
+      yellowStartT: number;
+      yellowEndT: number;
+      stallTs: number[];
+      length: number;
+    }
+    let customDrawnPit: CustomDrawnPitLane | null = null;
+    const loadCustomDrawnPit = (trackKey: string): CustomDrawnPitLane | null => {
+      try {
+        const raw = window.localStorage.getItem('apex_custom_pit_points');
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const arr = parsed[trackKey];
+        if (!Array.isArray(arr) || arr.length < 4) return null;
+        const pts: THREE.Vector3[] = [];
+        for (let i = 0; i < Math.min(6, arr.length); i++) {
+          const p = arr[i];
+          if (
+            Array.isArray(p) &&
+            p.length === 3 &&
+            typeof p[0] === 'number' &&
+            typeof p[1] === 'number' &&
+            typeof p[2] === 'number' &&
+            Number.isFinite(p[0]) &&
+            Number.isFinite(p[1]) &&
+            Number.isFinite(p[2])
+          ) {
+            pts.push(new THREE.Vector3(p[0], p[1] + 0.34, p[2]));
+          }
+        }
+        if (pts.length < 4) return null;
+        const drawnCurve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.4);
+        drawnCurve.arcLengthDivisions = 1200;
+        drawnCurve.updateArcLengths();
+        const findNearestT = (target: THREE.Vector3): number => {
+          let bestT = 0;
+          let bestDistSq = Infinity;
+          const probe = new THREE.Vector3();
+          for (let i = 0; i <= 240; i++) {
+            const t = i / 240;
+            drawnCurve.getPointAt(t, probe);
+            const dSq = probe.distanceToSquared(target);
+            if (dSq < bestDistSq) {
+              bestDistSq = dSq;
+              bestT = t;
+            }
+          }
+          return bestT;
+        };
+        let yellowStartT = findNearestT(pts[1]);
+        let yellowEndT = findNearestT(pts[pts.length - 2]);
+        if (yellowEndT < yellowStartT) {
+          const tmp = yellowStartT;
+          yellowStartT = yellowEndT;
+          yellowEndT = tmp;
+        }
+        const stallTs: number[] = [];
+        for (let i = 0; i < 10; i++) {
+          stallTs.push(THREE.MathUtils.lerp(yellowStartT, yellowEndT, i / 9));
+        }
+        return {
+          curve: drawnCurve,
+          yellowStartT,
+          yellowEndT,
+          stallTs,
+          length: Math.max(1, drawnCurve.getLength()),
+        };
+      } catch {
+        return null;
+      }
+    };
     const pitStallHeights: number[] = [];
     const pitBoxPosition = new THREE.Vector3(0, 0, 0);
     const pitBoxForward = new THREE.Vector3(0, 0, 1);
@@ -2256,9 +2328,29 @@ function RaceCircuit3D({
               ? 1
               : -1;
 
-          // Priority 1: use custom pit lane calibrated via TrackPitEditorModal (saved in localStorage/defaults)
-          const savedPitCfg = getPitConfigForTrack(glbTrack.key);
-          if (savedPitCfg) {
+          // Priority 1: manually tapped 3D pit lane points from Editor Box 3D (apex_custom_pit_points)
+          customDrawnPit = loadCustomDrawnPit(glbTrack.key);
+          // Priority 2: 5-slider custom pit lane calibrated via TrackPitEditorModal (saved in localStorage/defaults)
+          const savedPitCfg = !customDrawnPit ? getPitConfigForTrack(glbTrack.key) : null;
+          if (customDrawnPit) {
+            customPitLayout = null;
+            pitStallHeights.length = 0;
+            const probePos = new THREE.Vector3();
+            for (let i = 0; i < customDrawnPit.stallTs.length; i++) {
+              customDrawnPit.curve.getPointAt(customDrawnPit.stallTs[i], probePos);
+              pitStallHeights.push(probePos.y);
+            }
+            const playerStallT = customDrawnPit.stallTs[4];
+            customDrawnPit.curve.getPointAt(playerStallT, pitBoxPosition);
+            customDrawnPit.curve.getTangentAt(playerStallT, pitBoxForward).setY(0).normalize();
+            if (pitBoxForward.lengthSq() < 1e-6) pitBoxForward.copy(pitStraightTan);
+            const relToOrigin = new THREE.Vector3().subVectors(pitBoxPosition, pitStraightOrigin);
+            const dotRight = relToOrigin.dot(pitStraightRight);
+            pitSide = dotRight >= 0 ? 1 : -1;
+            pitLateralDist = Math.max(4, Math.abs(dotRight));
+            pitStallLatDist = pitLateralDist;
+            pitTransitLatDist = pitLateralDist;
+          } else if (savedPitCfg) {
             customPitLayout = computePitLaneLayout(
               activeCurve,
               savedPitCfg,
@@ -2619,7 +2711,124 @@ function RaceCircuit3D({
           }
           const targetQueueMeters = mustQueueBehindTeammate ? 6.8 : 0;
 
-          if (activeGlb && customPitLayout) {
+          if (activeGlb && customDrawnPit) {
+            // Manually drawn pit lane path from Editor Box 3D (highest priority)
+            const stallT = customDrawnPit.stallTs[stallIdx];
+            let pitMotion = pitMotionMap.get(car.driverId);
+
+            if (car.pitPhase === 'ENTERING') {
+              if (!pitMotion || pitMotion.phase !== 'ENTERING') {
+                const startProg = car.trackProgress;
+                activeCurve.getPointAt(startProg, _pt);
+                pitMotion = {
+                  phase: 'ENTERING',
+                  startProg,
+                  startCenterPt: _pt.clone(),
+                  lateral: -(car.smoothLateral ?? 0),
+                  exitSimSec: 0,
+                  queueBackMeters: targetQueueMeters,
+                  customS: 0,
+                };
+                pitMotionMap.set(car.driverId, pitMotion);
+              }
+              pitMotion.queueBackMeters = THREE.MathUtils.lerp(
+                pitMotion.queueBackMeters,
+                targetQueueMeters,
+                1 - Math.exp(-5.0 * frameDelta * speedScale)
+              );
+              const dynQueueT =
+                customDrawnPit.length > 5 ? pitMotion.queueBackMeters / customDrawnPit.length : 0;
+              const pRel =
+                car.trackProgress >= 0.85
+                  ? THREE.MathUtils.clamp(
+                      (car.trackProgress - pitMotion.startProg) /
+                        Math.max(0.02, 0.995 - pitMotion.startProg),
+                      0,
+                      1
+                    )
+                  : 1;
+              const targetT = Math.max(0, stallT - dynQueueT);
+              const t = THREE.MathUtils.lerp(0, targetT, pRel);
+              pitMotion.customS = t;
+              customDrawnPit.curve.getPointAt(t, _carPos);
+              customDrawnPit.curve.getTangentAt(t, _tan).normalize();
+              if (t >= customDrawnPit.yellowStartT * 0.7) {
+                pitLimiterActiveSet.add(car.driverId);
+                car.speedKmh = 80;
+              } else {
+                pitLimiterActiveSet.delete(car.driverId);
+              }
+              car.smoothLateral = 0;
+            } else if (car.pitPhase === 'EXITING') {
+              if (!pitMotion || pitMotion.phase !== 'EXITING') {
+                const startProg = car.trackProgress >= 0.5 ? 0 : car.trackProgress;
+                customDrawnPit.curve.getPointAt(stallT, _pt);
+                pitMotion = {
+                  phase: 'EXITING',
+                  startProg,
+                  startCenterPt: _pt.clone(),
+                  lateral: 0,
+                  exitSimSec: 0,
+                  queueBackMeters: 0,
+                  customS: stallT,
+                };
+                pitMotionMap.set(car.driverId, pitMotion);
+                prevCarPosMap.delete(car.driverId);
+              }
+              pitMotion.exitSimSec += frameDelta * speedScale;
+              const prog = car.trackProgress >= 0.5 ? 0 : car.trackProgress;
+              const exitFrac = THREE.MathUtils.clamp(
+                (prog - pitMotion.startProg) / Math.max(0.02, 0.08 - pitMotion.startProg),
+                0,
+                1
+              );
+              const t = THREE.MathUtils.lerp(stallT, 1, exitFrac);
+              pitMotion.customS = t;
+              customDrawnPit.curve.getPointAt(t, _carPos);
+              customDrawnPit.curve.getTangentAt(t, _tan).normalize();
+              if (t > customDrawnPit.yellowEndT) {
+                pitLimiterActiveSet.delete(car.driverId);
+                const accelT = THREE.MathUtils.clamp(
+                  (t - customDrawnPit.yellowEndT) /
+                    Math.max(0.02, 1 - customDrawnPit.yellowEndT),
+                  0,
+                  1
+                );
+                car.speedKmh = Math.round(THREE.MathUtils.lerp(80, 220, accelT));
+              } else {
+                pitLimiterActiveSet.add(car.driverId);
+                car.speedKmh = 80;
+              }
+              car.smoothLateral = 0;
+            } else {
+              if (!pitMotion || pitMotion.phase !== 'STOPPED') {
+                customDrawnPit.curve.getPointAt(stallT, _pt);
+                pitMotion = {
+                  phase: 'STOPPED',
+                  startProg: 0,
+                  startCenterPt: _pt.clone(),
+                  lateral: 0,
+                  exitSimSec: 0,
+                  queueBackMeters: targetQueueMeters,
+                  customS: stallT,
+                };
+                pitMotionMap.set(car.driverId, pitMotion);
+              }
+              pitMotion.queueBackMeters = THREE.MathUtils.lerp(
+                pitMotion.queueBackMeters,
+                targetQueueMeters,
+                1 - Math.exp(-5.0 * frameDelta * speedScale)
+              );
+              const dynQueueT =
+                customDrawnPit.length > 5 ? pitMotion.queueBackMeters / customDrawnPit.length : 0;
+              const t = Math.max(0, stallT - dynQueueT);
+              pitMotion.customS = t;
+              customDrawnPit.curve.getPointAt(t, _carPos);
+              customDrawnPit.curve.getTangentAt(t, _tan).normalize();
+              pitLimiterActiveSet.add(car.driverId);
+              car.smoothLateral = 0;
+            }
+          } else if (activeGlb && customPitLayout) {
             // Custom editor-calibrated pit lane (priority in Practice, Qualifying, and Race)
             const cfg = customPitLayout.config;
             const padU = cfg.pitLengthU * 0.08;
