@@ -972,7 +972,7 @@ const _tanFar = new THREE.Vector3();
 const _tanEntry = new THREE.Vector3();
 const _actualVel = new THREE.Vector3();
 
-const MAX_STEER_RAD = 0.42; // ±24°
+const MAX_STEER_RAD = THREE.MathUtils.degToRad(25); // ±25°
 const MAX_ROLL_RAD = THREE.MathUtils.degToRad(3.5);
 const MAX_PITCH_BRAKE_RAD = THREE.MathUtils.degToRad(2.4);
 const MAX_PITCH_ACCEL_RAD = THREE.MathUtils.degToRad(1.6);
@@ -1901,7 +1901,6 @@ function RaceCircuit3D({
     const prevCarPosMap = new Map<string, THREE.Vector3>();
     const smoothedLateralVelMap = new Map<string, number>();
     const curveExitCooldownMap = new Map<string, number>();
-    const visualLagMap = new Map<string, number>();
     const pitLimiterActiveSet = new Set<string>();
     const initializedQuatSet = new Set<string>();
     const initializedHeightSet = new Set<string>();
@@ -2795,7 +2794,6 @@ function RaceCircuit3D({
       overtakeLaneMap.clear();
       pitMotionMap.clear();
       prevCarPosMap.clear();
-      visualLagMap.clear();
       pitLimiterActiveSet.clear();
       onStartLightsRef.current?.(0, false);
     };
@@ -3004,7 +3002,7 @@ function RaceCircuit3D({
       };
       const getSafeLateralForFactor = (cf: number): number =>
         cf >= 0.85
-          ? Math.min(2.45, trackHalfWidth * 0.46)
+          ? Math.min(2.35, trackHalfWidth * 0.46)
           : Math.min(0.95, trackHalfWidth * 0.34);
       const getSafeLateralAtU = (u: number): number =>
         getSafeLateralForFactor(evalCornerBrakeFactorAtU(u, 1.0));
@@ -3158,10 +3156,9 @@ function RaceCircuit3D({
             const engineMapAccel =
               car.engineMode === 'SORPASSO' ? 0.12 : car.engineMode === 'RISPARMIO' ? -0.10 : 0;
             const fuelWeightPenalty = fuelRatio * 0.035;
-            const slipstreamBonus = hasSlipstream ? 0.055 : 0;
 
             car.accelCurve = THREE.MathUtils.clamp(
-              0.84 + engineNorm * 0.22 + engineMapAccel - fuelRatio * 0.14 + (hasSlipstream ? 0.14 : 0),
+              0.84 + engineNorm * 0.22 + engineMapAccel - fuelRatio * 0.14 + (hasSlipstream ? 0.10 : 0),
               0.72,
               1.35
             );
@@ -3183,7 +3180,7 @@ function RaceCircuit3D({
             }
 
             const straightMult = THREE.MathUtils.clamp(
-              1.0 + engineNorm * 0.035 + engineMapBonus - fuelWeightPenalty + slipstreamBonus,
+              1.0 + engineNorm * 0.035 + engineMapBonus - fuelWeightPenalty,
               0.90,
               1.18
             );
@@ -3298,15 +3295,9 @@ function RaceCircuit3D({
       const isPreStartGrid =
         curSession === 'RACE' && (!raceStarted || simCtxRef.current.raceTimeSec <= 0.05);
       const gridUPitch = 8.5 / totalTrackLength;
-      const maxSafeLateral = Math.min(2.45, trackHalfWidth * 0.46);
+      const maxSafeLateral = Math.min(2.35, trackHalfWidth * 0.46);
       const gridLatMag = Math.min(1.25, trackHalfWidth * 0.34, maxSafeLateral);
       const overtakeTriggerMeters = 9.5;
-      const activeMinLongGap = carLength * 1.12;
-      const accordionRangeMeters = activeMinLongGap * 4.2;
-      const minSameLaneMeters = activeMinLongGap;
-
-      const sepAlpha = 1 - Math.exp(-8.0 * frameDelta);
-      const accordionAlpha = 1 - Math.exp(-4.5 * frameDelta);
       const visualUMap = new Map<string, number>();
       const avoidLatMap = new Map<string, number>();
       const wheelToWheelSet = new Set<string>();
@@ -3339,9 +3330,7 @@ function RaceCircuit3D({
           .filter((c) => !c.retired && !c.inPitLane)
           .map((c) => {
             const rawU = ((c.trackProgress % 1) + 1) % 1;
-            const lagMeters = visualLagMap.get(c.driverId) ?? 0;
-            const effU = ((rawU + lagMeters / totalTrackLength) % 1 + 1) % 1;
-            return { car: c, rawU, lagMeters, effU };
+            return { car: c, rawU, effU: rawU };
           })
           .sort((a, b) => a.effU - b.effU);
 
@@ -3378,7 +3367,7 @@ function RaceCircuit3D({
             const isThreeWideStraight = localCf >= 0.85;
             const carSafeLat = getSafeLateralForFactor(localCf);
             const laneMag = isThreeWideStraight
-              ? Math.min(2.2, carSafeLat)
+              ? Math.min(2.1, carSafeLat)
               : Math.min(0.85, carSafeLat);
 
             // Track 2.0s post-corner exit cooldown (frozen while paused)
@@ -3643,18 +3632,16 @@ function RaceCircuit3D({
             }
           }
 
-          // Pass 3: Strictly real integrated position per car (zero artificial visualLagMap catch-up snapping)
+          // Pass 3: Strictly real integrated position per car (no visualLagMap anywhere)
           for (let k = 0; k < count; k++) {
             const i = (leaderIdx - k + count) % count;
             const entry = activeEntries[i];
-            visualLagMap.set(entry.car.driverId, 0);
             entry.effU = entry.rawU;
             visualUMap.set(entry.car.driverId, entry.rawU);
             resolvedAhead.push(entry);
           }
         } else if (count === 1) {
           const only = activeEntries[0];
-          visualLagMap.set(only.car.driverId, 0);
           visualUMap.set(only.car.driverId, only.rawU);
         }
       }
@@ -3687,7 +3674,6 @@ function RaceCircuit3D({
         }
 
         if (car.retired) {
-          visualLagMap.delete(car.driverId);
           if (badge) badge.sprite.visible = false;
           if (spraySystem.visible && idx < 20) {
             for (let s = 0; s < 10; s++) {
@@ -3802,7 +3788,6 @@ function RaceCircuit3D({
 
         if (isPreStartGrid) {
           pitMotionMap.delete(car.driverId);
-          visualLagMap.delete(car.driverId);
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
           const uGrid = (((-(gridSlot + 1) * gridUPitch) % 1) + 1) % 1;
           const gridSideOffset = (gridSlot % 2 === 0 ? -1 : 1) * gridLatMag;
@@ -3816,7 +3801,6 @@ function RaceCircuit3D({
           _carPos.copy(_pt).addScaledVector(_side, gridSideOffset);
           _carPos.y = activeGlb ? _pt.y : Y_CARS;
         } else if (car.inPitLane) {
-          visualLagMap.delete(car.driverId);
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
           // 10 dedicated team garages (both drivers of the same team share the same stall index 0..9)
           const stallIdx = teamGarageMap.get(car.teamId) ?? (gridSlot % 10);
@@ -4565,7 +4549,10 @@ function RaceCircuit3D({
             let dU = entry.u - rawU;
             if (dU > 0.5) dU -= 1;
             if (dU < -0.5) dU += 1;
-            visualLagMap.set(entry.car.driverId, THREE.MathUtils.clamp(dU * totalTrackLength, -80, 0));
+            // Sync real trackProgress directly when Box3 safety net holds car back (zero ghost lag)
+            if (dU < 0 && entry.car.trackProgress + dU >= 0) {
+              entry.car.trackProgress += dU;
+            }
             visualUMap.set(entry.car.driverId, entry.u);
 
             const entrySafeLat = getSafeLateralAtU(entry.u);
@@ -4598,21 +4585,24 @@ function RaceCircuit3D({
         _carPos.copy(entryF.pos);
         _tan.copy(entryF.tan);
 
-        // Orient car nose strictly from analytic spline tangent + smoothed dead-zoned lateral steering angle
-        // (zero reliance on frame-to-frame currentPos - prevPos deltas)
+        // Orient car nose directly along instantaneous spline tangent + inward corner yaw + dead-zoned lateral angle
         const isStationary = isPreStartGrid || (car.inPitLane && car.pitPhase === 'STOPPED');
         const didMoveThisFrame = !isStationary && speed > 0 && car.speedKmh > 1;
         if (!car.inPitLane && !car.retired) {
           activeCurve.getTangentAt(entryF.u, _tan).normalize();
-          const latVel = wasConstrained ? 0 : (smoothedLateralVelMap.get(car.driverId) ?? 0);
-          if (didMoveThisFrame && Math.abs(latVel) > 1e-4) {
+          if (didMoveThisFrame) {
+            const latVel = wasConstrained ? 0 : (smoothedLateralVelMap.get(car.driverId) ?? 0);
             const forwardSpeed = Math.max(4.0, car.currentSpeed || car.speedKmh / 3.6);
-            const yawAngle = THREE.MathUtils.clamp(
-              Math.atan2(latVel, forwardSpeed),
-              -0.32,
-              0.32
-            );
-            _tan.applyAxisAngle(_up, yawAngle).normalize();
+            const latYaw = Math.abs(latVel) > 1e-4 ? Math.atan2(latVel, forwardSpeed) : 0;
+            const yawCurvNear = sampleSignedCurvature(activeCurve, entryF.u, 0.008);
+            const yawCurvFar = sampleSignedCurvature(activeCurve, entryF.u + 0.008, 0.012);
+            const yawSignedCurv = yawCurvNear * 0.65 + yawCurvFar * 0.35;
+            // Positive curvature turns LEFT (+_up); rotate nose cleanly toward the inside apex
+            const cornerYaw = THREE.MathUtils.clamp(yawSignedCurv * 0.42, -0.18, 0.18);
+            const yawAngle = THREE.MathUtils.clamp(latYaw + cornerYaw, -0.34, 0.34);
+            if (Math.abs(yawAngle) > 1e-4) {
+              _tan.applyAxisAngle(_up, yawAngle).normalize();
+            }
           }
         } else {
           smoothedLateralVelMap.set(car.driverId, 0);
@@ -4633,7 +4623,7 @@ function RaceCircuit3D({
           handle.group.quaternion.copy(_targetQuat);
           initializedQuatSet.add(car.driverId);
         } else {
-          const rotAlpha = 1 - Math.exp(-4.5 * frameDelta);
+          const rotAlpha = 1 - Math.exp(-20.0 * frameDelta);
           handle.group.quaternion.slerp(_targetQuat, rotAlpha);
         }
 
@@ -4666,7 +4656,7 @@ function RaceCircuit3D({
             const latVelPerSec = lateralDelta / dtSafe;
             const fwdSpeedEst = Math.max(12, car.currentSpeed || (car.speedKmh / 3.6) || 28);
             const lateralSteer = Math.atan2(latVelPerSec, fwdSpeedEst) * 1.15;
-            const curvSteer = signedCurv * 0.85;
+            const curvSteer = signedCurv * 1.75;
             targetSteer = THREE.MathUtils.clamp(curvSteer + lateralSteer, -MAX_STEER_RAD, MAX_STEER_RAD);
 
             // Body roll leans toward the outside of the corner (up to ±3.5°, scaled by speed)
@@ -4701,7 +4691,7 @@ function RaceCircuit3D({
           }
 
           if (speed > 0 || isPreStartGrid || (car.inPitLane && car.pitPhase === 'STOPPED')) {
-            const steerAlpha = 1 - Math.exp(-12.0 * frameDelta);
+            const steerAlpha = 1 - Math.exp(-20.0 * frameDelta);
             const suspAlpha = 1 - Math.exp(-9.0 * frameDelta);
             rig.steerAngle = THREE.MathUtils.lerp(rig.steerAngle, targetSteer, steerAlpha);
             rig.roll = THREE.MathUtils.lerp(rig.roll, targetRoll, suspAlpha);

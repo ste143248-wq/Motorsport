@@ -666,21 +666,21 @@ export function stepRaceSimulationTick(
         ? 0.8
         : 1.0;
 
-    // Balanced Pace + Engine delta: ~0.6s - 0.9s per lap spread between ATTACCO+SORPASSO and CONSERVATIVO+RISPARMIO
+    // Balanced Pace + Engine delta: stronger pace & engine spread between ATTACCO+SORPASSO and CONSERVATIVO+RISPARMIO
     const paceMult =
       car.paceMode === 'ATTACCO'
-        ? 1.0025
+        ? 1.006
         : car.paceMode === 'SPINGI'
-          ? 1.0012
+          ? 1.003
           : car.paceMode === 'CONSERVATIVO'
-            ? 0.9975
+            ? 0.994
             : 1.0;
 
     const engMult =
       car.engineMode === 'SORPASSO'
-        ? 1.0016
+        ? 1.005
         : car.engineMode === 'RISPARMIO'
-          ? 0.9984
+          ? 0.996
           : 1.0;
 
     const tireDegPenalty = car.tireWear < 22 ? 0.91 : car.tireWear < 40 ? 0.96 : 1.0;
@@ -760,12 +760,56 @@ export function stepRaceSimulationTick(
     const cornerMult = getCornerBrakeFactor
       ? Math.max(0.32, Math.min(1.25, getCornerBrakeFactor(car.trackProgress)))
       : 1.0;
+
+    // Unified aerodynamic slipstream (8m..28m on fast sections) & real traffic slowdown (< 7.5m when not alongside)
+    let closestAheadGap = Infinity;
+    let closestSameLaneGap = Infinity;
+    let closestSameLaneAhead: RaceCarTelemetry | null = null;
+    if (!car.inPitLane && !car.retired) {
+      const myU = ((car.trackProgress % 1) + 1) % 1;
+      const myLat = car.smoothLateral ?? 0;
+      for (let oi = 0; oi < cars.length; oi++) {
+        const other = cars[oi];
+        if (other.driverId === car.driverId || other.retired || other.inPitLane) continue;
+        const otherU = ((other.trackProgress % 1) + 1) % 1;
+        let dU = otherU - myU;
+        if (dU < 0) dU += 1;
+        const gapMeters = dU * totalTrackLength;
+        if (gapMeters <= 0 || gapMeters > 30) continue;
+
+        if (gapMeters < closestAheadGap) {
+          closestAheadGap = gapMeters;
+        }
+        const otherLat = other.smoothLateral ?? 0;
+        if (Math.abs(otherLat - myLat) < 1.65 && gapMeters < closestSameLaneGap) {
+          closestSameLaneGap = gapMeters;
+          closestSameLaneAhead = other;
+        }
+      }
+    }
+
     // Progressive standing-start acceleration ramp over the first 2.5 seconds after lights out (RACE only)
     const launchT = Math.max(0, Math.min(1, simCtx.raceTimeSec / 2.5));
     const launchRamp =
       !isRaceMode || simCtx.raceTimeSec >= 2.5 ? 1.0 : launchT * (2 - launchT);
-    const targetSpeedMs =
+    let targetSpeedMs =
       (totalTrackLength / baseLapDuration) * speedFactor * cornerMult * launchRamp;
+
+    if (isRaceMode && cornerMult >= 0.90 && closestAheadGap >= 8.0 && closestAheadGap <= 28.0) {
+      targetSpeedMs *= 1.022;
+    }
+
+    if (closestSameLaneAhead && closestSameLaneGap < 7.5) {
+      const aheadSpeedMs = Math.max(
+        0,
+        closestSameLaneAhead.currentSpeed ?? closestSameLaneAhead.speedKmh / 3.6
+      );
+      if (aheadSpeedMs > 0 && aheadSpeedMs < targetSpeedMs) {
+        const blockT = Math.max(0, Math.min(1, (7.5 - closestSameLaneGap) / 4.2));
+        const smoothBlock = blockT * blockT * (3 - 2 * blockT);
+        targetSpeedMs = targetSpeedMs + (aheadSpeedMs - targetSpeedMs) * smoothBlock;
+      }
+    }
     const prevSpeedMs = car.currentSpeed ?? 0;
     const accelRate = (targetSpeedMs < prevSpeedMs ? 4.2 : 2.3) * (car.accelCurve ?? 1.0);
     const speedSmoothAlpha = 1 - Math.exp(-accelRate * Math.min(0.1, dt));
