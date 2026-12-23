@@ -19,6 +19,7 @@ import StaffSection from './components/sections/StaffSection';
 import TeamSection from './components/sections/TeamSection';
 import { getHqUpgradeDaysForLevel } from './data/economyConfig';
 import {
+  CarPart,
   CareerState,
   ChassisProfile,
   Driver,
@@ -36,6 +37,7 @@ import {
   advanceCareerDays,
   applyPostRaceResults,
   applyPreSeasonSetup,
+  cancelScoutingMission,
   canSignSponsorOffer,
   confirmSeasonObjective,
   createNewCareer,
@@ -52,6 +54,7 @@ import {
   proposeGmaRule,
   resolveMailAction,
   saveCareer,
+  startScoutingMission,
 } from './utils/careerEngine';
 
 export default function App() {
@@ -274,7 +277,7 @@ export default function App() {
 
   const handleAssignMechanics = (
     partId: string,
-    target: 'PERFORMANCE' | 'RELIABILITY',
+    target: 'PERFORMANCE' | 'RELIABILITY' | 'BOTH',
     delta: number
   ) => {
     setCareer((prev) => {
@@ -286,22 +289,56 @@ export default function App() {
         ...prev,
         parts: prev.parts.map((p) => {
           if (p.id !== partId) return p;
+          const perfDone = p.performance >= p.maxPerformance;
+          const relDone = p.reliability >= 100;
+          if (perfDone && relDone) return p;
+
           if (delta === 0) {
-            if (p.assignedMechanics > 0 && p.upgradeTarget === target) {
-              return { ...p, assignedMechanics: 0, upgradeTarget: null };
+            if (target === 'BOTH') return p;
+            if (target === 'PERFORMANCE' && perfDone) return p;
+            if (target === 'RELIABILITY' && relDone) return p;
+
+            if (p.assignedMechanics <= 0) {
+              if (usedSlots >= maxSlots) return p;
+              return { ...p, assignedMechanics: 1, upgradeTarget: target };
             }
-            if (p.assignedMechanics > 0 && p.upgradeTarget !== target) {
+
+            const current = p.upgradeTarget;
+            if (current === null) {
               return { ...p, upgradeTarget: target };
             }
-            if (usedSlots >= maxSlots) return p;
-            return { ...p, assignedMechanics: 1, upgradeTarget: target };
+            if (current === 'BOTH') {
+              return {
+                ...p,
+                upgradeTarget: target === 'PERFORMANCE' ? 'RELIABILITY' : 'PERFORMANCE',
+              };
+            }
+            if (current === target) {
+              // Keep at least one target active while assignedMechanics > 0
+              return p;
+            }
+            return { ...p, upgradeTarget: 'BOTH' };
           }
+
           if (delta > 0 && usedSlots >= maxSlots) return p;
           const nextCount = Math.max(0, p.assignedMechanics + delta);
+          if (nextCount === 0) {
+            return { ...p, assignedMechanics: 0, upgradeTarget: null };
+          }
+
+          let nextTarget: CarPart['upgradeTarget'] = p.upgradeTarget ?? target;
+          if (nextTarget === 'PERFORMANCE' && perfDone) nextTarget = relDone ? null : 'RELIABILITY';
+          if (nextTarget === 'RELIABILITY' && relDone) nextTarget = perfDone ? null : 'PERFORMANCE';
+          if (nextTarget === 'BOTH') {
+            if (perfDone && relDone) nextTarget = null;
+            else if (perfDone) nextTarget = 'RELIABILITY';
+            else if (relDone) nextTarget = 'PERFORMANCE';
+          }
+
           return {
             ...p,
-            assignedMechanics: nextCount,
-            upgradeTarget: nextCount === 0 ? null : target,
+            assignedMechanics: nextTarget === null ? 0 : nextCount,
+            upgradeTarget: nextTarget,
           };
         }),
       };
@@ -316,14 +353,17 @@ export default function App() {
     setCareer((prev) => {
       if (!prev) return prev;
       const targetPart = prev.parts.find((p) => p.id === partId);
-      if (!targetPart) return prev;
+      if (!targetPart || targetPart.equippedOn === slot) return prev;
+
+      const previousSlot = targetPart.equippedOn; // 1 | 2 | null
 
       const nextParts = prev.parts.map((p) => {
         if (p.id === partId) {
           return { ...p, equippedOn: slot };
         }
         if (p.type === targetPart.type && p.equippedOn === slot) {
-          return { ...p, equippedOn: null };
+          // If moving a part directly from the other car, swap the displaced part onto previousSlot so neither car is missing a component
+          return { ...p, equippedOn: previousSlot };
         }
         return p;
       });
@@ -611,23 +651,15 @@ export default function App() {
   };
 
   const handleScoutDriver = (driverId: string) => {
-    setCareer((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        drivers: prev.drivers.map((d) => (d.id === driverId ? { ...d, scouted: true } : d)),
-      };
-    });
+    setCareer((prev) => (prev ? startScoutingMission(prev, 'DRIVER', driverId) : prev));
   };
 
   const handleScoutStaff = (staffId: string) => {
-    setCareer((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        staff: prev.staff.map((s) => (s.id === staffId ? { ...s, scouted: true } : s)),
-      };
-    });
+    setCareer((prev) => (prev ? startScoutingMission(prev, 'STAFF', staffId) : prev));
+  };
+
+  const handleCancelScout = (targetOrMissionId: string) => {
+    setCareer((prev) => (prev ? cancelScoutingMission(prev, targetOrMissionId) : prev));
   };
 
   const handleHireDriver = (
@@ -945,6 +977,7 @@ export default function App() {
           career={career}
           onScoutDriver={handleScoutDriver}
           onScoutStaff={handleScoutStaff}
+          onCancelScout={handleCancelScout}
           onHireDriver={handleHireDriver}
           onHireStaff={handleHireStaff}
           onClose={() => setActiveSection(NavSection.HOME)}
@@ -992,8 +1025,10 @@ export default function App() {
       {raceModalOpen && (
         <RaceWeekendModal
           career={career}
-          onCompleteRace={(results: RaceCarTelemetry[]) => {
-            setCareer((prev) => (prev ? applyPostRaceResults(prev, results) : prev));
+          onCompleteRace={(results: RaceCarTelemetry[], practiceReserveDriverId?: string | null) => {
+            setCareer((prev) =>
+              prev ? applyPostRaceResults(prev, results, practiceReserveDriverId) : prev
+            );
             setRaceModalOpen(false);
             setActiveSection(NavSection.HOME);
           }}

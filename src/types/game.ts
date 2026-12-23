@@ -88,9 +88,19 @@ export interface Driver {
   careerWins: number;
   careerPodiums: number;
   scouted: boolean;
+  raceNumber?: number;
   injuredRacesLeft?: number;
   injuryReason?: string;
   emergencySubstitute?: boolean;
+}
+
+export interface ScoutingMission {
+  id: string;
+  targetKind: 'DRIVER' | 'STAFF';
+  targetId: string;
+  daysTotal: number;
+  daysLeft: number;
+  queuedAtDay: number;
 }
 
 export type StaffRole = 'CHIEF_ENGINEER' | 'RACE_ENGINEER';
@@ -156,7 +166,7 @@ export interface CarPart {
   isIllegal: boolean;
   illegalRisk: number; // 0-100 chance of caught if equipped
   equippedOn: 1 | 2 | null; // driver 1 or driver 2
-  upgradeTarget: 'PERFORMANCE' | 'RELIABILITY' | null;
+  upgradeTarget: 'PERFORMANCE' | 'RELIABILITY' | 'BOTH' | null;
   assignedMechanics: number;
 }
 
@@ -184,7 +194,8 @@ export type HQBuildingId =
   | 'centroTelemetria'
   | 'centroMedico'
   | 'ospitalita'
-  | 'tourBox';
+  | 'tourBox'
+  | 'centroScouting';
 
 export interface HQBuilding {
   id: HQBuildingId;
@@ -321,6 +332,7 @@ export interface RaceWeekendSetupState {
   qualifyingTimes: Record<string, number>;
   slot1DriverId?: string;
   slot2DriverId?: string;
+  practiceReserveDriverId?: string | null;
 }
 
 export interface RaceCarTelemetry {
@@ -439,6 +451,7 @@ export interface CareerState {
   calendars: Record<SeriesTier, string[]>; // circuit IDs
   circuits: Circuit[];
   activeRaceWeekend: RaceWeekendSetupState | null;
+  scoutingQueue?: ScoutingMission[];
   chassis?: ChassisProfile;
   factoryReliabilityPriority?: 0 | 25 | 50 | 75 | 100;
   lastSeasonSummary?: LastSeasonSummary | null;

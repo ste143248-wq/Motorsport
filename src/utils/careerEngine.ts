@@ -7,9 +7,12 @@ import {
   HQ_UPGRADE_COSTS,
 } from '../data/economyConfig';
 import {
+  createCentroScoutingBuilding,
   createExtraScoutDrivers,
   createInitialPitCrewRoster,
   createNewCareer,
+  generateSeasonalRookieDrivers,
+  pickDriverRaceNumber,
   REAL_F1_PRESETS,
   SEASONAL_GMA_TEMPLATES,
 } from '../data/initialDatabase';
@@ -24,11 +27,13 @@ import {
   GMARule,
   HQBuilding,
   LiveryConfig,
+  MailMessage,
   NavSection,
   PartType,
   PitCrewMember,
   RaceCarTelemetry,
   RaceWeekendSetupState,
+  ScoutingMission,
   SeriesTier,
   SponsorOffer,
   StaffMember,
@@ -314,6 +319,30 @@ export function loadCareer(): CareerState | null {
       };
     }
 
+    // Ensure all existing drivers carry a persistent race number
+    if (migrated.drivers.some((d) => d.raceNumber == null)) {
+      migrated = {
+        ...migrated,
+        drivers: migrated.drivers.map((d, idx) =>
+          d.raceNumber != null ? d : { ...d, raceNumber: pickDriverRaceNumber(d.name, idx) }
+        ),
+      };
+    }
+
+    // Ensure Centro Scouting building and scoutingQueue exist on older saves
+    if (!migrated.buildings.some((b) => b.id === 'centroScouting')) {
+      migrated = {
+        ...migrated,
+        buildings: [...migrated.buildings, createCentroScoutingBuilding()],
+      };
+    }
+    if (migrated.scoutingQueue === undefined) {
+      migrated = {
+        ...migrated,
+        scoutingQueue: [],
+      };
+    }
+
     // Migrate GMA rules to single-proposal-at-a-time + ensure initial vote points >= 1
     const proposedRules = migrated.gmaRules.filter((r) => r.status === 'PROPOSED');
     if (proposedRules.length > 1) {
@@ -593,6 +622,62 @@ export function getBuildingLevel(state: CareerState, id: HQBuilding['id']): numb
   return state.buildings.find((b) => b.id === id)?.level ?? 1;
 }
 
+export function getScoutingDurationDays(state: CareerState): number {
+  const lv = getBuildingLevel(state, 'centroScouting');
+  return Math.max(4, 9 - lv); // Lv.1: 8g, Lv.2: 7g, Lv.3: 6g, Lv.4: 5g, Lv.5: 4g
+}
+
+export function getScoutingActiveSlots(state: CareerState): number {
+  const lv = getBuildingLevel(state, 'centroScouting');
+  return lv >= 5 ? 4 : lv >= 3 ? 3 : 2; // Lv.1-2: 2 slot, Lv.3-4: 3 slot, Lv.5: 4 slot
+}
+
+export function startScoutingMission(
+  state: CareerState,
+  targetKind: 'DRIVER' | 'STAFF',
+  targetId: string
+): CareerState {
+  const existingQueue = state.scoutingQueue ?? [];
+  if (existingQueue.some((m) => m.targetKind === targetKind && m.targetId === targetId)) {
+    return state;
+  }
+  if (targetKind === 'DRIVER') {
+    const drv = state.drivers.find((d) => d.id === targetId);
+    if (!drv || drv.scouted) return state;
+  } else {
+    const st = state.staff.find((s) => s.id === targetId);
+    if (!st || st.scouted) return state;
+  }
+  const daysTotal = getScoutingDurationDays(state);
+  const mission: ScoutingMission = {
+    id: `scout_${targetKind.toLowerCase()}_${targetId}_${Date.now()}`,
+    targetKind,
+    targetId,
+    daysTotal,
+    daysLeft: daysTotal,
+    queuedAtDay: state.day,
+  };
+  return {
+    ...state,
+    scoutingQueue: [...existingQueue, mission],
+  };
+}
+
+export function cancelScoutingMission(
+  state: CareerState,
+  targetOrMissionId: string
+): CareerState {
+  const existingQueue = state.scoutingQueue ?? [];
+  const filtered = existingQueue.filter(
+    (m) => m.id !== targetOrMissionId && m.targetId !== targetOrMissionId
+  );
+  if (filtered.length === existingQueue.length) return state;
+  return {
+    ...state,
+    scoutingQueue: filtered,
+  };
+}
+
 export function getMaxMechanicSlots(state: CareerState): number {
   return 2 + getBuildingLevel(state, 'fabbrica') * 2;
 }
@@ -780,13 +865,13 @@ export function getFactoryPriorityMultipliers(priority: 0 | 25 | 50 | 75 | 100 =
 } {
   switch (priority) {
     case 0:
-      return { perfMult: 1.6, relMult: 0.2 };
+      return { perfMult: 1.8, relMult: 0.2 };
     case 25:
-      return { perfMult: 1.3, relMult: 0.7 };
+      return { perfMult: 1.4, relMult: 0.6 };
     case 75:
-      return { perfMult: 0.7, relMult: 1.3 };
+      return { perfMult: 0.6, relMult: 1.4 };
     case 100:
-      return { perfMult: 0.2, relMult: 1.6 };
+      return { perfMult: 0.2, relMult: 1.8 };
     case 50:
     default:
       return { perfMult: 1.0, relMult: 1.0 };
@@ -794,12 +879,10 @@ export function getFactoryPriorityMultipliers(priority: 0 | 25 | 50 | 75 | 100 =
 }
 
 export function estimateFactoryPartDays(state: CareerState, part: CarPart): number | null {
+  const perfRem = Math.max(0, part.maxPerformance - part.performance);
+  const relRem = Math.max(0, 100 - part.reliability);
+  if (perfRem <= 0 && relRem <= 0) return null;
   if (!part.upgradeTarget || part.assignedMechanics <= 0) return null;
-  const remaining =
-    part.upgradeTarget === 'PERFORMANCE'
-      ? Math.max(0, part.maxPerformance - part.performance)
-      : Math.max(0, 100 - part.reliability);
-  if (remaining <= 0) return 0;
 
   const chief = state.staff.find((s) => s.teamId === state.playerTeamId && s.role === 'CHIEF_ENGINEER');
   const chassis = getChassisProfile(state);
@@ -813,13 +896,29 @@ export function estimateFactoryPartDays(state: CareerState, part: CarPart): numb
     (chief ? 1 + (chief.skillReliability - 10) * 0.03 : 1) * (1 + (chassis.repairability - 3) * 0.12);
   const { perfMult, relMult } = getFactoryPriorityMultipliers(state.factoryReliabilityPriority ?? 50);
 
-  const dailyRate =
-    part.assignedMechanics *
-    0.9 *
-    factoryBaseBonus *
-    (part.upgradeTarget === 'PERFORMANCE' ? chiefPerfFactor * perfMult : chiefRelFactor * relMult);
+  const isBoth = part.upgradeTarget === 'BOTH';
+  const splitFactor = isBoth ? 0.65 : 1.0;
 
-  return Math.max(1, Math.ceil(remaining / Math.max(0.25, dailyRate)));
+  const perfRate =
+    part.assignedMechanics * 0.9 * factoryBaseBonus * chiefPerfFactor * perfMult * splitFactor;
+  const relRate =
+    part.assignedMechanics * 0.9 * factoryBaseBonus * chiefRelFactor * relMult * splitFactor;
+
+  if (part.upgradeTarget === 'PERFORMANCE') {
+    if (perfRem <= 0) return null;
+    return Math.max(1, Math.ceil(perfRem / Math.max(0.15, perfRate)));
+  }
+
+  if (part.upgradeTarget === 'RELIABILITY') {
+    if (relRem <= 0) return null;
+    return Math.max(1, Math.ceil(relRem / Math.max(0.15, relRate)));
+  }
+
+  // 'BOTH'
+  const perfDays = perfRem > 0 ? Math.max(1, Math.ceil(perfRem / Math.max(0.15, perfRate))) : 0;
+  const relDays = relRem > 0 ? Math.max(1, Math.ceil(relRem / Math.max(0.15, relRate))) : 0;
+  const combined = Math.max(perfDays, relDays);
+  return combined > 0 ? combined : null;
 }
 
 export function estimateTotalFactoryDays(state: CareerState): number {
@@ -892,26 +991,54 @@ export function advanceCareerDays(state: CareerState, daysToAdvance: number): Ca
 
   next.parts = next.parts.map((part) => {
     if (!part.upgradeTarget || part.assignedMechanics <= 0) return part;
-    const staffFactor =
-      part.upgradeTarget === 'PERFORMANCE' ? chiefPerfFactor * perfMult : chiefRelFactor * relMult;
-    const gain = Math.max(1, Math.round(elapsed * part.assignedMechanics * 0.9 * factoryBaseBonus * staffFactor));
-    if (part.upgradeTarget === 'PERFORMANCE') {
-      const nextPerf = Math.min(part.maxPerformance, part.performance + gain);
-      return {
-        ...part,
-        performance: nextPerf,
-        upgradeTarget: nextPerf >= part.maxPerformance ? null : part.upgradeTarget,
-        assignedMechanics: nextPerf >= part.maxPerformance ? 0 : part.assignedMechanics,
-      };
-    } else {
-      const nextRel = Math.min(100, part.reliability + gain);
-      return {
-        ...part,
-        reliability: nextRel,
-        upgradeTarget: nextRel >= 100 ? null : part.upgradeTarget,
-        assignedMechanics: nextRel >= 100 ? 0 : part.assignedMechanics,
-      };
+
+    const isBoth = part.upgradeTarget === 'BOTH';
+    const splitFactor = isBoth ? 0.65 : 1.0;
+
+    let nextPerf = part.performance;
+    let nextRel = part.reliability;
+
+    if (part.upgradeTarget === 'PERFORMANCE' || isBoth) {
+      if (part.performance < part.maxPerformance) {
+        const gainPerf = Math.max(
+          1,
+          Math.round(elapsed * part.assignedMechanics * 0.9 * factoryBaseBonus * chiefPerfFactor * perfMult * splitFactor)
+        );
+        nextPerf = Math.min(part.maxPerformance, part.performance + gainPerf);
+      }
     }
+
+    if (part.upgradeTarget === 'RELIABILITY' || isBoth) {
+      if (part.reliability < 100) {
+        const gainRel = Math.max(
+          1,
+          Math.round(elapsed * part.assignedMechanics * 0.9 * factoryBaseBonus * chiefRelFactor * relMult * splitFactor)
+        );
+        nextRel = Math.min(100, part.reliability + gainRel);
+      }
+    }
+
+    const perfDone = nextPerf >= part.maxPerformance;
+    const relDone = nextRel >= 100;
+
+    let nextTarget: CarPart['upgradeTarget'] = part.upgradeTarget;
+    if (nextTarget === 'BOTH') {
+      if (perfDone && relDone) nextTarget = null;
+      else if (perfDone) nextTarget = 'RELIABILITY';
+      else if (relDone) nextTarget = 'PERFORMANCE';
+    } else if (nextTarget === 'PERFORMANCE' && perfDone) {
+      nextTarget = null;
+    } else if (nextTarget === 'RELIABILITY' && relDone) {
+      nextTarget = null;
+    }
+
+    return {
+      ...part,
+      performance: nextPerf,
+      reliability: nextRel,
+      upgradeTarget: nextTarget,
+      assignedMechanics: nextTarget === null ? 0 : part.assignedMechanics,
+    };
   });
 
   // 3. Advance HQ Building upgrades
@@ -1035,6 +1162,74 @@ export function advanceCareerDays(state: CareerState, daysToAdvance: number): Ca
     });
   }
 
+  // 5b. Advance Progressive Scouting Queue day-by-day (unlimited queue, 2-4 active parallel slots based on Centro Scouting)
+  let scoutingQueue = [...(next.scoutingQueue ?? [])];
+  if (scoutingQueue.length > 0) {
+    for (let dayStep = 0; dayStep < elapsed && scoutingQueue.length > 0; dayStep++) {
+      const activeSlots = getScoutingActiveSlots(next);
+      const nextQueue: ScoutingMission[] = [];
+      for (let i = 0; i < scoutingQueue.length; i++) {
+        const mission = scoutingQueue[i];
+        if (i < activeSlots) {
+          const remDays = mission.daysLeft - 1;
+          if (remDays <= 0) {
+            if (mission.targetKind === 'DRIVER') {
+              const drvIdx = next.drivers.findIndex((d) => d.id === mission.targetId);
+              if (drvIdx >= 0) {
+                const revealed = { ...next.drivers[drvIdx], scouted: true };
+                next.drivers[drvIdx] = revealed;
+                const ovr = getDriverOverall(revealed);
+                const curStars = getDriverStars(revealed);
+                const potStars = getDriverPotentialStars(revealed);
+                const tm = next.teams.find((t) => t.id === revealed.teamId);
+                const prodigyTag =
+                  potStars >= 4.5 && revealed.age <= 22 ? ' · PRODIGIO GENERAZIONALE!' : '';
+                inboxAdds.unshift({
+                  id: `mail_scout_drv_${revealed.id}_${next.day}_${dayStep}`,
+                  from: 'Capo Osservatore',
+                  role: 'Centro Scouting',
+                  category: 'PILOTI',
+                  subject: `Report Osservazione: ${revealed.name} (${curStars.toFixed(1)}★ · Pot. ${potStars.toFixed(1)}★${prodigyTag})`,
+                  body: `Analisi completata su ${revealed.name} (#${revealed.raceNumber ?? '-'}, ${revealed.age} anni, ${revealed.nationality}, ${tm?.name ?? 'Svincolato'}). Media tecnica: ${ovr}/20 · Valore attuale: ${curStars.toFixed(1)}★ · Potenziale massimo: ${potStars.toFixed(1)}★ · Richiesta d'ingaggio: ${formatMoney(revealed.salaryPerRace)}/GP · Tratti: ${revealed.traits.join(', ')}.`,
+                  day: next.day,
+                  read: false,
+                  actionLabel: 'Apri Scouting',
+                  actionSection: NavSection.SCOUTING,
+                });
+              }
+            } else {
+              const stIdx = next.staff.findIndex((s) => s.id === mission.targetId);
+              if (stIdx >= 0) {
+                const revealed = { ...next.staff[stIdx], scouted: true };
+                next.staff[stIdx] = revealed;
+                const stars = getStaffStars(revealed);
+                const tm = next.teams.find((t) => t.id === revealed.teamId);
+                inboxAdds.unshift({
+                  id: `mail_scout_staff_${revealed.id}_${next.day}_${dayStep}`,
+                  from: 'Capo Osservatore',
+                  role: 'Centro Scouting',
+                  category: 'INGEGNERIA',
+                  subject: `Report Tecnico: ${revealed.name} (${stars.toFixed(1)}★)`,
+                  body: `Dossier sbloccato per ${revealed.name} (${revealed.role === 'CHIEF_ENGINEER' ? 'Ingegnere Capo' : 'Ingegnere di Pista'}, ${tm?.name ?? 'Svincolato'}): Valutazione ${stars.toFixed(1)}★ · Prog. ${revealed.skillDesign}/20, Affid. ${revealed.skillReliability}/20, Strat. ${revealed.skillStrategy}/20, Assetto ${revealed.skillSetup}/20 · Ingaggio: ${formatMoney(revealed.salaryPerRace)}/GP.`,
+                  day: next.day,
+                  read: false,
+                  actionLabel: 'Apri Scouting',
+                  actionSection: NavSection.SCOUTING,
+                });
+              }
+            }
+            continue;
+          }
+          nextQueue.push({ ...mission, daysLeft: remDays });
+        } else {
+          nextQueue.push(mission);
+        }
+      }
+      scoutingQueue = nextQueue;
+    }
+    next.scoutingQueue = scoutingQueue;
+  }
+
   // 6. Race week arrived notification
   if (next.day >= getNextRaceDay(next)) {
     const circuit = getCurrentCircuit(next);
@@ -1055,7 +1250,7 @@ export function advanceCareerDays(state: CareerState, daysToAdvance: number): Ca
     }
   }
 
-  next.inbox = inboxAdds.slice(0, 35);
+  next.inbox = inboxAdds.slice(0, 60);
   return next;
 }
 
@@ -1204,9 +1399,38 @@ export function simulateQualifyingGrid(state: CareerState, weekend: RaceWeekendS
   };
 }
 
+const GROWABLE_ATTR_KEYS: Array<keyof Driver['attributes']> = [
+  'curva',
+  'frenata',
+  'rettilineo',
+  'sorpasso',
+  'costanza',
+  'adattabilita',
+  'difesa',
+  'feedback',
+  'formaFisica',
+];
+
+function growDriverTowardPotential(driver: Driver, steps: number): number {
+  const cap = Math.min(20, Math.max(10, driver.potential));
+  let gained = 0;
+  for (let i = 0; i < steps; i++) {
+    const candidates = GROWABLE_ATTR_KEYS.filter((k) => driver.attributes[k] < cap).sort(
+      (a, b) => driver.attributes[a] - driver.attributes[b]
+    );
+    if (candidates.length === 0) break;
+    const pool = candidates.slice(0, Math.min(4, candidates.length));
+    const chosen = pool[Math.floor(Math.random() * pool.length)];
+    driver.attributes[chosen] = Math.min(20, driver.attributes[chosen] + 1);
+    gained += 1;
+  }
+  return gained;
+}
+
 export function applyPostRaceResults(
   state: CareerState,
-  finalResults: RaceCarTelemetry[]
+  finalResults: RaceCarTelemetry[],
+  practiceReserveDriverId?: string | null
 ): CareerState {
   const next = structuredClone(state) as CareerState;
   const playerTeam = getPlayerTeam(next);
@@ -1776,11 +2000,32 @@ export function applyPostRaceResults(
     next.parts = newSeasonParts;
     next.activeDesignJob = null;
 
-    // Driver attribute natural multi-season evolution & off-season injury recovery
+    // Fast Young Talent Development after each GP (Races + Free Practice Reserve + AI youth)
     next.drivers.forEach((d) => {
-      if (d.age <= 24) {
-        if (d.attributes.curva < d.potential) d.attributes.curva = Math.min(20, d.attributes.curva + 1);
-        if (d.attributes.sorpasso < d.potential) d.attributes.sorpasso = Math.min(20, d.attributes.sorpasso + 1);
+      if (d.emergencySubstitute) return;
+      const didPlayerRace = d.id === p1DriverId || d.id === p2DriverId;
+      if (didPlayerRace) {
+        const steps = d.age <= 22 && d.potential >= 16 ? 2 : d.age <= 25 ? 1 : 0;
+        if (steps > 0) growDriverTowardPotential(d, steps);
+      } else if (
+        practiceReserveDriverId &&
+        d.id === practiceReserveDriverId &&
+        d.teamId === next.playerTeamId &&
+        (d.injuredRacesLeft ?? 0) <= 0
+      ) {
+        const steps = d.age <= 22 && d.potential >= 16 ? 2 : 1;
+        growDriverTowardPotential(d, steps);
+      } else if (d.age <= 22 && getDriverOverall(d) < d.potential && Math.random() < 0.3) {
+        growDriverTowardPotential(d, 1);
+      }
+    });
+
+    // Driver attribute natural multi-season evolution, aging & off-season injury recovery
+    next.drivers.forEach((d) => {
+      if (d.age <= 23) {
+        growDriverTowardPotential(d, d.potential >= 18 ? 3 : 2);
+      } else if (d.age <= 26) {
+        growDriverTowardPotential(d, 1);
       } else if (d.age >= 35) {
         d.attributes.formaFisica = Math.max(6, d.attributes.formaFisica - 1);
       }
@@ -1789,6 +2034,70 @@ export function applyPostRaceResults(
       d.injuredRacesLeft = 0;
       d.injuryReason = undefined;
     });
+
+    // Annual Generational Turnover: Retire drivers aged 38+, fill vacated seats & add 12-15 new 16-20yo rookies
+    const retiredDrivers = next.drivers.filter((d) => d.age >= 38 && !d.emergencySubstitute);
+    const retiredIds = new Set(retiredDrivers.map((d) => d.id));
+    let activeDrivers = next.drivers.filter((d) => !retiredIds.has(d.id));
+    if (retiredIds.size > 0 && next.scoutingQueue) {
+      next.scoutingQueue = next.scoutingQueue.filter(
+        (m) => !(m.targetKind === 'DRIVER' && retiredIds.has(m.targetId))
+      );
+    }
+
+    const retiredStarters = retiredDrivers.filter(
+      (d) => d.teamId && (d.role === 'STARTER_1' || d.role === 'STARTER_2')
+    );
+    const playerReplacements: string[] = [];
+
+    retiredStarters.forEach((ret) => {
+      const tm = next.teams.find((t) => t.id === ret.teamId);
+      if (!tm) return;
+      if (tm.id === next.playerTeamId) {
+        const reserveIdx = activeDrivers.findIndex(
+          (d) => d.teamId === next.playerTeamId && d.role === 'RESERVE'
+        );
+        if (reserveIdx >= 0) {
+          activeDrivers[reserveIdx] = {
+            ...activeDrivers[reserveIdx],
+            role: ret.role,
+            contractRacesLeft: Math.max(6, activeDrivers[reserveIdx].contractRacesLeft),
+          };
+          playerReplacements.push(
+            `${ret.name} (ritiro a ${ret.age} anni) → promosso ${activeDrivers[reserveIdx].name}`
+          );
+          return;
+        }
+      }
+
+      const faPool = activeDrivers
+        .filter((d) => d.teamId === null && d.role === 'FREE_AGENT')
+        .sort((a, b) => {
+          const aMatch = a.tierOrigin === tm.tier ? 2 : 0;
+          const bMatch = b.tierOrigin === tm.tier ? 2 : 0;
+          return getDriverOverall(b) + bMatch - (getDriverOverall(a) + aMatch);
+        });
+      const signee = faPool[0];
+      if (signee) {
+        const sIdx = activeDrivers.findIndex((d) => d.id === signee.id);
+        activeDrivers[sIdx] = {
+          ...signee,
+          teamId: tm.id,
+          role: ret.role,
+          contractRacesLeft: 12 + Math.floor(Math.random() * 5),
+          scouted: tm.id === next.playerTeamId ? true : signee.scouted,
+        };
+        if (tm.id === next.playerTeamId) {
+          playerReplacements.push(
+            `${ret.name} (ritiro a ${ret.age} anni) → ingaggiato ${signee.name}`
+          );
+        }
+      }
+    });
+
+    const rookieCount = 12 + Math.floor(Math.random() * 4); // 12–15 new young drivers (16–20y)
+    const rookies = generateSeasonalRookieDrivers(next.season + 1, activeDrivers, rookieCount);
+    next.drivers = [...activeDrivers, ...rookies];
 
     const finishedSeason = next.season;
     const finishedSeasonPts =
@@ -1855,6 +2164,29 @@ export function applyPostRaceResults(
       actionSection: NavSection.GMA,
     });
 
+    const retiredSummaryText =
+      retiredDrivers.length > 0
+        ? `Ritiri ufficiali a 38+ anni (${retiredDrivers.length}): ${retiredDrivers
+            .slice(0, 6)
+            .map((r) => `${r.name} (${r.age}a)`)
+            .join(', ')}${retiredDrivers.length > 6 ? '…' : ''}. `
+        : '';
+    const playerRepText =
+      playerReplacements.length > 0 ? `Movimenti squadra: ${playerReplacements.join('; ')}. ` : '';
+
+    next.inbox.unshift({
+      id: `mail_turnover_s${next.season}`,
+      from: 'Centro Scouting',
+      role: 'Ricambio Generazionale',
+      category: 'PILOTI',
+      subject: `Ricambio Generazionale Stagione ${next.season}: ${rookieCount} nuovi rookie (16–20a)`,
+      body: `${retiredSummaryText}${playerRepText}Sono entrati nel database ${rookieCount} nuovi giovani piloti internazionali tra i 16 e i 20 anni (alcuni con potenziale fino a 5.0★). Inviali in osservazione nel mercato!`,
+      day: 1,
+      read: false,
+      actionLabel: 'Apri Scouting',
+      actionSection: NavSection.SCOUTING,
+    });
+
     next.inbox.unshift({
       id: `mail_newseason_${next.season}`,
       from: 'Presidente Scuderia',
@@ -1868,6 +2200,26 @@ export function applyPostRaceResults(
       actionSection: NavSection.STANDINGS,
     });
   } else {
+    // Fast Young Talent Development after mid-season GP (Races + Free Practice Reserve + AI youth)
+    next.drivers.forEach((d) => {
+      if (d.emergencySubstitute) return;
+      const didPlayerRace = d.id === p1DriverId || d.id === p2DriverId;
+      if (didPlayerRace) {
+        const steps = d.age <= 22 && d.potential >= 16 ? 2 : d.age <= 25 ? 1 : 0;
+        if (steps > 0) growDriverTowardPotential(d, steps);
+      } else if (
+        practiceReserveDriverId &&
+        d.id === practiceReserveDriverId &&
+        d.teamId === next.playerTeamId &&
+        (d.injuredRacesLeft ?? 0) <= 0
+      ) {
+        const steps = d.age <= 22 && d.potential >= 16 ? 2 : 1;
+        growDriverTowardPotential(d, steps);
+      } else if (d.age <= 22 && getDriverOverall(d) < d.potential && Math.random() < 0.3) {
+        growDriverTowardPotential(d, 1);
+      }
+    });
+
     // Mid-season: resolve any active GMA vote after the race weekend
     const openProposal = next.gmaRules.find((r) => r.status === 'PROPOSED');
     if (openProposal) {
@@ -1941,7 +2293,7 @@ export function applyPostRaceResults(
   }
 
   next.activeRaceWeekend = null;
-  next.inbox = next.inbox.slice(0, 35);
+  next.inbox = next.inbox.slice(0, 60);
   return next;
 }
 

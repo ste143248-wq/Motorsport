@@ -620,21 +620,22 @@ const _pitLatDir = new THREE.Vector3();
 const _moveDir = new THREE.Vector3();
 
 // Exact TV Broadcast 3/4 camera constants relative to followed car (forward = tangent, right = (-tangent.z, 0, tangent.x))
-const P1_CAM_BACK = 13.5;
-const P1_CAM_HEIGHT = 7.2;
-const P1_CAM_LOOK_AHEAD = 10.0;
+const P1_CAM_BACK = 5.0;
+const P1_CAM_HEIGHT = 19.0;
+const P1_CAM_LOOK_AHEAD = 7.5;
 
-const P2_CAM_BACK = 14.5;
-const P2_CAM_HEIGHT = 9.5;
-const P2_CAM_LOOK_AHEAD = 10.0;
+const P2_CAM_BACK = 5.0;
+const P2_CAM_HEIGHT = 19.0;
+const P2_CAM_LOOK_AHEAD = 7.5;
 
-const P_CAM_RIGHT = 3.5;
-const P_CAM_LOOK_Y = 0.8;
+const P_CAM_RIGHT = 24.0;
+const P_CAM_LOOK_Y = 0.4;
 
-const MEDIA_CAM_BACK = 6.0;
-const MEDIA_CAM_RIGHT = 26.0;
-const MEDIA_CAM_HEIGHT = 21.0;
-const MEDIA_CAM_LOOK_AHEAD = 3.0;
+const MEDIA_CAM_BACK = 7.0;
+const MEDIA_CAM_RIGHT = 33.0;
+const MEDIA_CAM_HEIGHT = 26.5;
+const MEDIA_CAM_LOOK_AHEAD = 9.5;
+const MEDIA_CAM_LOOK_Y = 0.4;
 
 function RaceCircuit3D({
   circuit,
@@ -1413,7 +1414,7 @@ function RaceCircuit3D({
     const carBadges = new Map<string, PositionBadgeHandle>();
     const carCompounds = new Map<string, TireCompound>();
     const gridSlotMap = new Map<string, number>();
-    const overtakeLaneMap = new Map<string, { lane: -1 | 1; untilMs: number }>();
+    const overtakeLaneMap = new Map<string, { lane: -1 | 0 | 1; untilMs: number }>();
     const pitMotionMap = new Map<
       string,
       {
@@ -2631,10 +2632,11 @@ function RaceCircuit3D({
       const gridUPitch = 8.5 / totalTrackLength;
       const gridLatMag = Math.min(2.4, trackHalfWidth * 0.34);
 
-      const avoidAlpha = 1 - Math.exp(-6.0 * frameDelta);
+      const sepAlpha = 1 - Math.exp(-8.0 * frameDelta);
       const visualUMap = new Map<string, number>();
       const avoidLatMap = new Map<string, number>();
-      const avoidLatMag = Math.max(1.2, Math.min(2.6, trackHalfWidth - 1.5));
+      const avoidLatMag = Math.min(3.1, Math.max(1.4, trackHalfWidth - 1.4));
+      const candidateLanes: ReadonlyArray<-1 | 0 | 1> = [-1, 0, 1];
 
       if (!isPreStartGrid) {
         const activeEntries = cars
@@ -2660,57 +2662,109 @@ function RaceCircuit3D({
             }
           }
 
+          const assignedLatMap = new Map<string, number>();
+          const resolvedAhead: typeof activeEntries = [];
+
           for (let k = 0; k < count; k++) {
             const i = (leaderIdx - k + count) % count;
             const entry = activeEntries[i];
-            const ahead = activeEntries[(i + 1) % count];
+            const gridSlot = gridSlotMap.get(entry.car.driverId) ?? 0;
+            const baseLat =
+              curSession === 'RACE' && entry.car.lap === 1 && entry.car.trackProgress < 0.045
+                ? (gridSlot % 2 === 0 ? -1 : 1) * gridLatMag
+                : 0;
+            const curLat = entry.car.smoothLateral ?? baseLat;
 
-            let dU = ahead.effU - entry.rawU;
-            if (dU > 0.5) dU -= 1;
-            if (dU < -0.5) dU += 1;
-            const rawGapMeters = dU * totalTrackLength;
-
-            let curDU = ahead.effU - entry.effU;
-            if (curDU > 0.5) curDU -= 1;
-            if (curDU < -0.5) curDU += 1;
-            const curGapMeters = curDU * totalTrackLength;
-
-            const carLat = entry.car.smoothLateral ?? 0;
-            const aheadLat = ahead.car.smoothLateral ?? 0;
-            const latDiff = Math.abs(carLat - aheadLat);
-
-            if (curGapMeters >= 0 && curGapMeters < 6.0 && latDiff < 2.2) {
-              let laneState = overtakeLaneMap.get(entry.car.driverId);
-              if (!laneState || now > laneState.untilMs) {
-                const gridSlot = gridSlotMap.get(entry.car.driverId) ?? 0;
-                const chosenLane: -1 | 1 =
-                  Math.abs(aheadLat) > 0.35
-                    ? aheadLat > 0
-                      ? -1
-                      : 1
-                    : gridSlot % 2 === 0
-                      ? -1
-                      : 1;
-                laneState = { lane: chosenLane, untilMs: now + 1400 };
-                overtakeLaneMap.set(entry.car.driverId, laneState);
+            // Gather ALL nearby cars within 6.5m longitudinally (front & side-by-side pack)
+            const nearbyCars: Array<{ signedMeters: number; lat: number }> = [];
+            for (let j = 0; j < count; j++) {
+              if (j === i) continue;
+              const other = activeEntries[j];
+              let dU = other.effU - entry.effU;
+              if (dU > 0.5) dU -= 1;
+              if (dU < -0.5) dU += 1;
+              const signedMeters = dU * totalTrackLength;
+              if (Math.abs(signedMeters) <= 6.5) {
+                const otherLat =
+                  assignedLatMap.get(other.car.driverId) ?? (other.car.smoothLateral ?? 0);
+                nearbyCars.push({ signedMeters, lat: otherLat });
               }
-              avoidLatMap.set(entry.car.driverId, laneState.lane * avoidLatMag);
             }
 
+            let finalLat = baseLat;
+            const hasNearbyBlocker = nearbyCars.some(
+              (n) => n.signedMeters >= -5.2 && n.signedMeters <= 6.5
+            );
+
+            if (hasNearbyBlocker) {
+              const prevLaneState = overtakeLaneMap.get(entry.car.driverId);
+              const lockActive = Boolean(prevLaneState && now <= prevLaneState.untilMs);
+              let bestLane: -1 | 0 | 1 = 0;
+              let bestScore = Infinity;
+
+              for (let lIdx = 0; lIdx < candidateLanes.length; lIdx++) {
+                const laneId = candidateLanes[lIdx];
+                const candLat = laneId * avoidLatMag;
+                let score = 0;
+
+                for (let nIdx = 0; nIdx < nearbyCars.length; nIdx++) {
+                  const near = nearbyCars[nIdx];
+                  const latSep = Math.abs(near.lat - candLat);
+                  if (latSep < 2.15) {
+                    const proxWeight = Math.max(0.2, (6.5 - Math.abs(near.signedMeters)) / 6.5);
+                    score += (2.15 - latSep) * 120 * proxWeight;
+                    if (near.signedMeters >= -0.5) {
+                      score += 35;
+                    }
+                  }
+                }
+
+                // Gentle hysteresis & smoothness tie-breakers (never override an occupied lane)
+                score += Math.abs(candLat - curLat) * 0.45 + Math.abs(laneId) * 0.12;
+                if (lockActive && prevLaneState?.lane === laneId) {
+                  score -= 0.35;
+                }
+
+                if (score < bestScore) {
+                  bestScore = score;
+                  bestLane = laneId;
+                }
+              }
+
+              finalLat = bestLane * avoidLatMag;
+              overtakeLaneMap.set(entry.car.driverId, { lane: bestLane, untilMs: now + 900 });
+              avoidLatMap.set(entry.car.driverId, finalLat);
+            }
+            assignedLatMap.set(entry.car.driverId, finalLat);
+
+            // Enforce minimum 5.4m longitudinal clearance against all cars ahead in the same lateral band (< 2.15m)
             let desiredLag = 0;
-            if (latDiff < 2.0 && rawGapMeters < 5.5 && rawGapMeters > -6.0) {
-              desiredLag = THREE.MathUtils.clamp(-(5.5 - rawGapMeters), -14.0, 0);
+            for (let aIdx = 0; aIdx < resolvedAhead.length; aIdx++) {
+              const aheadEntry = resolvedAhead[aIdx];
+              const aheadLat =
+                assignedLatMap.get(aheadEntry.car.driverId) ?? (aheadEntry.car.smoothLateral ?? 0);
+              if (Math.abs(aheadLat - finalLat) < 2.15) {
+                let rawDU = aheadEntry.effU - entry.rawU;
+                if (rawDU > 0.5) rawDU -= 1;
+                if (rawDU < -0.5) rawDU += 1;
+                const rawGapMeters = rawDU * totalTrackLength;
+                if (rawGapMeters > -2.5 && rawGapMeters < 5.4) {
+                  desiredLag = Math.min(desiredLag, rawGapMeters - 5.4);
+                }
+              }
             }
+            desiredLag = THREE.MathUtils.clamp(desiredLag, -18.0, 0);
 
-            const nextLag = THREE.MathUtils.lerp(entry.lagMeters, desiredLag, avoidAlpha);
+            const nextLag = THREE.MathUtils.lerp(entry.lagMeters, desiredLag, sepAlpha);
             const cleanLag = Math.abs(nextLag) < 0.005 && desiredLag === 0 ? 0 : nextLag;
             visualLagMap.set(entry.car.driverId, cleanLag);
             entry.effU = ((entry.rawU + cleanLag / totalTrackLength) % 1 + 1) % 1;
             visualUMap.set(entry.car.driverId, entry.effU);
+            resolvedAhead.push(entry);
           }
         } else if (count === 1) {
           const only = activeEntries[0];
-          const nextLag = THREE.MathUtils.lerp(only.lagMeters, 0, avoidAlpha);
+          const nextLag = THREE.MathUtils.lerp(only.lagMeters, 0, sepAlpha);
           const cleanLag = Math.abs(nextLag) < 0.005 ? 0 : nextLag;
           visualLagMap.set(only.car.driverId, cleanLag);
           visualUMap.set(only.car.driverId, ((only.rawU + cleanLag / totalTrackLength) % 1 + 1) % 1);
@@ -2770,6 +2824,7 @@ function RaceCircuit3D({
 
           // Double-stack detection: queue behind teammate if they occupy/lead the same garage stall
           let mustQueueBehindTeammate = false;
+          const myTeamOrder = car.playerSlot ?? (gridSlotMap.get(car.driverId) ?? idx);
           for (let oi = 0; oi < cars.length; oi++) {
             const other = cars[oi];
             if (
@@ -2780,10 +2835,14 @@ function RaceCircuit3D({
             ) {
               continue;
             }
+            const otherTeamOrder = other.playerSlot ?? (gridSlotMap.get(other.driverId) ?? oi);
+            const isSecondCarOfTeam =
+              myTeamOrder > otherTeamOrder ||
+              (myTeamOrder === otherTeamOrder && car.driverId > other.driverId);
             if (other.pitPhase === 'STOPPED') {
               if (car.pitPhase === 'ENTERING') {
                 mustQueueBehindTeammate = true;
-              } else if (car.pitPhase === 'STOPPED' && (car.playerSlot ?? 2) > (other.playerSlot ?? 1)) {
+              } else if (car.pitPhase === 'STOPPED' && isSecondCarOfTeam) {
                 mustQueueBehindTeammate = true;
               }
             } else if (
@@ -2794,7 +2853,7 @@ function RaceCircuit3D({
               mustQueueBehindTeammate = true;
             }
           }
-          const targetQueueMeters = mustQueueBehindTeammate ? 6.8 : 0;
+          const targetQueueMeters = mustQueueBehindTeammate ? 5.2 : 0;
 
           if (activeGlb && customDrawnPit) {
             // Manually drawn pit lane path from Editor Box 3D (highest priority)
@@ -2858,11 +2917,7 @@ function RaceCircuit3D({
               const distToStopM = Math.max(0, (targetT - t) * customDrawnPit.length);
               const enterBlend = smooth01(distFromEntryM / 8.0);
               const stallSteerBlend = smooth01(distToStopM / STALL_BLEND_M);
-              // Keep cars queuing behind a stopped teammate on the fast lane until stall opens
-              const fastOffset =
-                targetQueueMeters > 0.1
-                  ? FAST_LANE_OFFSET * enterBlend
-                  : FAST_LANE_OFFSET * Math.min(enterBlend, stallSteerBlend);
+              const fastOffset = FAST_LANE_OFFSET * Math.min(enterBlend, stallSteerBlend);
               applyFastLaneOffset(fastOffset);
 
               if (t >= customDrawnPit.yellowStartT * 0.7) {
@@ -2875,15 +2930,16 @@ function RaceCircuit3D({
             } else if (car.pitPhase === 'EXITING') {
               if (!pitMotion || pitMotion.phase !== 'EXITING') {
                 const startProg = car.trackProgress >= 0.5 ? 0 : car.trackProgress;
-                customDrawnPit.curve.getPointAt(stallT, _pt);
+                const startCustomS = pitMotion ? pitMotion.customS : stallT;
+                customDrawnPit.curve.getPointAt(startCustomS, _pt);
                 pitMotion = {
                   phase: 'EXITING',
                   startProg,
                   startCenterPt: _pt.clone(),
                   lateral: 0,
                   exitSimSec: 0,
-                  queueBackMeters: 0,
-                  customS: stallT,
+                  queueBackMeters: startCustomS,
+                  customS: startCustomS,
                 };
                 pitMotionMap.set(car.driverId, pitMotion);
                 prevCarPosMap.delete(car.driverId);
@@ -2895,12 +2951,13 @@ function RaceCircuit3D({
                 0,
                 1
               );
-              const t = THREE.MathUtils.lerp(stallT, 1, exitFrac);
+              const exitStartS = pitMotion.queueBackMeters > 0 ? pitMotion.queueBackMeters : stallT;
+              const t = THREE.MathUtils.lerp(exitStartS, 1, exitFrac);
               pitMotion.customS = t;
               customDrawnPit.curve.getPointAt(t, _carPos);
               customDrawnPit.curve.getTangentAt(t, _tan).normalize();
 
-              const distFromStallM = Math.max(0, (t - stallT) * customDrawnPit.length);
+              const distFromStallM = Math.max(0, (t - exitStartS) * customDrawnPit.length);
               const distToTrackMergeM = Math.max(0, (1 - t) * customDrawnPit.length);
               const exitSteerBlend = smooth01(distFromStallM / STALL_BLEND_M);
               const mergeBlend = smooth01(distToTrackMergeM / 10.0);
@@ -2945,9 +3002,6 @@ function RaceCircuit3D({
               pitMotion.customS = t;
               customDrawnPit.curve.getPointAt(t, _carPos);
               customDrawnPit.curve.getTangentAt(t, _tan).normalize();
-              if (pitMotion.queueBackMeters > 0.1) {
-                applyFastLaneOffset(FAST_LANE_OFFSET * smooth01(pitMotion.queueBackMeters / STALL_BLEND_M));
-              }
               pitLimiterActiveSet.add(car.driverId);
               car.smoothLateral = 0;
             }
@@ -3310,7 +3364,7 @@ function RaceCircuit3D({
               _carPos.set(_pt.x - _side.x * 5.0, Y_CARS, _pt.z - _side.z * 5.0);
               handle.group.visible = false;
             } else {
-              _carPos.set(_pt.x, Y_CARS, _pt.z);
+              _carPos.set(_pt.x - _tan.x * targetQueueMeters, Y_CARS, _pt.z - _tan.z * targetQueueMeters);
             }
           }
         } else {
@@ -3335,8 +3389,12 @@ function RaceCircuit3D({
           }
 
           const prevLat = car.smoothLateral ?? targetLateral;
-          const mergingFromPit = Math.abs(prevLat) > 0.7;
-          const latRate = mergingFromPit ? 2.2 * Math.max(1, speed) : avoidTargetLat !== undefined ? 5.5 : 4.5;
+          const mergingFromPit = avoidTargetLat === undefined && Math.abs(prevLat) > 0.7;
+          const latRate = mergingFromPit
+            ? 2.2 * Math.max(1, speed)
+            : avoidTargetLat !== undefined
+              ? 8.0
+              : 4.5;
           const latAlpha = 1 - Math.exp(-latRate * frameDelta);
           car.smoothLateral =
             curSession === 'RACE' && !raceStarted
@@ -3520,7 +3578,7 @@ function RaceCircuit3D({
         );
         _lookTarget.set(focusPos.x, focusPos.y, focusPos.z);
       } else if (effectiveMode === 'MEDIA') {
-        targetFov = 42;
+        targetFov = 44;
         const mediaTargetCar = activeFollowSlotRef.current === 2 ? p2Car : p1Car;
         if (mediaTargetCar) {
           followedDriverId = (mediaTargetCar as RaceCarTelemetry).driverId;
@@ -3534,11 +3592,11 @@ function RaceCircuit3D({
             MEDIA_CAM_RIGHT,
             MEDIA_CAM_HEIGHT,
             MEDIA_CAM_LOOK_AHEAD,
-            0
+            MEDIA_CAM_LOOK_Y
           );
         }
       } else if (effectiveMode === 'P1' && p1Car) {
-        targetFov = 40;
+        targetFov = 42;
         followedDriverId = (p1Car as RaceCarTelemetry).driverId;
         followedObj = carHandles.get(followedDriverId)?.group ?? null;
         if (followedObj && followedDriverId) {
@@ -3553,7 +3611,7 @@ function RaceCircuit3D({
           );
         }
       } else if (effectiveMode === 'P2' && p2Car) {
-        targetFov = 40;
+        targetFov = 42;
         followedDriverId = (p2Car as RaceCarTelemetry).driverId;
         followedObj = carHandles.get(followedDriverId)?.group ?? null;
         if (followedObj && followedDriverId) {

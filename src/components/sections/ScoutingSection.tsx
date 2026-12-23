@@ -1,13 +1,16 @@
 import { useMemo, useState } from 'react';
-import { Compass, Eye, Search, UserPlus, X } from 'lucide-react';
+import { Clock, Compass, Eye, Search, UserPlus, X } from 'lucide-react';
 import { CareerState, Driver, SeriesTier, StaffMember } from '../../types/game';
 import {
   formatMoney,
+  getBuildingLevel,
   getDriverOverall,
   getDriverPotentialStars,
   getDriverStars,
   getPlayerDrivers,
   getPlayerTeam,
+  getScoutingActiveSlots,
+  getScoutingDurationDays,
   getStaffOverall,
   getStaffStars,
 } from '../../utils/careerEngine';
@@ -19,6 +22,7 @@ interface ScoutingSectionProps {
   career: CareerState;
   onScoutDriver: (driverId: string) => void;
   onScoutStaff: (staffId: string) => void;
+  onCancelScout: (targetOrMissionId: string) => void;
   onHireDriver: (driverId: string, replaceSlot: 1 | 2 | 3, salary: number, races: number, buyoutCost: number) => void;
   onHireStaff: (staffId: string, replaceStaffId: string, salary: number, races: number, buyoutCost: number) => void;
   onClose: () => void;
@@ -40,6 +44,7 @@ export default function ScoutingSection({
   career,
   onScoutDriver,
   onScoutStaff,
+  onCancelScout,
   onHireDriver,
   onHireStaff,
   onClose,
@@ -56,6 +61,19 @@ export default function ScoutingSection({
   const { starter1, starter2, reserve } = getPlayerDrivers(career);
   const playerStaff = career.staff.filter((s) => s.teamId === career.playerTeamId);
 
+  const scoutingQueue = career.scoutingQueue ?? [];
+  const scoutingLevel = getBuildingLevel(career, 'centroScouting');
+  const scoutingDurationDays = getScoutingDurationDays(career);
+  const activeSlotsMax = getScoutingActiveSlots(career);
+  const activeMissionsCount = Math.min(scoutingQueue.length, activeSlotsMax);
+  const queuedMissionsCount = Math.max(0, scoutingQueue.length - activeSlotsMax);
+
+  const queueIndexByTarget = useMemo(() => {
+    const map = new Map<string, number>();
+    scoutingQueue.forEach((m, idx) => map.set(`${m.targetKind}:${m.targetId}`, idx));
+    return map;
+  }, [scoutingQueue]);
+
   const detailDriver = detailDriverId
     ? career.drivers.find((d) => d.id === detailDriverId) ?? null
     : null;
@@ -68,9 +86,13 @@ export default function ScoutingSection({
         query.trim() === ''
           ? true
           : d.name.toLowerCase().includes(query.toLowerCase()) ||
-            d.nationality.toLowerCase().includes(query.toLowerCase())
+            d.nationality.toLowerCase().includes(query.toLowerCase()) ||
+            (d.raceNumber ? `#${d.raceNumber}`.includes(query.toLowerCase()) : false)
       )
-      .sort((a, b) => getDriverOverall(b) - getDriverOverall(a));
+      .sort((a, b) => {
+        if (a.scouted !== b.scouted) return a.scouted ? -1 : 1;
+        return getDriverOverall(b) - getDriverOverall(a);
+      });
   }, [career.drivers, career.playerTeamId, tierFilter, query]);
 
   const filteredStaff = useMemo(() => {
@@ -83,12 +105,59 @@ export default function ScoutingSection({
           : s.name.toLowerCase().includes(query.toLowerCase()) ||
             s.trait.toLowerCase().includes(query.toLowerCase())
       )
-      .sort((a, b) => getStaffOverall(b) - getStaffOverall(a));
+      .sort((a, b) => {
+        if (a.scouted !== b.scouted) return a.scouted ? -1 : 1;
+        return getStaffOverall(b) - getStaffOverall(a);
+      });
   }, [career.staff, career.playerTeamId, tierFilter, query]);
+
+  const renderScoutStatusButton = (
+    kind: 'DRIVER' | 'STAFF',
+    targetId: string,
+    compactLabel = false
+  ) => {
+    const qIdx = queueIndexByTarget.get(`${kind}:${targetId}`) ?? -1;
+    if (qIdx >= 0) {
+      const mission = scoutingQueue[qIdx];
+      const isActive = qIdx < activeSlotsMax;
+      const queuePos = qIdx - activeSlotsMax + 1;
+      return (
+        <div className="inline-flex items-center gap-1">
+          <span
+            className={`px-2 py-1 rounded-lg border text-[11px] font-mono-tabular font-semibold flex items-center gap-1 ${
+              isActive
+                ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                : 'bg-sky-500/15 border-sky-400/45 text-sky-200'
+            }`}
+          >
+            <Clock className="w-3 h-3" />
+            {isActive ? `-${mission.daysLeft}g` : `In coda (#${queuePos})`}
+          </span>
+          <button
+            title="Annulla osservazione"
+            onClick={() => onCancelScout(targetId)}
+            className="px-1.5 py-1 rounded-lg bg-zinc-900 hover:bg-rose-950 border border-white/10 hover:border-rose-500/60 text-zinc-400 hover:text-rose-300 text-[11px] cursor-pointer"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <button
+        onClick={() => (kind === 'DRIVER' ? onScoutDriver(targetId) : onScoutStaff(targetId))}
+        className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-[11px] flex items-center gap-1 cursor-pointer"
+      >
+        <Eye className="w-3 h-3" />
+        {compactLabel ? `Osserva (${scoutingDurationDays}g)` : `Osserva · ${scoutingDurationDays}g`}
+      </button>
+    );
+  };
 
   return (
     <FullscreenSectionShell
-      title="Scouting & Mercato"
+      title="Scouting & Mercato Piloti"
       icon={Compass}
       budget={playerTeam.budget}
       backgroundImage="/images/paddock-hospitality.webp"
@@ -114,8 +183,8 @@ export default function ScoutingSection({
         </div>
       }
       headerRightExtra={
-        <span className="text-[11px] text-zinc-400">
-          {career.drivers.length} piloti · {career.staff.length} tecnici
+        <span className="text-[11px] text-zinc-300 font-mono-tabular">
+          Centro Scouting Lv.{scoutingLevel} ({scoutingDurationDays}g · {activeMissionsCount}/{activeSlotsMax} attivi)
         </span>
       }
     >
@@ -128,7 +197,7 @@ export default function ScoutingSection({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Cerca per nome, nazionalità o specialità..."
+              placeholder="Cerca per nome, #numero o nazionalità..."
               className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-white focus:outline-none focus:border-rose-500"
             />
           </div>
@@ -150,6 +219,86 @@ export default function ScoutingSection({
           </div>
         </div>
 
+        {/* Progressive Scouting Queue Strip (Active Parallel Slots + Unlimited Queue) */}
+        <div className="shrink-0 bg-zinc-950/85 border border-white/10 rounded-xl px-3 py-2 flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-2 text-zinc-200 font-semibold">
+              <Eye className="w-3.5 h-3.5 text-amber-400" />
+              <span>Missioni di Osservazione</span>
+              <span className="text-zinc-400 font-normal">
+                · Slot attivi:{' '}
+                <strong className="text-amber-300 font-mono-tabular">
+                  {activeMissionsCount}/{activeSlotsMax}
+                </strong>
+                {queuedMissionsCount > 0 && (
+                  <>
+                    {' '}
+                    · In coda automatica:{' '}
+                    <strong className="text-sky-300 font-mono-tabular">{queuedMissionsCount}</strong>
+                  </>
+                )}
+              </span>
+            </div>
+            <span className="text-[10px] text-zinc-400 font-mono-tabular">
+              Durata: {scoutingDurationDays} giorni/report (coda illimitata · Centro Scouting Lv.{scoutingLevel})
+            </span>
+          </div>
+
+          {scoutingQueue.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 panel-scroll">
+              {scoutingQueue.map((mission, idx) => {
+                const isActive = idx < activeSlotsMax;
+                const queuePos = idx - activeSlotsMax + 1;
+                const targetName =
+                  mission.targetKind === 'DRIVER'
+                    ? career.drivers.find((d) => d.id === mission.targetId)?.name ?? 'Pilota'
+                    : career.staff.find((s) => s.id === mission.targetId)?.name ?? 'Tecnico';
+                const pctDone = Math.max(
+                  10,
+                  Math.min(100, Math.round(((mission.daysTotal - mission.daysLeft) / Math.max(1, mission.daysTotal)) * 100))
+                );
+
+                return (
+                  <div
+                    key={mission.id}
+                    className={`shrink-0 px-2.5 py-1.5 rounded-lg border flex items-center gap-2 text-[11px] ${
+                      isActive
+                        ? 'bg-amber-950/35 border-amber-400/50 text-amber-100'
+                        : 'bg-zinc-900/90 border-white/10 text-zinc-300'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold truncate max-w-[155px]">{targetName}</div>
+                      <div className="flex items-center gap-1.5 text-[10px] font-mono-tabular mt-0.5">
+                        {isActive ? (
+                          <>
+                            <span className="text-amber-300">In corso: -{mission.daysLeft}g</span>
+                            <span className="w-12 h-1 rounded-full bg-zinc-800 overflow-hidden inline-block">
+                              <span
+                                className="block h-full bg-amber-400 rounded-full"
+                                style={{ width: `${pctDone}%` }}
+                              />
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-sky-300">In coda (#{queuePos})</span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      title="Annulla missione"
+                      onClick={() => onCancelScout(mission.id)}
+                      className="text-zinc-400 hover:text-rose-400 cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         {/* Scouting Table */}
         <div className="flex-1 min-h-0 bg-zinc-950/85 border border-white/10 rounded-2xl overflow-hidden flex flex-col">
           <div className="flex-1 min-h-0 panel-scroll overflow-y-auto">
@@ -161,7 +310,7 @@ export default function ScoutingSection({
                     <th className="py-2.5 px-3">Serie</th>
                     <th className="py-2.5 px-3">Squadra</th>
                     <th className="py-2.5 px-3 text-center">Età</th>
-                    <th className="py-2.5 px-3">Stelle (5.0★)</th>
+                    <th className="py-2.5 px-3">Attuale & Potenziale (★)</th>
                     <th className="py-2.5 px-3 text-right">Media</th>
                     <th className="py-2.5 px-3 text-right">Ingaggio/GP</th>
                     <th className="py-2.5 px-3 text-right">Azioni</th>
@@ -173,6 +322,7 @@ export default function ScoutingSection({
                     const ovr = getDriverOverall(d);
                     const stars = getDriverStars(d);
                     const potStars = getDriverPotentialStars(d);
+                    const isProdigy = d.scouted && d.age <= 22 && potStars >= 4.5;
                     return (
                       <tr
                         key={d.id}
@@ -191,7 +341,19 @@ export default function ScoutingSection({
                               size="sm"
                             />
                             <div>
-                              <div className="font-semibold text-white">{d.name}</div>
+                              <div className="font-semibold text-white flex items-center gap-1.5">
+                                {d.raceNumber != null && (
+                                  <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded bg-zinc-900 border border-white/10 text-zinc-300">
+                                    #{d.raceNumber}
+                                  </span>
+                                )}
+                                <span>{d.name}</span>
+                                {isProdigy && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300">
+                                    Prodigio 5.0★
+                                  </span>
+                                )}
+                              </div>
                               <div className="text-[11px] text-zinc-400">
                                 {d.nationality} · {d.traits.join(', ')}
                               </div>
@@ -204,13 +366,20 @@ export default function ScoutingSection({
                           {d.age}
                         </td>
                         <td className="py-2 px-3">
-                          <StarRating
-                            rating={stars}
-                            potentialRating={potStars}
-                            obscured={!d.scouted}
-                            size="xs"
-                            showValue
-                          />
+                          <div className="flex items-center gap-2">
+                            <StarRating
+                              rating={stars}
+                              potentialRating={potStars}
+                              obscured={!d.scouted}
+                              size="xs"
+                              showValue
+                            />
+                            {d.scouted && (
+                              <span className="text-[10px] font-mono-tabular text-sky-300 font-semibold">
+                                Pot. {potStars.toFixed(1)}★
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-2 px-3 text-right font-mono-tabular font-bold text-white">
                           {d.scouted ? `${ovr}/20` : '? / 20'}
@@ -229,15 +398,7 @@ export default function ScoutingSection({
                             >
                               Scheda
                             </button>
-                            {!d.scouted && (
-                              <button
-                                onClick={() => onScoutDriver(d.id)}
-                                className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] flex items-center gap-1 cursor-pointer"
-                              >
-                                <Eye className="w-3 h-3" />
-                                Osserva
-                              </button>
-                            )}
+                            {!d.scouted && renderScoutStatusButton('DRIVER', d.id, true)}
                             <button
                               onClick={() => setHireDriverTarget(d)}
                               className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
@@ -314,15 +475,7 @@ export default function ScoutingSection({
                         </td>
                         <td className="py-2 px-3 text-right">
                           <div className="inline-flex items-center gap-1.5">
-                            {!s.scouted && (
-                              <button
-                                onClick={() => onScoutStaff(s.id)}
-                                className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] flex items-center gap-1 cursor-pointer"
-                              >
-                                <Eye className="w-3 h-3" />
-                                Osserva
-                              </button>
-                            )}
+                            {!s.scouted && renderScoutStatusButton('STAFF', s.id, true)}
                             <button
                               onClick={() => setHireStaffTarget(s)}
                               className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
@@ -365,12 +518,13 @@ export default function ScoutingSection({
                     />
                     <div className="min-w-0">
                       <div className="text-[11px] text-orange-400 font-semibold">
+                        {detailDriver.raceNumber != null ? `#${detailDriver.raceNumber} · ` : ''}
                         {detailDriver.tierOrigin} · {tm?.name ?? 'Svincolato'} · Età {detailDriver.age}
                       </div>
                       <h3 className="font-display text-2xl font-bold text-white truncate">
                         {detailDriver.name}
                       </h3>
-                      <div className="flex items-center gap-3 mt-1">
+                      <div className="flex items-center gap-3 mt-1 flex-wrap">
                         <StarRating
                           rating={stars}
                           potentialRating={potStars}
@@ -378,10 +532,10 @@ export default function ScoutingSection({
                           size="sm"
                           showValue
                         />
-                        <span className="text-xs font-mono-tabular text-zinc-400">
+                        <span className="text-xs font-mono-tabular text-sky-300 font-semibold">
                           {detailDriver.scouted
-                            ? `Media ${ovr}/20 · Pot. ${potStars.toFixed(1)}★`
-                            : 'Non osservato'}
+                            ? `Attuale ${stars.toFixed(1)}★ · Potenziale ${potStars.toFixed(1)}★ · Media ${ovr}/20`
+                            : 'Statistiche nascoste — avvia osservazione'}
                         </span>
                       </div>
                     </div>
@@ -440,15 +594,7 @@ export default function ScoutingSection({
                     Tratti: <span className="text-zinc-200">{detailDriver.traits.join(', ')}</span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    {!detailDriver.scouted && (
-                      <button
-                        onClick={() => onScoutDriver(detailDriver.id)}
-                        className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        Osserva Ora
-                      </button>
-                    )}
+                    {!detailDriver.scouted && renderScoutStatusButton('DRIVER', detailDriver.id)}
                     <button
                       onClick={() => {
                         setHireDriverTarget(detailDriver);

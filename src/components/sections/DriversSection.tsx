@@ -139,6 +139,7 @@ export default function DriversSection({
                       />
                       <div className="min-w-0">
                         <div className="text-[10px] font-semibold text-orange-400">
+                          {d.raceNumber ? `#${d.raceNumber} · ` : ''}
                           {roleLabel} · {d.nationality} · {d.age}a
                         </div>
                         <div className="text-sm font-bold text-white truncate mt-0.5">{d.name}</div>
@@ -189,16 +190,16 @@ export default function DriversSection({
                       </div>
                     )}
 
-                  {/* 5.0★ Half-Star Rating + Potential */}
-                  <div className="flex items-center justify-between bg-zinc-950/70 rounded-lg px-2 py-1 border border-white/5">
+                  {/* 5.0★ Half-Star Rating + Max Potential */}
+                  <div className="flex items-center justify-between gap-2 bg-zinc-950/70 rounded-lg px-2 py-1 border border-white/5">
                     <StarRating
                       rating={getDriverStars(d)}
                       potentialRating={getDriverPotentialStars(d)}
                       size="xs"
                       showValue
                     />
-                    <span className="text-[10px] font-mono-tabular text-zinc-400">
-                      Pot. {getDriverPotentialStars(d).toFixed(1)}★
+                    <span className="text-[10px] font-mono-tabular text-sky-300 font-semibold">
+                      Att. {getDriverStars(d).toFixed(1)}★ · Pot. {getDriverPotentialStars(d).toFixed(1)}★
                     </span>
                   </div>
 
@@ -338,13 +339,16 @@ export default function DriversSection({
                     <p className="text-xs text-zinc-400">
                       Commerciabilità {selected.marketability}% · Podi {selected.careerPodiums}
                     </p>
-                    <div className="mt-1">
+                    <div className="mt-1 flex items-center gap-2 flex-wrap">
                       <StarRating
                         rating={getDriverStars(selected)}
                         potentialRating={getDriverPotentialStars(selected)}
                         size="sm"
                         showValue
                       />
+                      <span className="text-[11px] font-mono-tabular text-sky-300 font-semibold">
+                        Pot. {getDriverPotentialStars(selected).toFixed(1)}★
+                      </span>
                     </div>
                   </div>
                 </div>

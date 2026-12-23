@@ -519,6 +519,35 @@ const STAFF_TRAITS = [
   'Gestione Gomme Morbide',
 ];
 
+const REAL_F1_RACE_NUMBERS: Record<string, number> = {
+  'Charles Leclerc': 16,
+  'Lewis Hamilton': 44,
+  'Max Verstappen': 1,
+  'Liam Lawson': 30,
+  'George Russell': 63,
+  'Kimi Antonelli': 12,
+  'Lando Norris': 4,
+  'Oscar Piastri': 81,
+  'Fernando Alonso': 14,
+  'Lance Stroll': 18,
+  'Pierre Gasly': 10,
+  'Jack Doohan': 7,
+  'Carlos Sainz': 55,
+  'Alexander Albon': 23,
+  'Yuki Tsunoda': 22,
+  'Isack Hadjar': 6,
+  'Esteban Ocon': 31,
+  'Oliver Bearman': 87,
+  'Nico Hülkenberg': 27,
+  'Gabriel Bortoleto': 5,
+};
+
+export function pickDriverRaceNumber(name: string, index: number): number {
+  if (REAL_F1_RACE_NUMBERS[name] !== undefined) return REAL_F1_RACE_NUMBERS[name];
+  const candidate = 2 + ((index * 13 + 7) % 97);
+  return candidate === 1 ? 99 : candidate;
+}
+
 function clampAttr(v: number): number {
   return Math.max(1, Math.min(20, Math.round(v)));
 }
@@ -574,7 +603,12 @@ export function createInitialDrivers(playerTeamId: string): Driver[] {
       const [name, nat, age] = DRIVER_NAMES_POOL[idx];
       const slotMod = slot === 1 ? 1 : 0;
       const base = tierBase + teamOffset + slotMod;
-      const variance = (offset: number) => clampAttr(base + ((idx * 7 + offset) % 5) - 2);
+      const isTopWmc = team.tier === SeriesTier.WMC && (tIdx < 4) && (slot === 1 || name === 'Lewis Hamilton' || name === 'Oscar Piastri');
+      const finalBase = isTopWmc ? Math.max(base, 18) : base;
+      const variance = (offset: number) => clampAttr(finalBase + ((idx * 7 + offset) % 5) - 2);
+      const potVal = isTopWmc
+        ? 19 + (idx % 2) // 19-20 -> 5.0★ potential for top WMC stars
+        : clampAttr(finalBase + (age <= 21 ? 5 : age < 25 ? 4 : 1));
 
       drivers.push({
         id: `drv_${idx + 1}`,
@@ -585,6 +619,7 @@ export function createInitialDrivers(playerTeamId: string): Driver[] {
         teamId: team.id,
         role: slot === 1 ? 'STARTER_1' : 'STARTER_2',
         tierOrigin: team.tier,
+        raceNumber: pickDriverRaceNumber(name, idx),
         attributes: {
           frenata: variance(1),
           curva: variance(2),
@@ -596,10 +631,10 @@ export function createInitialDrivers(playerTeamId: string): Driver[] {
           formaFisica: variance(8),
           feedback: variance(9),
         },
-        potential: clampAttr(base + (age < 24 ? 4 : 1)),
+        potential: potVal,
         morale: 75 + ((idx * 3) % 18),
-        marketability: Math.min(98, Math.max(25, base * 4 + (idx % 12))),
-        salaryPerRace: Math.round((tierEcon.driverSalaryBase + base * tierEcon.driverSalaryStep) / 1000) * 1000,
+        marketability: Math.min(98, Math.max(25, finalBase * 4 + (idx % 12))),
+        salaryPerRace: Math.round((tierEcon.driverSalaryBase + finalBase * tierEcon.driverSalaryStep) / 1000) * 1000,
         contractRacesLeft: 8 + (idx % 12),
         traits: [TRAITS_POOL[idx % TRAITS_POOL.length]],
         seasonPoints: 0,
@@ -629,6 +664,7 @@ export function createInitialDrivers(playerTeamId: string): Driver[] {
       teamId: isPlayerReserve ? playerTeamId : null,
       role: isPlayerReserve ? 'RESERVE' : 'FREE_AGENT',
       tierOrigin,
+      raceNumber: pickDriverRaceNumber(name, idx),
       attributes: {
         frenata: variance(1),
         curva: variance(2),
@@ -640,7 +676,7 @@ export function createInitialDrivers(playerTeamId: string): Driver[] {
         formaFisica: variance(8),
         feedback: variance(9),
       },
-      potential: clampAttr(base + 5),
+      potential: clampAttr(base + (age <= 21 ? 7 : 5)),
       morale: 80,
       marketability: 58 + (i % 25),
       salaryPerRace: isPlayerReserve
@@ -656,7 +692,7 @@ export function createInitialDrivers(playerTeamId: string): Driver[] {
     idx++;
   }
 
-  // Append 28 extra scoutable talents, free agents & cross-category prospects
+  // Append 96 extra scoutable international talents, free agents & generational prodigies (total 168 drivers!)
   const extraDrivers = createExtraScoutDrivers();
   drivers.push(...extraDrivers);
 
@@ -665,42 +701,119 @@ export function createInitialDrivers(playerTeamId: string): Driver[] {
 
 const EXTRA_SCOUT_DRIVER_SEEDS: Array<[string, string, number, SeriesTier, number, number]> = [
   // [Name, Nationality, Age, TierOrigin, BaseAttr (1-20), Potential (1-20)]
-  ['Andrea Kimi Valenti', 'ITA', 18, SeriesTier.APSC, 12, 19],
-  ['Oliver Bearman-Kerr', 'GBR', 19, SeriesTier.WMC, 14, 18],
-  ['Gabriele Minì-Costa', 'ITA', 19, SeriesTier.APSC, 12, 18],
+  // Original 28 prospects & free agents
+  ['Andrea Kimi Valenti', 'ITA', 18, SeriesTier.APSC, 11, 20],
+  ['Oliver Bearman-Kerr', 'GBR', 19, SeriesTier.WMC, 14, 19],
+  ['Gabriele Minì-Costa', 'ITA', 19, SeriesTier.APSC, 12, 19],
   ['Zane Maloney-Reid', 'BRB', 21, SeriesTier.APSC, 12, 16],
   ['Kush Maini-Patel', 'IND', 23, SeriesTier.APSC, 13, 16],
   ['Victor Martins-Loir', 'FRA', 22, SeriesTier.WMC, 14, 17],
-  ['Isack Hadjar-Nour', 'FRA', 19, SeriesTier.APSC, 13, 18],
-  ['Paul Aron-Tamm', 'EST', 20, SeriesTier.APSC, 12, 17],
+  ['Isack Hadjar-Nour', 'FRA', 19, SeriesTier.APSC, 12, 19],
+  ['Paul Aron-Tamm', 'EST', 20, SeriesTier.APSC, 12, 18],
   ['Dennis Hauger-Sol', 'NOR', 21, SeriesTier.APSC, 12, 16],
   ['Jak Crawford-Lane', 'USA', 19, SeriesTier.APSC, 11, 17],
   ['Enzo Fittipaldi-Rios', 'BRA', 22, SeriesTier.APSC, 12, 15],
   ['Jehan Daruvala-Shah', 'IND', 25, SeriesTier.WMC, 14, 15],
-  ['Théo Pourchaire-Malo', 'FRA', 20, SeriesTier.WMC, 15, 18],
+  ['Théo Pourchaire-Malo', 'FRA', 20, SeriesTier.WMC, 15, 19],
   ['Felipe Drugovich-Neri', 'BRA', 23, SeriesTier.WMC, 15, 17],
   ['Liam Lawson-Blake', 'NZL', 22, SeriesTier.WMC, 15, 18],
   ['Ayumu Iwasa-Kato', 'JPN', 22, SeriesTier.APSC, 13, 17],
   ['Frederik Vesti-Holm', 'DEN', 22, SeriesTier.APSC, 13, 16],
   ['Jack Doohan-Grant', 'AUS', 21, SeriesTier.WMC, 14, 17],
-  ['Leonardo Fornaroli', 'ITA', 19, SeriesTier.ERS, 10, 17],
+  ['Leonardo Fornaroli', 'ITA', 19, SeriesTier.ERS, 10, 19],
   ['Luke Browning-Hart', 'GBR', 21, SeriesTier.ERS, 10, 16],
-  ['Dino Beganovic-Lind', 'SWE', 20, SeriesTier.ERS, 10, 17],
+  ['Dino Beganovic-Lind', 'SWE', 20, SeriesTier.ERS, 10, 18],
   ['Sami Meguetounif', 'FRA', 19, SeriesTier.ERS, 9, 16],
-  ['Arvid Lindblad-Ford', 'GBR', 17, SeriesTier.ERS, 10, 19],
-  ['Rafael Câmara-Mota', 'BRA', 19, SeriesTier.ERS, 10, 18],
-  ['Tuukka Taponen-Mäki', 'FIN', 18, SeriesTier.ERS, 9, 18],
+  ['Arvid Lindblad-Ford', 'GBR', 17, SeriesTier.ERS, 10, 20],
+  ['Rafael Câmara-Mota', 'BRA', 19, SeriesTier.ERS, 10, 19],
+  ['Tuukka Taponen-Mäki', 'FIN', 18, SeriesTier.ERS, 9, 19],
   ['Sebastian Montoya-Vega', 'COL', 19, SeriesTier.ERS, 10, 16],
-  ['Ugo Ugochukwu-Ndi', 'USA', 17, SeriesTier.ERS, 9, 18],
+  ['Ugo Ugochukwu-Ndi', 'USA', 17, SeriesTier.ERS, 9, 19],
   ['Martinius Stenshorne', 'NOR', 18, SeriesTier.ERS, 9, 17],
+  // 68 Additional International Free Agents & Generational Prodigies (16..34 yo)
+  ['Matteo De Angelis', 'ITA', 17, SeriesTier.ERS, 9, 20],
+  ['Freddie Slater-Cole', 'GBR', 16, SeriesTier.ERS, 8, 20],
+  ['Kean Nakamura-Berta', 'JPN', 17, SeriesTier.ERS, 9, 19],
+  ['Alex Dunne-Byrne', 'IRL', 18, SeriesTier.APSC, 11, 19],
+  ['Nikola Tsolov-Vanev', 'BUL', 18, SeriesTier.ERS, 10, 18],
+  ['Noah Strømsted', 'DEN', 17, SeriesTier.ERS, 9, 18],
+  ['Brando Badoer-Sartori', 'ITA', 18, SeriesTier.ERS, 10, 17],
+  ['Rashid Al Dhaheri', 'UAE', 16, SeriesTier.ERS, 8, 19],
+  ['Enzo Deligny-Morel', 'FRA', 17, SeriesTier.ERS, 9, 18],
+  ['Akshay Bohra-Rao', 'IND', 17, SeriesTier.ERS, 8, 17],
+  ['Maciej Gładysz', 'POL', 16, SeriesTier.ERS, 8, 18],
+  ['Mattia Colnaghi', 'ITA', 17, SeriesTier.ERS, 9, 19],
+  ['Théophile Naël-Perrin', 'FRA', 17, SeriesTier.ERS, 9, 17],
+  ['James Wharton-Bell', 'AUS', 18, SeriesTier.ERS, 10, 17],
+  ['Tymek Kucharczyk', 'POL', 18, SeriesTier.APSC, 11, 17],
+  ['Christian Ho-Tan', 'SGP', 18, SeriesTier.ERS, 10, 18],
+  ['Mari Boya-Navarro', 'ESP', 20, SeriesTier.APSC, 12, 16],
+  ['Noel León-Salazar', 'MEX', 20, SeriesTier.APSC, 12, 17],
+  ['Laurens Van Hoepen', 'NED', 19, SeriesTier.ERS, 10, 17],
+  ['Callum Voisin-Clarke', 'GBR', 18, SeriesTier.ERS, 10, 16],
+  ['Pepe Martí-Soler', 'ESP', 19, SeriesTier.APSC, 12, 18],
+  ['Taylor Barnard-Kent', 'GBR', 20, SeriesTier.APSC, 13, 18],
+  ['Franco Colapinto-Paz', 'ARG', 21, SeriesTier.WMC, 15, 19],
+  ['Richard Verschoor-Bos', 'NED', 24, SeriesTier.APSC, 13, 15],
+  ['Ritomo Miyata-Arai', 'JPN', 25, SeriesTier.APSC, 14, 16],
+  ['Valtteri Mäkelä-Virt', 'FIN', 33, SeriesTier.WMC, 16, 16],
+  ['Kevin Magnussen-Dahl', 'DEN', 32, SeriesTier.WMC, 15, 16],
+  ['Daniel Ricciardo-Bell', 'AUS', 34, SeriesTier.WMC, 15, 16],
+  ['Sergio Pérez-Ibarra', 'MEX', 34, SeriesTier.WMC, 16, 16],
+  ['Mick Schumacher-Kern', 'GER', 25, SeriesTier.WMC, 14, 16],
+  ['Guanyu Zhou-Cheng', 'CHN', 25, SeriesTier.WMC, 14, 15],
+  ['Logan Sargeant-Price', 'USA', 24, SeriesTier.APSC, 13, 15],
+  ['Nyck De Vries-Kroon', 'NED', 29, SeriesTier.WMC, 14, 15],
+  ['Stoffel Vandoorne-Vos', 'BEL', 32, SeriesTier.WMC, 15, 16],
+  ['Antonio Giovinazzi-Re', 'ITA', 30, SeriesTier.WMC, 15, 16],
+  ['Pato O’Ward-Cruz', 'MEX', 25, SeriesTier.WMC, 16, 18],
+  ['Alex Palou-Vidal', 'ESP', 27, SeriesTier.WMC, 17, 19],
+  ['Colton Herta-Brooks', 'USA', 24, SeriesTier.WMC, 15, 18],
+  ['Scott McLaughlin-Rae', 'NZL', 31, SeriesTier.WMC, 15, 16],
+  ['Kyle Kirkwood-Vance', 'USA', 26, SeriesTier.APSC, 14, 16],
+  ['Christian Lundgaard', 'DEN', 23, SeriesTier.WMC, 14, 17],
+  ['Marcus Armstrong-Lee', 'NZL', 24, SeriesTier.APSC, 13, 16],
+  ['Callum Ilott-Marsh', 'GBR', 26, SeriesTier.APSC, 14, 16],
+  ['Robert Shwartzman-Levy', 'ISR', 25, SeriesTier.WMC, 15, 17],
+  ['Sho Tsuboi-Tanaka', 'JPN', 29, SeriesTier.APSC, 14, 15],
+  ['Tadasuke Makino-Ota', 'JPN', 27, SeriesTier.APSC, 13, 15],
+  ['Tomoki Nojiri-Sato', 'JPN', 34, SeriesTier.APSC, 15, 15],
+  ['Sacha Fenestraz-Luc', 'FRA', 25, SeriesTier.APSC, 13, 16],
+  ['Jake Dennis-Ward', 'GBR', 29, SeriesTier.WMC, 15, 16],
+  ['Nick Cassidy-Shaw', 'NZL', 30, SeriesTier.WMC, 16, 17],
+  ['Mitch Evans-Turner', 'NZL', 30, SeriesTier.WMC, 16, 17],
+  ['Pascal Wehrlein-Beck', 'GER', 30, SeriesTier.WMC, 15, 16],
+  ['António Félix Da Costa', 'POR', 33, SeriesTier.WMC, 15, 15],
+  ['Sébastien Buemi-Roch', 'SUI', 34, SeriesTier.WMC, 15, 15],
+  ['Robin Frijns-Bakker', 'NED', 33, SeriesTier.APSC, 14, 15],
+  ['Maximilian Günther', 'GER', 27, SeriesTier.APSC, 14, 16],
+  ['Dan Ticktum-Hayes', 'GBR', 25, SeriesTier.APSC, 13, 15],
+  ['Norman Nato-Dupont', 'FRA', 32, SeriesTier.APSC, 13, 14],
+  ['Lorenzo Colombo-Galli', 'ITA', 24, SeriesTier.APSC, 12, 15],
+  ['Alessio Rovera-Nardi', 'ITA', 29, SeriesTier.APSC, 14, 15],
+  ['Nico Müller-Keller', 'SUI', 32, SeriesTier.WMC, 14, 15],
+  ['Roman Staněk-Novák', 'CZE', 20, SeriesTier.APSC, 11, 16],
+  ['Amaury Cordeel-De Smet', 'BEL', 22, SeriesTier.ERS, 10, 14],
+  ['Rafael Villagómez', 'MEX', 23, SeriesTier.ERS, 10, 14],
+  ['Jüri Vips-Kask', 'EST', 24, SeriesTier.APSC, 14, 16],
+  ['David Beckmann-Krug', 'GER', 24, SeriesTier.ERS, 11, 14],
+  ['Niko Kari-Laine', 'FIN', 25, SeriesTier.ERS, 11, 14],
+  ['Sheldon Van Der Linde', 'RSA', 25, SeriesTier.APSC, 14, 16],
 ];
 
 export function createExtraScoutDrivers(): Driver[] {
   return EXTRA_SCOUT_DRIVER_SEEDS.map(([name, nat, age, tierOrigin, base, pot], i) => {
     const tierEcon = getTierEconomyScale(tierOrigin);
-    // Keep all 9 attributes coherent with target base/star rating (e.g. 4.5★ -> 16-19)
+    // Keep all 9 attributes coherent with target base/star rating (e.g. 2.0★..4.5★)
     const spread = (offset: number) =>
       clampAttr(base + (((i * 7 + offset * 3) % 4) - 1));
+    const secondaryTrait = i % 3 === 0 ? TRAITS_POOL[(i * 5 + 3) % TRAITS_POOL.length] : null;
+    const primaryTrait = TRAITS_POOL[(i * 3 + 1) % TRAITS_POOL.length];
+    const traits =
+      secondaryTrait && secondaryTrait !== primaryTrait
+        ? [primaryTrait, secondaryTrait]
+        : [primaryTrait];
+
     return {
       id: `drv_scout_${i + 1}`,
       name,
@@ -710,6 +823,7 @@ export function createExtraScoutDrivers(): Driver[] {
       teamId: null,
       role: 'FREE_AGENT',
       tierOrigin,
+      raceNumber: pickDriverRaceNumber(name, 80 + i),
       attributes: {
         frenata: spread(1),
         curva: spread(2),
@@ -722,19 +836,144 @@ export function createExtraScoutDrivers(): Driver[] {
         feedback: spread(9),
       },
       potential: clampAttr(pot),
-      morale: 82 + (i % 12),
-      marketability: 48 + (i % 38),
+      morale: 80 + (i % 15),
+      marketability: 42 + (i % 45),
       salaryPerRace:
         Math.round((tierEcon.driverSalaryBase + base * tierEcon.driverSalaryStep * 0.72) / 1000) *
         1000,
       contractRacesLeft: 0,
-      traits: [TRAITS_POOL[(i * 3 + 1) % TRAITS_POOL.length]],
+      traits,
       seasonPoints: 0,
-      careerWins: i < 6 ? 1 : 0,
-      careerPodiums: i % 4,
-      scouted: i % 5 === 0, // Most start unscouted so player can actively scout them
+      careerWins: base >= 15 ? 1 + (i % 4) : i < 6 ? 1 : 0,
+      careerPodiums: base >= 15 ? 3 + (i % 7) : i % 4,
+      scouted: i % 8 === 0, // Most start unscouted so player actively uses Scouting
     };
   });
+}
+
+const ROOKIE_FIRST_NAMES: Record<string, string[]> = {
+  ITA: ['Lorenzo', 'Filippo', 'Edoardo', 'Niccolò', 'Tommaso', 'Alessandro', 'Federico', 'Matteo'],
+  GBR: ['Callum', 'archie', 'Theo', 'Seb', 'Harvey', 'Alfie', 'Jenson', 'Maximus'],
+  FRA: ['Léo', 'Arthur', 'Clément', 'Théo', 'Raphaël', 'Bastien', 'Enzo', 'Gabriel'],
+  ESP: ['Adrián', 'Hugo', 'Álex', 'Marcos', 'Pablo', 'Iván', 'Bruno', 'Óscar'],
+  GER: ['Jonas', 'Lukas', 'Niklas', 'Moritz', 'Tim', 'Tobias', 'Felix', 'Leon'],
+  NED: ['Tijmen', 'Sven', 'Bram', 'Koen', 'Daan', 'Stijn', 'Jesse', 'Thijs'],
+  BRA: ['Lucas', 'Pedro', 'Matheus', 'Gabriel', 'Caio', 'João', 'Vinícius', 'Henrique'],
+  JPN: ['Ren', 'Haruto', 'Sora', 'Kaito', 'Yuto', 'Riku', 'Hayato', 'Shun'],
+  FIN: ['Kalle', 'Onni', 'Eemil', 'Aaro', 'Mikko', 'Juho', 'Lenni', 'Aleksi'],
+  USA: ['Carter', 'Mason', 'Logan', 'Hunter', 'Blake', 'Wyatt', 'Dylan', 'Owen'],
+  AUS: ['Lachlan', 'Cooper', 'Flynn', 'Brodie', 'Liam', 'Jett', 'Xavier', 'Noah'],
+  SWE: ['Oskar', 'Albin', 'Viktor', 'Elias', 'Hugo', 'Emil', 'Filip', 'Isak'],
+};
+
+const ROOKIE_LAST_NAMES: Record<string, string[]> = {
+  ITA: ['Ferraro', 'Lombardo', 'Conti', 'Barone', 'Pellegrini', 'Ruggiero', 'Catania', 'Marino'],
+  GBR: ['Fletcher', 'Dawson', 'harper', 'Thornton', 'Barker', 'Bennett', 'Hughes', 'Sterling'],
+  FRA: ['Lacroix', 'Chevalier', 'Mercier', 'Fontaine', 'Rousseau', 'Gauthier', 'Fournier', 'Masson'],
+  ESP: ['Serrano', 'Molina', 'Delgado', 'Herrera', 'Domínguez', 'Cano', 'Blanco', 'Vega'],
+  GER: ['Hartmann', 'Bauer', 'Krämer', 'Vogt', 'Schäfer', 'Werner', 'Zimmer', 'Albrecht'],
+  NED: ['De Groot', 'Van Dam', 'Koster', 'Vermeer', 'Meijer', 'Hendriks', 'Smit', 'Visser'],
+  BRA: ['Oliveira', 'Cardoso', 'Pereira', 'Carvalho', 'Barbosa', 'Nascimento', 'Costa', 'Teixeira'],
+  JPN: ['Takahashi', 'Watanabe', 'Yamamoto', 'Kobayashi', 'Saito', 'Matsumoto', 'Inoue', 'Shimizu'],
+  FIN: ['Korhonen', 'Nieminen', 'Heikkinen', 'Koskinen', 'Järvinen', 'Hämäläinen', 'Rantanen', 'Toivonen'],
+  USA: ['Mercer', 'Walker', 'Callahan', 'Parker', 'griffin', 'Prescott', 'Bennett', 'Monroe'],
+  AUS: ['Mitchell', 'thompson', 'Campbell', 'murray', 'Kelly', 'Henderson', 'Patterson', 'Reid'],
+  SWE: ['Lindqvist', 'Söderberg', 'Ekström', 'Nyström', 'Engström', 'Holmgren', 'Lundqvist', 'Forsberg'],
+};
+
+export function generateSeasonalRookieDrivers(
+  season: number,
+  existingDrivers: Driver[],
+  count: number
+): Driver[] {
+  const existingNames = new Set(existingDrivers.map((d) => d.name.toLowerCase()));
+  const usedNums = new Set(existingDrivers.map((d) => d.raceNumber).filter((n): n is number => typeof n === 'number'));
+  const nats = Object.keys(ROOKIE_FIRST_NAMES);
+  const rookies: Driver[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const nat = nats[(season * 5 + i * 3) % nats.length];
+    const fPool = ROOKIE_FIRST_NAMES[nat];
+    const lPool = ROOKIE_LAST_NAMES[nat];
+
+    let fullName = '';
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const f = fPool[(i + attempt + season * 2) % fPool.length];
+      const l = lPool[(i * 3 + attempt + season) % lPool.length];
+      const cleanF = f.charAt(0).toUpperCase() + f.slice(1);
+      const cleanL = l.charAt(0).toUpperCase() + l.slice(1);
+      const candidate = `${cleanF} ${cleanL}`;
+      if (!existingNames.has(candidate.toLowerCase())) {
+        fullName = candidate;
+        existingNames.add(candidate.toLowerCase());
+        break;
+      }
+    }
+    if (!fullName) {
+      fullName = `Marco Rossi-${season}${i}`;
+    }
+
+    const age = 16 + ((i * 2 + season) % 5); // 16..20 years old
+    const tierOrigin = i % 3 === 0 ? SeriesTier.APSC : SeriesTier.ERS;
+    const tierEcon = getTierEconomyScale(tierOrigin);
+    // Guarantee 2–3 generational 4.5★–5.0★ potential prodigies per annual rookie class
+    const isProdigy = i < 3;
+    const base = isProdigy ? 9 + (i % 3) : 7 + (i % 4); // 2.0★..3.0★ current
+    const pot = isProdigy ? 19 + (i % 2) : clampAttr(base + 5 + (i % 4));
+
+    let raceNumber = 2 + ((season * 17 + i * 11) % 97);
+    for (let k = 0; k < 98; k++) {
+      const probe = 2 + ((raceNumber + k) % 98);
+      if (!usedNums.has(probe)) {
+        raceNumber = probe;
+        usedNums.add(probe);
+        break;
+      }
+    }
+
+    const spread = (offset: number) =>
+      clampAttr(base + (((i * 5 + offset * 3 + season) % 4) - 1));
+
+    const traitA = TRAITS_POOL[(i * 2 + season) % TRAITS_POOL.length];
+    const traitB = isProdigy ? TRAITS_POOL[(i * 3 + season + 2) % TRAITS_POOL.length] : null;
+    const traits = traitB && traitB !== traitA ? [traitA, traitB] : [traitA];
+
+    rookies.push({
+      id: `drv_rookie_s${season}_${i + 1}_${Date.now().toString().slice(-4)}`,
+      name: fullName,
+      shortName: makeShortName(fullName),
+      nationality: nat,
+      age,
+      teamId: null,
+      role: 'FREE_AGENT',
+      tierOrigin,
+      raceNumber,
+      attributes: {
+        frenata: spread(1),
+        curva: spread(2),
+        rettilineo: spread(3),
+        sorpasso: spread(4),
+        difesa: spread(5),
+        costanza: spread(6),
+        adattabilita: spread(7),
+        formaFisica: clampAttr(base + 2),
+        feedback: spread(9),
+      },
+      potential: pot,
+      morale: 85,
+      marketability: isProdigy ? 56 + (i * 5) : 34 + (i % 28),
+      salaryPerRace:
+        Math.round((tierEcon.driverSalaryBase + base * tierEcon.driverSalaryStep * 0.65) / 1000) * 1000,
+      contractRacesLeft: 0,
+      traits,
+      seasonPoints: 0,
+      careerWins: 0,
+      careerPodiums: 0,
+      scouted: false,
+    });
+  }
+
+  return rookies;
 }
 
 export function createInitialStaff(playerTeamId: string): StaffMember[] {
@@ -994,7 +1233,22 @@ export function createInitialBuildings(tier: SeriesTier): HQBuilding[] {
       bonusSummary: `Genera ricavi extra garantiti ad ogni GP (scala per categoria)`,
       mapCoords: { x: 76, y: 43 },
     },
+    createCentroScoutingBuilding(),
   ];
+}
+
+export function createCentroScoutingBuilding(): HQBuilding {
+  return {
+    id: 'centroScouting',
+    name: 'Centro Scouting',
+    level: 1,
+    maxLevel: 5,
+    upgradingDaysLeft: 0,
+    upkeepPerRace: 0,
+    upgradeCosts: [...HQ_UPGRADE_COSTS] as [number, number, number, number],
+    bonusSummary: 'Riduce durata osservazione piloti (8g → 4g) e aumenta slot attivi simultanei',
+    mapCoords: { x: 52, y: 76 },
+  };
 }
 
 export const SPONSOR_POOL: SponsorOffer[] = createSponsorPoolForTier(SeriesTier.ERS);
@@ -1212,6 +1466,7 @@ export function createNewCareer(
     calendars,
     circuits: CIRCUITS,
     activeRaceWeekend: null,
+    scoutingQueue: [],
     seasonLedger: createEmptyLedger(),
     lastRaceLedger: null,
     lastRaceSummary: null,

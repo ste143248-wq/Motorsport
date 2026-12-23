@@ -81,6 +81,13 @@ const BUILDING_LEVEL_BONUSES: Record<HQBuildingId, [string, string, string, stri
     'Ricavi Tour Box x4 ad ogni Gran Premio',
     'Esperienza VIP esclusiva · ricavi massimi/GP',
   ],
+  centroScouting: [
+    'Osservazioni in 8 giorni · 2 slot attivi in parallelo',
+    'Osservazioni ridotte a 7 giorni · 2 slot attivi',
+    'Osservazioni in 6 giorni · 3 slot attivi in parallelo',
+    'Osservazioni in 5 giorni · 3 slot attivi · analisi rapida',
+    'Osservazioni lampo in 4 giorni · 4 slot attivi in parallelo',
+  ],
 };
 
 export default function HQSection({ career, onUpgradeBuilding, onClose }: HQSectionProps) {
@@ -152,9 +159,9 @@ export default function HQSection({ career, onUpgradeBuilding, onClose }: HQSect
       }
     >
       {!selected ? (
-        /* VISTA 1: Panoramica Completa del Campus (9 Edifici in 3x3 a Schermo Intero) */
+        /* VISTA 1: Panoramica Completa del Campus (10 Edifici in 5x2 a Schermo Intero) */
         <div className="flex-1 min-h-0 p-3 flex flex-col overflow-hidden">
-          <div className="flex-1 min-h-0 grid grid-cols-3 grid-rows-3 gap-3 overflow-hidden">
+          <div className="flex-1 min-h-0 grid grid-cols-2 lg:grid-cols-5 lg:grid-rows-2 gap-3 overflow-y-auto lg:overflow-hidden panel-scroll">
             {career.buildings.map((b) => {
               const isMax = b.level >= b.maxLevel;
               const isUpgrading = b.upgradingDaysLeft > 0;

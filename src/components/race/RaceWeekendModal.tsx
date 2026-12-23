@@ -52,6 +52,7 @@ import {
   createInitialRaceCars,
   estimateFuelTelemetry,
   estimateTireLifeTelemetry,
+  getTireCompoundWearBase,
   RaceSimulationContext,
   SafetyCarType,
 } from '../../utils/raceSimulation';
@@ -71,7 +72,7 @@ import RaceCircuit3D, {
 
 interface RaceWeekendModalProps {
   career: CareerState;
-  onCompleteRace: (results: RaceCarTelemetry[]) => void;
+  onCompleteRace: (results: RaceCarTelemetry[], practiceReserveDriverId?: string | null) => void;
   onAbortToHQ: () => void;
 }
 
@@ -79,6 +80,31 @@ type Phase = 'PRACTICE' | 'QUALIFYING' | 'RACE_3D' | 'PODIUM';
 type QualiStage = 'Q1' | 'Q2' | 'Q3' | 'FINISHED';
 type DriverPanelTab = 'BOX' | 'CONDITION' | 'STRATEGY' | 'SETUP' | null;
 type RaceSpeed = 0 | 1 | 2 | 4 | 12;
+
+interface PreRaceDriverStrategy {
+  compound: TireCompound;
+  fuelLaps: number;
+  paceMode: RaceCarTelemetry['paceMode'];
+  engineMode: RaceCarTelemetry['engineMode'];
+}
+
+const BASE_WEEKEND_TIRE_SETS: Record<TireCompound, number> = {
+  [TireCompound.SOFT]: 5,
+  [TireCompound.MEDIUM]: 3,
+  [TireCompound.HARD]: 2,
+  [TireCompound.INTERMEDIATE]: 3,
+  [TireCompound.WET]: 2,
+};
+
+function createEmptyTireUsage(): Record<TireCompound, number> {
+  return {
+    [TireCompound.SOFT]: 0,
+    [TireCompound.MEDIUM]: 0,
+    [TireCompound.HARD]: 0,
+    [TireCompound.INTERMEDIATE]: 0,
+    [TireCompound.WET]: 0,
+  };
+}
 
 const PRACTICE_DURATION_SEC = 30 * 60; // 30:00
 const QUALI_STAGE_DURATIONS: Record<'Q1' | 'Q2' | 'Q3', number> = {
@@ -348,6 +374,26 @@ export default function RaceWeekendModal({
     lit: 0,
     started: false,
   });
+  const [raceBriefingOpen, setRaceBriefingOpen] = useState(false);
+  const [preRaceStrat1, setPreRaceStrat1] = useState<PreRaceDriverStrategy>(() => ({
+    compound: TireCompound.SOFT,
+    fuelLaps: Math.min(18, Math.max(10, circuit.laps + 1)),
+    paceMode: 'SPINGI',
+    engineMode: 'NORMALE',
+  }));
+  const [preRaceStrat2, setPreRaceStrat2] = useState<PreRaceDriverStrategy>(() => ({
+    compound: TireCompound.MEDIUM,
+    fuelLaps: Math.min(18, Math.max(10, circuit.laps + 1)),
+    paceMode: 'NEUTRO',
+    engineMode: 'NORMALE',
+  }));
+  const qualiSetsUsedRef = useRef<{
+    1: Record<TireCompound, number>;
+    2: Record<TireCompound, number>;
+  }>({
+    1: createEmptyTireUsage(),
+    2: createEmptyTireUsage(),
+  });
 
   // Session Countdown Timer & 3-Stage F1 Qualifying State (Q1 -> Q2 -> Q3)
   const [qualiStage, setQualiStage] = useState<QualiStage>('Q1');
@@ -608,6 +654,10 @@ export default function RaceWeekendModal({
     eliminatedQ1Ref.current = [];
     eliminatedQ2Ref.current = [];
     finalGridOrderRef.current = [];
+    qualiSetsUsedRef.current = {
+      1: createEmptyTireUsage(),
+      2: createEmptyTireUsage(),
+    };
     setQualiStage('Q1');
     setQ1Times({});
     setQ2Times({});
@@ -657,6 +707,11 @@ export default function RaceWeekendModal({
           : wCond === WeatherCondition.LIGHT_RAIN
             ? TireCompound.INTERMEDIATE
             : TireCompound.SOFT;
+      if (car?.isPlayer && car.playerSlot) {
+        const slotKey: 1 | 2 = car.playerSlot === 2 ? 2 : 1;
+        qualiSetsUsedRef.current[slotKey][comp] =
+          (qualiSetsUsedRef.current[slotKey][comp] ?? 0) + 1;
+      }
       next[id] = computePracticeQualiLapTime(
         career,
         id,
@@ -889,6 +944,13 @@ export default function RaceWeekendModal({
   };
 
   const sendCarOutFromBox = (slot: 1 | 2) => {
+    if (phaseRef.current === 'QUALIFYING') {
+      const target = carsRef.current.find((c) => c.isPlayer && c.playerSlot === slot);
+      if (target && !target.eliminatedInStage && qualiStageRef.current !== 'FINISHED') {
+        qualiSetsUsedRef.current[slot][target.nextCompound] =
+          (qualiSetsUsedRef.current[slot][target.nextCompound] ?? 0) + 1;
+      }
+    }
     updatePlayerCar(slot, (c) => {
       if (c.eliminatedInStage || (phaseRef.current === 'QUALIFYING' && qualiStageRef.current === 'FINISHED')) {
         return c;
@@ -927,13 +989,68 @@ export default function RaceWeekendModal({
     }));
   };
 
+  const getRemainingTireSets = (slot: 1 | 2, compound: TireCompound): number => {
+    const used = qualiSetsUsedRef.current[slot]?.[compound] ?? 0;
+    return Math.max(0, (BASE_WEEKEND_TIRE_SETS[compound] ?? 2) - used);
+  };
+
+  const estimateCompoundStintRange = (
+    compound: TireCompound,
+    weather: WeatherCondition
+  ): { min: number; max: number } => {
+    const isWet =
+      weather === WeatherCondition.LIGHT_RAIN || weather === WeatherCondition.HEAVY_RAIN;
+    const baseWearPerLap = Math.max(
+      2.2,
+      6.5 * getTireCompoundWearBase(compound, isWet) * (circuit.keyStats.usuraGomme * 0.3)
+    );
+    const estCenter = Math.round(78 / baseWearPerLap);
+    return {
+      min: Math.max(4, estCenter - 1),
+      max: Math.max(6, estCenter + 1),
+    };
+  };
+
   const startRace3D = () => {
     const weekendForRace =
       qualiStageRef.current === 'FINISHED' && weekendRef.current.qualifyingDone
         ? weekendRef.current
         : simulateFullQualifying();
     const startWeather = weekendForRace.forecast[0];
-    carsRef.current = createInitialRaceCars(career, weekendForRace, qualiCompoundRef.current);
+    const defaultStartFuel = refuelingAllowed
+      ? Math.min(18, Math.max(10, Math.ceil(circuit.laps * 0.65)))
+      : Math.min(18, Math.max(10, circuit.laps + 1));
+    const defaultComp1 =
+      startWeather === WeatherCondition.HEAVY_RAIN
+        ? TireCompound.WET
+        : startWeather === WeatherCondition.LIGHT_RAIN
+          ? TireCompound.INTERMEDIATE
+          : getRemainingTireSets(1, TireCompound.SOFT) > 0
+            ? TireCompound.SOFT
+            : TireCompound.MEDIUM;
+    const defaultComp2 =
+      startWeather === WeatherCondition.HEAVY_RAIN
+        ? TireCompound.WET
+        : startWeather === WeatherCondition.LIGHT_RAIN
+          ? TireCompound.INTERMEDIATE
+          : getRemainingTireSets(2, TireCompound.MEDIUM) > 0
+            ? TireCompound.MEDIUM
+            : TireCompound.SOFT;
+
+    setPreRaceStrat1({
+      compound: defaultComp1,
+      fuelLaps: defaultStartFuel,
+      paceMode: 'SPINGI',
+      engineMode: 'NORMALE',
+    });
+    setPreRaceStrat2({
+      compound: defaultComp2,
+      fuelLaps: defaultStartFuel,
+      paceMode: 'NEUTRO',
+      engineMode: 'NORMALE',
+    });
+
+    carsRef.current = createInitialRaceCars(career, weekendForRace, defaultComp1);
     simCtxRef.current = {
       scType: 'NONE',
       scLapsRemaining: 0,
@@ -954,7 +1071,8 @@ export default function RaceWeekendModal({
     setRaceTimeSec(0);
     setSessionElapsedSec(0);
     setCheckeredFlag(false);
-    setRaceSpeed(1);
+    setRaceSpeed(0);
+    setRaceBriefingOpen(true);
     setCameraMode('MEDIA');
     setActiveFollowSlot(1);
     setP1Panel(null);
@@ -963,6 +1081,24 @@ export default function RaceWeekendModal({
     setSessionChoice(null);
     setStartLights({ lit: 0, started: false });
     setPhase('RACE_3D');
+  };
+
+  const confirmPreRaceStrategy = () => {
+    carsRef.current = carsRef.current.map((c) => {
+      if (!c.isPlayer || !c.playerSlot) return c;
+      const strat = c.playerSlot === 1 ? preRaceStrat1 : preRaceStrat2;
+      return {
+        ...c,
+        compound: strat.compound,
+        nextCompound: strat.compound,
+        fuelLaps: strat.fuelLaps,
+        paceMode: strat.paceMode,
+        engineMode: strat.engineMode,
+      };
+    });
+    setRaceBriefingOpen(false);
+    setHudTick((t) => (t + 1) % 10000);
+    setRaceSpeed(1);
   };
 
   // React HUD snapshot callback invoked by RaceCircuit3D every 500ms (decoupled from 60 FPS WebGL loop)
@@ -1086,7 +1222,7 @@ export default function RaceWeekendModal({
               </h1>
             </div>
             <button
-              onClick={() => onCompleteRace(finalResults)}
+              onClick={() => onCompleteRace(finalResults, weekend.practiceReserveDriverId ?? null)}
               className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold flex items-center gap-2 cursor-pointer"
             >
               <Trophy className="w-4 h-4" />
@@ -1914,8 +2050,8 @@ export default function RaceWeekendModal({
         </div>
       </div>
 
-      {/* Compact F1 5-Light Starting Gantry Overlay (RACE only, after Intro TV fades out) */}
-      {phase === 'RACE_3D' && isCircuitReady && !startLights.started && (
+      {/* Compact F1 5-Light Starting Gantry Overlay (RACE only, after Briefing is confirmed) */}
+      {phase === 'RACE_3D' && isCircuitReady && !startLights.started && !raceBriefingOpen && (
         <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none">
           <div className="bg-[#090b10]/94 border border-white/15 rounded-2xl px-4 py-2 shadow-2xl flex flex-col items-center gap-1.5">
             <div className="flex items-center gap-2.5">
@@ -2131,6 +2267,32 @@ export default function RaceWeekendModal({
         {/* Practice Session Actions */}
         {phase === 'PRACTICE' && (
           <div className="flex items-center gap-1.5">
+            {lineup.reserve &&
+              (lineup.reserve.injuredRacesLeft ?? 0) <= 0 &&
+              lineup.slot1Driver.id !== lineup.reserve.id &&
+              lineup.slot2Driver.id !== lineup.reserve.id && (
+                <button
+                  type="button"
+                  title="Schiera il Terzo Pilota nelle Prove Libere per farlo crescere rapidamente verso il suo potenziale"
+                  onClick={() =>
+                    setWeekend((prev) => ({
+                      ...prev,
+                      practiceReserveDriverId:
+                        prev.practiceReserveDriverId === lineup.reserve!.id
+                          ? null
+                          : lineup.reserve!.id,
+                    }))
+                  }
+                  className={`px-2.5 py-1.5 rounded-xl text-[10px] font-bold cursor-pointer flex items-center gap-1 whitespace-nowrap border shadow-md ${
+                    weekend.practiceReserveDriverId === lineup.reserve.id
+                      ? 'bg-emerald-600 border-emerald-400 text-white'
+                      : 'bg-zinc-900/95 hover:bg-zinc-800 border-white/15 text-zinc-200'
+                  }`}
+                >
+                  FP1: {lineup.reserve.shortName}
+                  {weekend.practiceReserveDriverId === lineup.reserve.id ? ' ✓' : ''}
+                </button>
+              )}
             <button
               onClick={simulatePractice}
               className="px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold cursor-pointer flex items-center gap-1 whitespace-nowrap shadow-md"
@@ -2917,6 +3079,464 @@ export default function RaceWeekendModal({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* PRE-RACE GRID STRATEGY BRIEFING (Motorsport Manager style before 5 red lights) */}
+      {phase === 'RACE_3D' && raceBriefingOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/92 backdrop-blur-md flex items-center justify-center p-3 lg:p-5 overflow-y-auto">
+          {(() => {
+            const startWeather = weekend.forecast[0];
+            const startWaterPct = weatherWaterPct(startWeather);
+            const startGripPct = weatherGripPct(startWeather, 1, circuit.laps);
+            const recComp =
+              startWeather === WeatherCondition.HEAVY_RAIN
+                ? TireCompound.WET
+                : startWeather === WeatherCondition.LIGHT_RAIN
+                  ? TireCompound.INTERMEDIATE
+                  : TireCompound.SOFT;
+
+            const renderDriverBriefingCard = (
+              slot: 1 | 2,
+              driver: typeof starter1,
+              car: RaceCarTelemetry | undefined,
+              strat: PreRaceDriverStrategy,
+              setStrat: React.Dispatch<React.SetStateAction<PreRaceDriverStrategy>>,
+              knowledgePct: number
+            ) => {
+              const gridPos = car?.position ?? (slot === 1 ? 10 : 12);
+              const fuelDelta = (strat.fuelLaps - 18) * 0.0225;
+              const isRainStart =
+                startWeather === WeatherCondition.LIGHT_RAIN ||
+                startWeather === WeatherCondition.HEAVY_RAIN;
+              const compMismatch =
+                (isRainStart &&
+                  strat.compound !== TireCompound.INTERMEDIATE &&
+                  strat.compound !== TireCompound.WET) ||
+                (!isRainStart &&
+                  (strat.compound === TireCompound.INTERMEDIATE ||
+                    strat.compound === TireCompound.WET));
+
+              return (
+                <div
+                  className={`rounded-2xl bg-[#0e131b] border p-4 flex flex-col gap-3.5 ${
+                    slot === 1 ? 'border-orange-500/40' : 'border-sky-500/40'
+                  }`}
+                >
+                  {/* Driver Header */}
+                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/10">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-black tracking-wider ${
+                          slot === 1
+                            ? 'bg-orange-500 text-zinc-950'
+                            : 'bg-sky-500 text-zinc-950'
+                        }`}
+                      >
+                        P{slot} · {driver.shortName}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-white truncate">{driver.name}</div>
+                        <div className="text-[11px] text-zinc-400">
+                          Griglia <span className="text-white font-bold">P{gridPos}</span> · Assetto{' '}
+                          <span className="text-emerald-400 font-bold">{knowledgePct}%</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div
+                      className="w-2.5 h-8 rounded-sm shrink-0"
+                      style={{ backgroundColor: playerTeam.livery.primaryColor }}
+                    />
+                  </div>
+
+                  {/* 1. Mescola Gomme di Partenza */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-bold uppercase tracking-wider text-zinc-300">
+                        Mescola Gomme di Partenza
+                      </span>
+                      {compMismatch && (
+                        <span className="text-[10px] font-semibold text-amber-400 flex items-center gap-1">
+                          <AlertTriangle className="w-3 h-3" />
+                          Meteo sfavorevole
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {(
+                        [
+                          TireCompound.SOFT,
+                          TireCompound.MEDIUM,
+                          TireCompound.HARD,
+                          TireCompound.INTERMEDIATE,
+                          TireCompound.WET,
+                        ] as TireCompound[]
+                      ).map((comp) => {
+                        const remSets = getRemainingTireSets(slot, comp);
+                        const est = estimateCompoundStintRange(comp, startWeather);
+                        const selected = strat.compound === comp;
+                        const depleted = remSets <= 0;
+                        return (
+                          <button
+                            key={comp}
+                            type="button"
+                            onClick={() => setStrat((prev) => ({ ...prev, compound: comp }))}
+                            className={`rounded-xl border px-1.5 py-2 flex flex-col items-center gap-1 transition-all cursor-pointer ${
+                              selected
+                                ? 'bg-white/12 border-rose-500 ring-1 ring-rose-500 text-white'
+                                : depleted
+                                  ? 'bg-zinc-900/50 border-white/5 text-zinc-500 hover:border-white/20'
+                                  : 'bg-zinc-900/90 border-white/10 text-zinc-200 hover:border-white/30'
+                            }`}
+                          >
+                            <span
+                              className="w-4 h-4 rounded-full text-[9px] font-black flex items-center justify-center text-zinc-950"
+                              style={{ backgroundColor: getTireCompoundColor(comp) }}
+                            >
+                              {compoundShort(comp)}
+                            </span>
+                            <span className="text-[10px] font-bold leading-none">
+                              {compoundLabel(comp)}
+                            </span>
+                            <span
+                              className={`text-[9px] font-mono-tabular ${
+                                remSets > 0 ? 'text-emerald-400' : 'text-amber-400'
+                              }`}
+                            >
+                              {remSets > 0 ? `${remSets} treni` : 'Usato'}
+                            </span>
+                            <span className="text-[8.5px] font-mono-tabular text-zinc-400">
+                              ~{est.min}-{est.max}g
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 2. Carburante Imbarcato alla Partenza (10 - 18 giri) */}
+                  <div className="rounded-xl bg-zinc-900/80 border border-white/10 p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-zinc-200 flex items-center gap-1.5">
+                        <Fuel className="w-3.5 h-3.5 text-amber-400" />
+                        Carburante alla Partenza
+                      </span>
+                      <div className="flex items-center gap-2 font-mono-tabular">
+                        <span className="text-sm font-black text-white">{strat.fuelLaps} giri</span>
+                        <span
+                          className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${
+                            fuelDelta < -0.05
+                              ? 'bg-emerald-950/90 text-emerald-300 border border-emerald-500/40'
+                              : 'bg-zinc-800 text-zinc-300 border border-white/10'
+                          }`}
+                        >
+                          {fuelDelta === 0
+                            ? '0.00s/giro'
+                            : `${fuelDelta.toFixed(2)}s/giro`}
+                        </span>
+                      </div>
+                    </div>
+
+                    <input
+                      type="range"
+                      min={10}
+                      max={18}
+                      step={1}
+                      value={strat.fuelLaps}
+                      onChange={(e) =>
+                        setStrat((prev) => ({
+                          ...prev,
+                          fuelLaps: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full accent-amber-400 h-2 cursor-pointer"
+                    />
+
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1">
+                        {[10, 12, 14, 16, 18].map((val) => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => setStrat((prev) => ({ ...prev, fuelLaps: val }))}
+                            className={`px-2 py-0.5 rounded text-[10px] font-mono-tabular font-bold border cursor-pointer ${
+                              strat.fuelLaps === val
+                                ? 'bg-amber-500 border-amber-300 text-zinc-950'
+                                : 'bg-zinc-950 border-white/10 text-zinc-300 hover:bg-zinc-800'
+                            }`}
+                          >
+                            {val}g
+                          </button>
+                        ))}
+                      </div>
+                      <span className="text-[10px] text-zinc-400 truncate">
+                        {!refuelingAllowed && strat.fuelLaps < circuit.laps
+                          ? `⚠️ Gara ${circuit.laps}g (no riforn.)`
+                          : refuelingAllowed
+                            ? 'Riforn. box attivo'
+                            : `Copre ${circuit.laps}g`}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* 3. Stile di Guida & Mappatura Motore di Partenza */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                        Stile di Guida al Via
+                      </div>
+                      <div className="grid grid-cols-2 gap-1">
+                        {(
+                          [
+                            { id: 'ATTACCO', label: 'Attacco', active: 'bg-rose-600 border-rose-400 text-white' },
+                            { id: 'SPINGI', label: 'Spingi', active: 'bg-orange-600 border-orange-400 text-white' },
+                            { id: 'NEUTRO', label: 'Neutro', active: 'bg-amber-600 border-amber-400 text-white' },
+                            { id: 'CONSERVATIVO', label: 'Conserv.', active: 'bg-sky-600 border-sky-400 text-white' },
+                          ] as const
+                        ).map((pm) => (
+                          <button
+                            key={pm.id}
+                            type="button"
+                            onClick={() => setStrat((prev) => ({ ...prev, paceMode: pm.id }))}
+                            className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                              strat.paceMode === pm.id
+                                ? pm.active
+                                : 'bg-zinc-900 border-white/10 text-zinc-300 hover:bg-zinc-800'
+                            }`}
+                          >
+                            {pm.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1">
+                        <Gauge className="w-3 h-3 text-zinc-400" />
+                        Mappatura Motore
+                      </div>
+                      <div className="grid grid-cols-3 sm:grid-cols-1 gap-1">
+                        {(
+                          [
+                            { id: 'SORPASSO', label: 'Sorpasso', active: 'bg-rose-600 border-rose-400 text-white' },
+                            { id: 'NORMALE', label: 'Normale', active: 'bg-emerald-600 border-emerald-400 text-white' },
+                            { id: 'RISPARMIO', label: 'Risparmio', active: 'bg-sky-600 border-sky-400 text-white' },
+                          ] as const
+                        ).map((em) => (
+                          <button
+                            key={em.id}
+                            type="button"
+                            onClick={() => setStrat((prev) => ({ ...prev, engineMode: em.id }))}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                              strat.engineMode === em.id
+                                ? em.active
+                                : 'bg-zinc-900 border-white/10 text-zinc-300 hover:bg-zinc-800'
+                            }`}
+                          >
+                            {em.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            };
+
+            return (
+              <div className="w-full max-w-6xl rounded-3xl bg-[#0a0e15] border border-white/15 shadow-2xl p-4 lg:p-6 flex flex-col gap-4 my-auto">
+                {/* Header */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-[0.2em] text-rose-400">
+                      Briefing Griglia · Strategia Pre-Gara
+                    </div>
+                    <h2 className="font-display text-2xl lg:text-3xl font-black text-white leading-tight">
+                      Gran Premio {circuit.name}
+                    </h2>
+                    <div className="text-xs text-zinc-400 mt-0.5 flex flex-wrap items-center gap-2">
+                      <span>{circuit.country}</span>
+                      <span>·</span>
+                      <span className="text-zinc-200 font-semibold">{circuit.laps} Giri</span>
+                      <span>·</span>
+                      <span>{circuit.lengthKm} km/giro</span>
+                      <span>·</span>
+                      <span className="text-amber-300 font-semibold">
+                        {refuelingAllowed ? 'Rifornimento Box Consentito' : 'Rifornimento Vietato'}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onAbortToHQ}
+                    className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-xs font-semibold text-zinc-300 cursor-pointer"
+                  >
+                    Torna in Sede
+                  </button>
+                </div>
+
+                {/* Main 3-Column Strategy Grid: Pilota 1 | Meteo & Grip | Pilota 2 */}
+                <div className="grid grid-cols-1 lg:grid-cols-[1fr_270px_1fr] gap-3.5 items-stretch">
+                  {renderDriverBriefingCard(
+                    1,
+                    starter1,
+                    p1Car,
+                    preRaceStrat1,
+                    setPreRaceStrat1,
+                    weekend.driver1Knowledge
+                  )}
+
+                  {/* Center Weather Forecast & Asphalt Grip Panel */}
+                  <div className="rounded-2xl bg-[#0e131b] border border-white/10 p-3.5 flex flex-col justify-between gap-3">
+                    <div className="space-y-3">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
+                        <Droplets className="w-3.5 h-3.5" />
+                        Meteo & Grip Asfalto
+                      </div>
+
+                      {/* Start Grip & Water */}
+                      <div className="rounded-xl bg-zinc-900/90 border border-white/10 p-2.5 space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-zinc-300 font-semibold flex items-center gap-1.5">
+                            {startWeather === WeatherCondition.LIGHT_RAIN ||
+                            startWeather === WeatherCondition.HEAVY_RAIN ? (
+                              <CloudRain className="w-4 h-4 text-sky-400" />
+                            ) : startWeather === WeatherCondition.NIGHT_DRY ? (
+                              <Moon className="w-4 h-4 text-indigo-300" />
+                            ) : (
+                              <Sun className="w-4 h-4 text-amber-400" />
+                            )}
+                            Via: {weatherLabel(startWeather)}
+                          </span>
+                          <span
+                            className="px-1.5 py-0.5 rounded text-[10px] font-black text-zinc-950"
+                            style={{ backgroundColor: getTireCompoundColor(recComp) }}
+                          >
+                            Cons. {compoundLabel(recComp)}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10px] font-mono-tabular">
+                            <span className="text-zinc-400">Grip Asfalto</span>
+                            <span className="text-emerald-400 font-bold">{startGripPct}%</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                            <div
+                              className="h-full bg-emerald-500"
+                              style={{ width: `${startGripPct}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10px] font-mono-tabular">
+                            <span className="text-zinc-400">Acqua in Pista</span>
+                            <span className="text-sky-400 font-bold">{startWaterPct}%</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                            <div
+                              className="h-full bg-sky-500"
+                              style={{ width: `${startWaterPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 4-Phase Forecast */}
+                      <div className="space-y-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                          Previsioni Gara
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {weekend.forecast.map((w, idx) => {
+                            const lapMark =
+                              idx === 0
+                                ? 'Via (G1)'
+                                : idx === 3
+                                  ? `Finale (G${circuit.laps})`
+                                  : `Giro ${Math.max(2, Math.round((circuit.laps * idx) / 3))}`;
+                            return (
+                              <div
+                                key={idx}
+                                className="rounded-lg bg-zinc-900/75 border border-white/10 px-2 py-1.5 flex items-center gap-1.5 text-[10px]"
+                              >
+                                {w === WeatherCondition.LIGHT_RAIN ||
+                                w === WeatherCondition.HEAVY_RAIN ? (
+                                  <CloudRain className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                                ) : w === WeatherCondition.NIGHT_DRY ? (
+                                  <Moon className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                                ) : (
+                                  <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                )}
+                                <div className="min-w-0">
+                                  <div className="text-[9px] text-zinc-400 leading-none">
+                                    {lapMark}
+                                  </div>
+                                  <div className="font-semibold text-zinc-100 truncate">
+                                    {weatherLabel(w)}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Circuit Key Stats */}
+                    <div className="rounded-xl bg-zinc-900/70 border border-white/10 p-2.5 grid grid-cols-2 gap-y-1.5 gap-x-2 text-[10px]">
+                      <div className="flex justify-between">
+                        <span className="text-zinc-400">Usura Gomme</span>
+                        <span className="font-mono-tabular font-bold text-zinc-200">
+                          {circuit.keyStats.usuraGomme}/5
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-zinc-400">Motore</span>
+                        <span className="font-mono-tabular font-bold text-zinc-200">
+                          {circuit.keyStats.motore}/5
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-zinc-400">Aerodinamica</span>
+                        <span className="font-mono-tabular font-bold text-zinc-200">
+                          {circuit.keyStats.aerodinamica}/5
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-zinc-400">Freni</span>
+                        <span className="font-mono-tabular font-bold text-zinc-200">
+                          {circuit.keyStats.freni}/5
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {renderDriverBriefingCard(
+                    2,
+                    starter2,
+                    p2Car,
+                    preRaceStrat2,
+                    setPreRaceStrat2,
+                    weekend.driver2Knowledge
+                  )}
+                </div>
+
+                {/* Central Confirm Button */}
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={confirmPreRaceStrategy}
+                    className="w-full sm:w-auto px-10 py-3.5 rounded-2xl bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white font-display font-black text-base tracking-wide cursor-pointer flex items-center justify-center gap-2.5 shadow-[0_0_28px_rgba(225,29,72,0.45)] transition-all"
+                  >
+                    <Flag className="w-5 h-5" />
+                    🏁 CONFERMA STRATEGIA & VAI IN GRIGLIA
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
