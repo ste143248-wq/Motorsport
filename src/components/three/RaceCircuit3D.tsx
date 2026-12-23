@@ -2755,6 +2755,11 @@ function RaceCircuit3D({
 
     const clock = new THREE.Clock();
     const _camForward = new THREE.Vector3(0, 0, 1);
+    const _smoothCamForward = new THREE.Vector3(0, 0, 1);
+    const _camCenterPt = new THREE.Vector3();
+    const _camCenterTan = new THREE.Vector3();
+    let smoothCamForwardInit = false;
+    let lastSmoothCamDriverId: string | null = null;
     let frameId = 0;
     let disposed = false;
     let overviewAngle = 0;
@@ -2993,24 +2998,43 @@ function RaceCircuit3D({
           const simCtx = simCtxRef.current;
           let lastTickOut: ReturnType<typeof stepRaceSimulationTick> | null = null;
 
-          // Real deep corner braking: 1.22x straights, ~0.68x medium corners, 0.38x–0.45x hairpins/chicanes
+          const driverAttrMap = new Map(careerRef.current.drivers.map((d) => [d.id, d.attributes]));
+
+          // Late threshold braking: sample only u+0.004..u+0.013, delayed ~25% further for ATTACCO/SPINGI or high braking/overtaking drivers
           const getCornerBrakeFactor = (rawProgress: number): number => {
+            let brakeDelayRatio = 1.0;
+            const curCars = carsRef.current;
+            for (let ci = 0; ci < curCars.length; ci++) {
+              const c = curCars[ci];
+              if (Math.abs(c.trackProgress - rawProgress) < 1e-9) {
+                const isPushStyle = c.paceMode === 'ATTACCO' || c.paceMode === 'SPINGI';
+                const attrs = driverAttrMap.get(c.driverId);
+                const frenata = attrs?.frenata ?? 50;
+                const sorpasso = attrs?.sorpasso ?? 50;
+                const aggrScore =
+                  (isPushStyle ? 0.65 : 0) +
+                  THREE.MathUtils.clamp((Math.max(frenata, sorpasso) - 60) / 40, 0, 0.35);
+                brakeDelayRatio = 1.0 - 0.25 * THREE.MathUtils.clamp(aggrScore, 0, 1);
+                break;
+              }
+            }
+
             const uNow = ((rawProgress % 1) + 1) % 1;
-            const uMid = (uNow + 0.010) % 1;
-            const uFar = (uNow + 0.023) % 1;
-            const uEntry = (uNow + 0.038) % 1;
+            const uNear = (uNow + 0.004 * brakeDelayRatio) % 1;
+            const uMid = (uNow + 0.0085 * brakeDelayRatio) % 1;
+            const uFar = (uNow + 0.013 * brakeDelayRatio) % 1;
             activeCurve.getTangentAt(uNow, _prevTan);
-            activeCurve.getTangentAt(uMid, _tanMid);
-            activeCurve.getTangentAt(uFar, _tanFar);
-            activeCurve.getTangentAt(uEntry, _tanEntry);
+            activeCurve.getTangentAt(uNear, _tanMid);
+            activeCurve.getTangentAt(uMid, _tanFar);
+            activeCurve.getTangentAt(uFar, _tanEntry);
 
             const curAngle = getHorizontalTurnAngle(_prevTan, _tanMid);
             const nearAngle = getHorizontalTurnAngle(_tanMid, _tanFar);
             const entryAngle = getHorizontalTurnAngle(_tanFar, _tanEntry);
 
-            // Peak upcoming curvature triggers deep braking before the apex and progressive throttle on exit
-            const maxAngle = Math.max(curAngle, nearAngle * 0.96, entryAngle * 0.72);
-            const severity = THREE.MathUtils.clamp(maxAngle / 0.46, 0, 1);
+            // Normalize by brakeDelayRatio so late brakers keep identical true apex speed while braking ~25% later
+            const maxAngle = Math.max(curAngle, nearAngle * 0.94, entryAngle * 0.80);
+            const severity = THREE.MathUtils.clamp(maxAngle / (0.30 * brakeDelayRatio), 0, 1);
             return 1.22 - 0.84 * Math.pow(severity, 0.63);
           };
 
@@ -4770,25 +4794,38 @@ function RaceCircuit3D({
         lookAhead: number,
         lookY: number
       ) => {
-        const tan = carTangents.get(drvId) ?? _tan;
-        const lenXZ = Math.hypot(tan.x, tan.z) || 1;
-        const rawFx = tan.x / lenXZ;
-        const rawFz = tan.z / lenXZ;
-        _camForward.set(rawFx, 0, rawFz);
+        // Anchor on-track broadcast camera strictly to track centerline & smoothed forward tangent (zero lateral sway)
+        const targetCar = cars.find((c) => c.driverId === drvId);
+        const uCenter =
+          ((visualUMap.get(drvId) ?? targetCar?.trackProgress ?? 0) % 1 + 1) % 1;
+        activeCurve.getPointAt(uCenter, _camCenterPt);
+        activeCurve.getTangentAt(uCenter, _camCenterTan);
+        const centerY = activeGlb ? _camCenterPt.y : obj.position.y;
+        const lenXZ = Math.hypot(_camCenterTan.x, _camCenterTan.z) || 1;
+        _camForward.set(_camCenterTan.x / lenXZ, 0, _camCenterTan.z / lenXZ);
 
-        const fx = _camForward.x;
-        const fz = _camForward.z;
+        if (!smoothCamForwardInit || lastSmoothCamDriverId !== drvId) {
+          _smoothCamForward.copy(_camForward);
+          smoothCamForwardInit = true;
+          lastSmoothCamDriverId = drvId;
+        } else {
+          const fwdAlpha = 1 - Math.exp(-3.5 * frameDelta);
+          _smoothCamForward.lerp(_camForward, fwdAlpha).normalize();
+        }
+
+        const fx = _smoothCamForward.x;
+        const fz = _smoothCamForward.z;
         const rx = -fz;
         const rz = fx;
         _desiredCamPos.set(
-          obj.position.x - fx * backDist + rx * rightDist,
-          obj.position.y + height,
-          obj.position.z - fz * backDist + rz * rightDist
+          _camCenterPt.x - fx * backDist + rx * rightDist,
+          centerY + height,
+          _camCenterPt.z - fz * backDist + rz * rightDist
         );
         _lookTarget.set(
-          obj.position.x + fx * lookAhead,
-          obj.position.y + lookY,
-          obj.position.z + fz * lookAhead
+          _camCenterPt.x + fx * lookAhead,
+          centerY + lookY,
+          _camCenterPt.z + fz * lookAhead
         );
       };
 
