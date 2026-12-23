@@ -1898,6 +1898,7 @@ function RaceCircuit3D({
       }
     >();
     const prevCarPosMap = new Map<string, THREE.Vector3>();
+    const smoothedLateralVelMap = new Map<string, number>();
     const visualLagMap = new Map<string, number>();
     const pitLimiterActiveSet = new Set<string>();
     const initializedQuatSet = new Set<string>();
@@ -4290,18 +4291,32 @@ function RaceCircuit3D({
           const prevLat = car.smoothLateral ?? targetLateral;
           const mergingFromPit = avoidTargetLat === undefined && Math.abs(prevLat) > maxSafeLateral + 0.2;
           const maxLateralSpeed = 2.8; // m/s gentle, progressive lane-change curve
-          const latAlpha = mergingFromPit
-            ? 1 - Math.exp(-2.2 * Math.max(1, speed) * frameDelta)
-            : 1 - Math.exp(-2.2 * frameDelta);
+          const latDiff = targetLateral - prevLat;
+          const inDeadZone = !mergingFromPit && Math.abs(latDiff) < 0.08;
           let nextLat: number;
           if (curSession === 'RACE' && !raceStarted) {
             nextLat = targetLateral;
+            smoothedLateralVelMap.set(car.driverId, 0);
+          } else if (inDeadZone) {
+            // Dead-zone: hold lateral position & zero lateral velocity so straight-line cars glide like on rails
+            nextLat = prevLat;
+            smoothedLateralVelMap.set(car.driverId, 0);
           } else {
+            const latAlpha = mergingFromPit
+              ? 1 - Math.exp(-2.2 * Math.max(1, speed) * frameDelta)
+              : 1 - Math.exp(-2.2 * frameDelta);
             const desiredLat = THREE.MathUtils.lerp(prevLat, targetLateral, latAlpha);
             const maxStep = mergingFromPit
               ? maxLateralSpeed * Math.max(1, speed) * frameDelta
               : maxLateralSpeed * frameDelta;
             nextLat = prevLat + THREE.MathUtils.clamp(desiredLat - prevLat, -maxStep, maxStep);
+            const rawLatVel = frameDelta > 1e-4 ? (nextLat - prevLat) / frameDelta : 0;
+            const prevSmoothedLatVel = smoothedLateralVelMap.get(car.driverId) ?? 0;
+            const velAlpha = 1 - Math.exp(-5.0 * frameDelta);
+            smoothedLateralVelMap.set(
+              car.driverId,
+              THREE.MathUtils.lerp(prevSmoothedLatVel, rawLatVel, velAlpha)
+            );
           }
           car.smoothLateral = mergingFromPit
             ? nextLat
@@ -4464,27 +4479,28 @@ function RaceCircuit3D({
         _carPos.copy(entryF.pos);
         _tan.copy(entryF.tan);
 
-        // Orient car nose strictly from actual 3D displacement vector (forward spline + lateral apex/overtake motion)
-        const prevPos = prevCarPosMap.get(car.driverId);
-        let didMoveThisFrame = false;
-        if (prevPos) {
-          if (wasConstrained) {
-            // Sync prevPos cleanly when bumper constraint adjusted position to prevent orientation bounce/vibration
-            prevPos.copy(_carPos);
-          } else {
-            _actualVel.subVectors(_carPos, prevPos);
-            const moveLenSq = _actualVel.lengthSq();
-            const isStationary = isPreStartGrid || (car.inPitLane && car.pitPhase === 'STOPPED');
-            if (!isStationary && moveLenSq > 1e-6 && moveLenSq < 400) {
-              const horizLen = Math.hypot(_actualVel.x, _actualVel.z);
-              if (horizLen > 1e-4) {
-                _actualVel.y = THREE.MathUtils.clamp(_actualVel.y, -horizLen * 0.35, horizLen * 0.35);
-              }
-              _tan.copy(_actualVel).normalize();
-              didMoveThisFrame = true;
-            }
-            prevPos.copy(_carPos);
+        // Orient car nose strictly from analytic spline tangent + smoothed dead-zoned lateral steering angle
+        // (zero reliance on frame-to-frame currentPos - prevPos deltas)
+        const isStationary = isPreStartGrid || (car.inPitLane && car.pitPhase === 'STOPPED');
+        const didMoveThisFrame = !isStationary && speed > 0 && car.speedKmh > 1;
+        if (!car.inPitLane && !car.retired) {
+          activeCurve.getTangentAt(entryF.u, _tan).normalize();
+          const latVel = wasConstrained ? 0 : (smoothedLateralVelMap.get(car.driverId) ?? 0);
+          if (didMoveThisFrame && Math.abs(latVel) > 1e-4) {
+            const forwardSpeed = Math.max(4.0, car.currentSpeed || car.speedKmh / 3.6);
+            const yawAngle = THREE.MathUtils.clamp(
+              Math.atan2(latVel, forwardSpeed),
+              -0.32,
+              0.32
+            );
+            _tan.applyAxisAngle(_up, yawAngle).normalize();
           }
+        } else {
+          smoothedLateralVelMap.set(car.driverId, 0);
+        }
+        const prevPos = prevCarPosMap.get(car.driverId);
+        if (prevPos) {
+          prevPos.copy(_carPos);
         } else {
           prevCarPosMap.set(car.driverId, _carPos.clone());
         }
