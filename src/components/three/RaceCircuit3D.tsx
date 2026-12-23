@@ -1413,6 +1413,7 @@ function RaceCircuit3D({
     >();
     const prevCarPosMap = new Map<string, THREE.Vector3>();
     const visualLagMap = new Map<string, number>();
+    const pitLimiterActiveSet = new Set<string>();
     const initializedQuatSet = new Set<string>();
     const initializedHeightSet = new Set<string>();
 
@@ -1484,7 +1485,7 @@ function RaceCircuit3D({
     let pitStraightRight = new THREE.Vector3(-1, 0, 0);
     let pitStraightMidY = 0;
     let pitStraightSlopePerUnit = 0;
-    let pitSide: 1 | -1 = 1;
+    let pitSide: 1 | -1 = -1;
     let pitInwardSign: 1 | -1 = 1;
     let pitLateralDist = 6.2;
     let hasRealGlbPitAsphalt = false;
@@ -1742,10 +1743,10 @@ function RaceCircuit3D({
       rotatedCurve.updateArcLengths();
       const splinePoints: [number, number, number][] = rotated.map((p) => [p.x, p.y, p.z]);
 
-      // Persist baked rotated curve into localStorage under apex_track_spline_v8_rightpit_<key>
+      // Persist baked rotated curve into localStorage under apex_track_spline_v10_fixedpit_<key>
       if (cacheKey) {
         try {
-          const storageKey = `apex_track_spline_v8_rightpit_${cacheKey}`;
+          const storageKey = `apex_track_spline_v10_fixedpit_${cacheKey}`;
           const prevRaw = localStorage.getItem(storageKey);
           const prev = prevRaw ? JSON.parse(prevRaw) : {};
           localStorage.setItem(
@@ -1772,7 +1773,7 @@ function RaceCircuit3D({
       // Collect upward asphalt targets & non-tree solid meshes to detect real pit lane + garage walls
       const treeSet = new Set<THREE.Object3D>(glb.treeMeshes);
       const structureTargets: THREE.Mesh[] = [];
-      const garageHintRe = /(pit|garage|box|paddock|building|edificio|wall|muro|stand|tribune|canopy|roof)/i;
+      const garageHintRe = /(pit|garage|box|paddock)/i;
       glb.root.traverse((obj) => {
         if (!(obj instanceof THREE.Mesh) || treeSet.has(obj)) return;
         structureTargets.push(obj);
@@ -1888,7 +1889,7 @@ function RaceCircuit3D({
         }
       }
 
-      pitSide = (best.side * -1) as 1 | -1;
+      pitSide = best.side;
       pitLateralDist = 6.2;
       hasRealGlbPitAsphalt = best.asphaltHits >= 4;
     };
@@ -2125,6 +2126,7 @@ function RaceCircuit3D({
       pitMotionMap.clear();
       prevCarPosMap.clear();
       visualLagMap.clear();
+      pitLimiterActiveSet.clear();
       onStartLightsRef.current?.(0, false);
     };
     resetStartLightsFnRef.current = resetStartLights;
@@ -2274,10 +2276,20 @@ function RaceCircuit3D({
             return 0.56 + 0.5 * Math.pow(straightness, 1.35);
           };
 
+          const pitLimiterSpeedMs = (totalTrackLength / BASE_LAP_SECONDS) * 0.28;
+          const maxPitDeltaProg = (0.28 * stepDt) / BASE_LAP_SECONDS;
+
           for (let s = 0; s < subSteps; s++) {
             if (curSession === 'RACE' && simCtx.scLapsRemaining > 0) {
               safetyCarProgressRef.current =
                 (safetyCarProgressRef.current + (stepDt / BASE_LAP_SECONDS) * 0.68) % 1;
+            }
+            const preTickPitProg = new Map<string, number>();
+            for (let i = 0; i < carsRef.current.length; i++) {
+              const c = carsRef.current[i];
+              if (c.inPitLane && (c.pitPhase === 'ENTERING' || c.pitPhase === 'EXITING')) {
+                preTickPitProg.set(c.driverId, c.trackProgress);
+              }
             }
             lastTickOut = stepRaceSimulationTick(
               carsRef.current,
@@ -2291,6 +2303,27 @@ function RaceCircuit3D({
               totalTrackLength,
               curSession
             );
+            // Enforce ~80 km/h (0.28x straight speed) pit lane speed limiter while inside the pit wall
+            for (let i = 0; i < lastTickOut.sortedCars.length; i++) {
+              const c = lastTickOut.sortedCars[i];
+              const prevProg = preTickPitProg.get(c.driverId);
+              if (prevProg === undefined) continue;
+              if (c.inPitLane && (c.pitPhase === 'ENTERING' || c.pitPhase === 'EXITING')) {
+                const inLimiter =
+                  pitLimiterActiveSet.has(c.driverId) ||
+                  (c.pitPhase === 'EXITING' && !pitMotionMap.has(c.driverId));
+                if (inLimiter) {
+                  let dProg = c.trackProgress - prevProg;
+                  if (dProg < -0.5) dProg += 1;
+                  if (dProg > maxPitDeltaProg) {
+                    const nextProg = prevProg + maxPitDeltaProg;
+                    c.trackProgress = nextProg >= 1 ? nextProg - 1 : nextProg;
+                  }
+                  c.currentSpeed = pitLimiterSpeedMs;
+                  c.speedKmh = 80;
+                }
+              }
+            }
             carsRef.current = lastTickOut.sortedCars;
 
             if (curSession === 'RACE' && lastTickOut.leaderFinished) {
@@ -2513,6 +2546,12 @@ function RaceCircuit3D({
               const alongFromOrigin =
                 (_pitCenterPt.x - pitStraightOrigin.x) * pitStraightTan.x +
                 (_pitCenterPt.z - pitStraightOrigin.z) * pitStraightTan.z;
+              if (alongFromOrigin >= pitWallEntryAlong) {
+                pitLimiterActiveSet.add(car.driverId);
+                car.speedKmh = 80;
+              } else {
+                pitLimiterActiveSet.delete(car.driverId);
+              }
               const startAlong =
                 (pitMotion.startCenterPt.x - pitStraightOrigin.x) * pitStraightTan.x +
                 (pitMotion.startCenterPt.z - pitStraightOrigin.z) * pitStraightTan.z;
@@ -2576,13 +2615,18 @@ function RaceCircuit3D({
               const alongFromOrigin =
                 (_pitCenterPt.x - pitStraightOrigin.x) * pitStraightTan.x +
                 (_pitCenterPt.z - pitStraightOrigin.z) * pitStraightTan.z;
-              // Accelerate straight down pit lane at stallLat (±6.8) until completely past pit wall end (PIT_LANE_LENGTH * 0.5 + 4.0)
+              // Hold ~80 km/h pit limiter straight down pit lane at stallLat (±6.2) until past pit wall end (PIT_LANE_LENGTH * 0.5 + 4.0)
               const pastPitWall = alongFromOrigin >= pitEndClearAlong;
               if (pastPitWall) {
+                pitLimiterActiveSet.delete(car.driverId);
                 const mergeAlpha = 1 - Math.exp(-2.2 * frameDelta * speedScale);
                 pitMotion.lateral = THREE.MathUtils.lerp(pitMotion.lateral, 0, mergeAlpha);
+                const accelT = THREE.MathUtils.clamp((alongFromOrigin - pitEndClearAlong) / 28.0, 0, 1);
+                car.speedKmh = Math.round(THREE.MathUtils.lerp(80, 220, accelT));
               } else {
+                pitLimiterActiveSet.add(car.driverId);
                 pitMotion.lateral = stallLat;
+                car.speedKmh = 80;
               }
 
               _side.crossVectors(_up, _nextTan).normalize();
@@ -2633,6 +2677,11 @@ function RaceCircuit3D({
               }
             }
           } else {
+            if (car.pitPhase === 'ENTERING' || car.pitPhase === 'EXITING') {
+              pitLimiterActiveSet.add(car.driverId);
+            } else {
+              pitLimiterActiveSet.delete(car.driverId);
+            }
             const pNorm = Math.min(0.95, Math.max(0.05, 0.1 + (stallIdx / 9) * 0.8));
             pitCurve.getPoint(pNorm, _pt);
             pitCurve.getTangent(pNorm, _tan).normalize();
@@ -2647,6 +2696,7 @@ function RaceCircuit3D({
           }
         } else {
           pitMotionMap.delete(car.driverId);
+          pitLimiterActiveSet.delete(car.driverId);
           const u = visualUMap.get(car.driverId) ?? ((car.trackProgress % 1) + 1) % 1;
           const uAhead = (u + 0.005) % 1;
           activeCurve.getPointAt(u, _pt);
