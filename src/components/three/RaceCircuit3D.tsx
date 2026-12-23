@@ -2993,12 +2993,12 @@ function RaceCircuit3D({
           const simCtx = simCtxRef.current;
           let lastTickOut: ReturnType<typeof stepRaceSimulationTick> | null = null;
 
-          // Progressive corner braking: 0.58x hairpins, 0.78x medium corners, 1.18x straights/exits
+          // Real deep corner braking: 1.22x straights, ~0.68x medium corners, 0.38x–0.45x hairpins/chicanes
           const getCornerBrakeFactor = (rawProgress: number): number => {
             const uNow = ((rawProgress % 1) + 1) % 1;
             const uMid = (uNow + 0.010) % 1;
-            const uFar = (uNow + 0.022) % 1;
-            const uEntry = (uNow + 0.036) % 1;
+            const uFar = (uNow + 0.023) % 1;
+            const uEntry = (uNow + 0.038) % 1;
             activeCurve.getTangentAt(uNow, _prevTan);
             activeCurve.getTangentAt(uMid, _tanMid);
             activeCurve.getTangentAt(uFar, _tanFar);
@@ -3008,10 +3008,10 @@ function RaceCircuit3D({
             const nearAngle = getHorizontalTurnAngle(_tanMid, _tanFar);
             const entryAngle = getHorizontalTurnAngle(_tanFar, _tanEntry);
 
-            // Peak upcoming severity starts deceleration early in the braking zone and releases cleanly on exit
-            const maxAngle = Math.max(curAngle, nearAngle * 0.92, entryAngle * 0.65);
-            const severity = THREE.MathUtils.clamp(maxAngle / 0.52, 0, 1);
-            return 1.18 - 0.60 * Math.pow(severity, 0.72);
+            // Peak upcoming curvature triggers deep braking before the apex and progressive throttle on exit
+            const maxAngle = Math.max(curAngle, nearAngle * 0.96, entryAngle * 0.72);
+            const severity = THREE.MathUtils.clamp(maxAngle / 0.46, 0, 1);
+            return 1.22 - 0.84 * Math.pow(severity, 0.63);
           };
 
           // Exact 9.5s pit-lane transit at x1 (5.6s ENTERING over 0.115 + 3.9s EXITING over 0.08), scaled automatically by raceSpeed via stepDt
@@ -3125,11 +3125,12 @@ function RaceCircuit3D({
       const gridLatMag = Math.min(2.4, trackHalfWidth * 0.34, maxSafeLateral);
       const overtakeLaneMag = Math.min(2.4, maxSafeLateral);
       const overtakeTriggerMeters = 9.5;
-      const accordionRangeMeters = 18.0;
-      const minSameLaneMeters = 5.6;
+      const activeMinLongGap = carLength * 1.12;
+      const accordionRangeMeters = activeMinLongGap * 3.5;
+      const minSameLaneMeters = activeMinLongGap;
 
       const sepAlpha = 1 - Math.exp(-8.0 * frameDelta);
-      const accordionAlpha = 1 - Math.exp(-5.0 * frameDelta);
+      const accordionAlpha = 1 - Math.exp(-4.5 * frameDelta);
       const visualUMap = new Map<string, number>();
       const avoidLatMap = new Map<string, number>();
       const wheelToWheelSet = new Set<string>();
@@ -3473,27 +3474,30 @@ function RaceCircuit3D({
               const angleNow = getHorizontalTurnAngle(_tanBehind, _tanMid);
               const angleEntering = getHorizontalTurnAngle(_tanMid, _tanFar);
 
-              const brakingIntensity = THREE.MathUtils.clamp((angleEntering - angleNow * 0.25) / 0.34, 0, 1);
-              const exitIntensity = THREE.MathUtils.clamp((angleBehind - angleEntering * 0.7) / 0.30, 0, 1);
+              const brakingIntensity = THREE.MathUtils.clamp((angleEntering - angleNow * 0.20) / 0.28, 0, 1);
+              const exitIntensity = THREE.MathUtils.clamp((angleBehind - angleEntering * 0.60) / 0.26, 0, 1);
 
               const prox = THREE.MathUtils.clamp(
-                (accordionRangeMeters - accordionGap) / (accordionRangeMeters - 5.6),
+                (accordionRangeMeters - accordionGap) / Math.max(0.5, accordionRangeMeters - activeMinLongGap),
                 0,
                 1
               );
               const smoothProx = prox * prox * (3 - 2 * prox);
 
+              // Braking: trailing car closes visibly under rear wing (capped at minLongitudinalGap);
+              // Exit: leader stretches gap by 0.5–1.0 car length before slipstream pulls trailing car back on the straight
+              const maxCloseUp = Math.max(0, accordionGap - activeMinLongGap);
               const brakeCompress =
-                brakingIntensity > 0.05 && accordionGap > 5.8
-                  ? Math.min(accordionGap - minSameLaneMeters, brakingIntensity * 3.8 * smoothProx)
+                brakingIntensity > 0.04 && accordionGap > activeMinLongGap + 0.15
+                  ? Math.min(maxCloseUp, brakingIntensity * (carLength * 1.15) * smoothProx)
                   : 0;
-              const exitStretch = -exitIntensity * 3.4 * smoothProx;
+              const exitStretch = -exitIntensity * (carLength * 0.95) * smoothProx;
 
               desiredLag = brakeCompress + exitStretch;
               usedAccordion = true;
             }
 
-            // Smoothly brake trailing car to hold at least 5.6m clearance behind car ahead (including 3rd car behind 2-wide)
+            // Smoothly hold trailing car at minLongitudinalGap behind car ahead (including 3rd car behind 2-wide)
             if (minSafeAheadGap < minSameLaneMeters) {
               desiredLag = Math.min(desiredLag, minSafeAheadGap - minSameLaneMeters);
               usedAccordion = false;
@@ -3502,7 +3506,7 @@ function RaceCircuit3D({
             } else if (minSafeAheadGap < accordionRangeMeters) {
               desiredLag = Math.min(desiredLag, minSafeAheadGap - minSameLaneMeters);
             }
-            desiredLag = THREE.MathUtils.clamp(desiredLag, -18.0, 4.2);
+            desiredLag = THREE.MathUtils.clamp(desiredLag, -18.0, Math.max(4.8, carLength * 1.2));
 
             const blendAlpha = usedAccordion ? accordionAlpha : sepAlpha;
             const nextLag = THREE.MathUtils.lerp(entry.lagMeters, desiredLag, blendAlpha);
@@ -4264,7 +4268,7 @@ function RaceCircuit3D({
           const maxLateralSpeed = 2.8; // m/s gentle, progressive lane-change curve
           const latAlpha = mergingFromPit
             ? 1 - Math.exp(-2.2 * Math.max(1, speed) * frameDelta)
-            : 1 - Math.exp(-2.4 * frameDelta);
+            : 1 - Math.exp(-2.2 * frameDelta);
           let nextLat: number;
           if (curSession === 'RACE' && !raceStarted) {
             nextLat = targetLateral;
@@ -4470,7 +4474,7 @@ function RaceCircuit3D({
           handle.group.quaternion.copy(_targetQuat);
           initializedQuatSet.add(car.driverId);
         } else {
-          const rotAlpha = 1 - Math.exp(-10.0 * frameDelta);
+          const rotAlpha = 1 - Math.exp(-4.5 * frameDelta);
           handle.group.quaternion.slerp(_targetQuat, rotAlpha);
         }
 
