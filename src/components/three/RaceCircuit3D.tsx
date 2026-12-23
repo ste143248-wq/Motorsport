@@ -3033,10 +3033,12 @@ function RaceCircuit3D({
             const nearAngle = getHorizontalTurnAngle(_tanMid, _tanFar);
             const entryAngle = getHorizontalTurnAngle(_tanFar, _tanEntry);
 
-            // Normalize by brakeDelayRatio so late brakers keep identical true apex speed while braking ~25% later
+            // Normalize by brakeDelayRatio so late brakers keep identical true apex speed while braking ~25% later;
+            // quadratic ramp returns smoothly from 0.35x hairpin apex speed back to 1.0x on straight exits
             const maxAngle = Math.max(curAngle, nearAngle * 0.94, entryAngle * 0.80);
             const severity = THREE.MathUtils.clamp(maxAngle / (0.30 * brakeDelayRatio), 0, 1);
-            return 1.22 - 0.84 * Math.pow(severity, 0.63);
+            const openness = 1 - severity;
+            return 0.35 + 0.65 * openness * openness;
           };
 
           // Exact 9.5s pit-lane transit at x1 (5.6s ENTERING over 0.115 + 3.9s EXITING over 0.08), scaled automatically by raceSpeed via stepDt
@@ -3151,11 +3153,13 @@ function RaceCircuit3D({
       const overtakeLaneMag = Math.min(2.4, maxSafeLateral);
       const overtakeTriggerMeters = 9.5;
       const activeMinLongGap = carLength * 1.12;
-      const accordionRangeMeters = activeMinLongGap * 3.5;
+      const accordionRangeMeters = activeMinLongGap * 4.2;
       const minSameLaneMeters = activeMinLongGap;
 
       const sepAlpha = 1 - Math.exp(-8.0 * frameDelta);
       const accordionAlpha = 1 - Math.exp(-4.5 * frameDelta);
+      const recoverAlpha = 1 - Math.exp(-0.55 * frameDelta);
+      const maxRecoverStep = 2.5 * frameDelta;
       const visualUMap = new Map<string, number>();
       const avoidLatMap = new Map<string, number>();
       const wheelToWheelSet = new Set<string>();
@@ -3510,13 +3514,13 @@ function RaceCircuit3D({
               const smoothProx = prox * prox * (3 - 2 * prox);
 
               // Braking: trailing car closes visibly under rear wing (capped at minLongitudinalGap);
-              // Exit: leader stretches gap by 0.5–1.0 car length before slipstream pulls trailing car back on the straight
+              // Exit: leader stretches gap in the first meters of acceleration before slipstream catches up
               const maxCloseUp = Math.max(0, accordionGap - activeMinLongGap);
               const brakeCompress =
                 brakingIntensity > 0.04 && accordionGap > activeMinLongGap + 0.15
-                  ? Math.min(maxCloseUp, brakingIntensity * (carLength * 1.15) * smoothProx)
+                  ? Math.min(maxCloseUp, brakingIntensity * (carLength * 1.25) * smoothProx)
                   : 0;
-              const exitStretch = -exitIntensity * (carLength * 0.95) * smoothProx;
+              const exitStretch = -exitIntensity * (carLength * 1.15) * smoothProx;
 
               desiredLag = brakeCompress + exitStretch;
               usedAccordion = true;
@@ -3533,8 +3537,18 @@ function RaceCircuit3D({
             }
             desiredLag = THREE.MathUtils.clamp(desiredLag, -18.0, Math.max(4.8, carLength * 1.2));
 
-            const blendAlpha = usedAccordion ? accordionAlpha : sepAlpha;
-            const nextLag = THREE.MathUtils.lerp(entry.lagMeters, desiredLag, blendAlpha);
+            const isRecoveringLag = desiredLag > entry.lagMeters;
+            const blendAlpha = isRecoveringLag
+              ? recoverAlpha
+              : usedAccordion
+                ? accordionAlpha
+                : sepAlpha;
+            let nextLag = THREE.MathUtils.lerp(entry.lagMeters, desiredLag, blendAlpha);
+            if (isRecoveringLag) {
+              nextLag =
+                entry.lagMeters +
+                THREE.MathUtils.clamp(nextLag - entry.lagMeters, -maxRecoverStep, maxRecoverStep);
+            }
             const cleanLag = Math.abs(nextLag) < 0.005 && desiredLag === 0 ? 0 : nextLag;
             visualLagMap.set(entry.car.driverId, cleanLag);
             entry.effU = ((entry.rawU + cleanLag / totalTrackLength) % 1 + 1) % 1;
@@ -3543,7 +3557,17 @@ function RaceCircuit3D({
           }
         } else if (count === 1) {
           const only = activeEntries[0];
-          const nextLag = THREE.MathUtils.lerp(only.lagMeters, 0, sepAlpha);
+          const isRecoveringOnly = 0 > only.lagMeters;
+          let nextLag = THREE.MathUtils.lerp(
+            only.lagMeters,
+            0,
+            isRecoveringOnly ? recoverAlpha : sepAlpha
+          );
+          if (isRecoveringOnly) {
+            nextLag =
+              only.lagMeters +
+              THREE.MathUtils.clamp(nextLag - only.lagMeters, -maxRecoverStep, maxRecoverStep);
+          }
           const cleanLag = Math.abs(nextLag) < 0.005 ? 0 : nextLag;
           visualLagMap.set(only.car.driverId, cleanLag);
           visualUMap.set(only.car.driverId, ((only.rawU + cleanLag / totalTrackLength) % 1 + 1) % 1);
@@ -4278,13 +4302,8 @@ function RaceCircuit3D({
           } else if (avoidTargetLat !== undefined) {
             targetLateral = avoidTargetLat;
           } else {
-            // Subtle ±1.1m micro-line inside corners; clean centerline (0) on straights
-            const maxMicroLine = Math.min(1.1, maxSafeLateral);
-            const kNow = THREE.MathUtils.clamp(sampleSignedCurvature(activeCurve, u, 0.012) / 0.34, -1, 1);
-            const kPrev = THREE.MathUtils.clamp(sampleSignedCurvature(activeCurve, u - 0.016, 0.012) / 0.34, -1, 1);
-            const kNext = THREE.MathUtils.clamp(sampleSignedCurvature(activeCurve, u + 0.016, 0.012) / 0.34, -1, 1);
-            const apexNorm = THREE.MathUtils.clamp(kNow * 1.15 - kPrev * 0.28 - kNext * 0.24, -1, 1);
-            targetLateral = apexNorm * maxMicroLine;
+            // Alone / single-file: hold strictly dead-center (zero autonomous weaving or apex drift)
+            targetLateral = 0;
           }
           targetLateral = THREE.MathUtils.clamp(targetLateral, -maxSafeLateral, maxSafeLateral);
 
