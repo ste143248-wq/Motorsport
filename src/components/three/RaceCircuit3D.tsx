@@ -1856,7 +1856,10 @@ function RaceCircuit3D({
     const carBadges = new Map<string, PositionBadgeHandle>();
     const carCompounds = new Map<string, TireCompound>();
     const gridSlotMap = new Map<string, number>();
-    const overtakeLaneMap = new Map<string, { overtakeSide: -1 | 0 | 1; overtakeLockTimer: number }>();
+    const overtakeLaneMap = new Map<
+      string,
+      { overtakeSide: -1 | 0 | 1; overtakeLockTimer: number; overtakingTargetId: string | null }
+    >();
     const pitMotionMap = new Map<
       string,
       {
@@ -3155,7 +3158,12 @@ function RaceCircuit3D({
             let hasSideBySideOverlap = false;
             let aheadLeftBlocked = false;
             let aheadRightBlocked = false;
-            const nearbyCars: Array<{ signedMeters: number; lat: number; speedMs: number }> = [];
+            const nearbyCars: Array<{
+              driverId: string;
+              signedMeters: number;
+              lat: number;
+              speedMs: number;
+            }> = [];
             for (let j = 0; j < count; j++) {
               if (j === i) continue;
               const other = activeEntries[j];
@@ -3163,11 +3171,16 @@ function RaceCircuit3D({
               if (dU > 0.5) dU -= 1;
               if (dU < -0.5) dU += 1;
               const signedMeters = dU * totalTrackLength;
-              if (signedMeters >= -5.5 && signedMeters <= overtakeTriggerMeters) {
+              if (signedMeters >= -6.2 && signedMeters <= overtakeTriggerMeters) {
                 const otherLat =
                   assignedLatMap.get(other.car.driverId) ?? (other.car.smoothLateral ?? 0);
                 const otherSpeedMs = other.car.currentSpeed || other.car.speedKmh / 3.6;
-                nearbyCars.push({ signedMeters, lat: otherLat, speedMs: otherSpeedMs });
+                nearbyCars.push({
+                  driverId: other.car.driverId,
+                  signedMeters,
+                  lat: otherLat,
+                  speedMs: otherSpeedMs,
+                });
                 if (signedMeters > 0 && signedMeters < closestAheadDist) {
                   closestAheadDist = signedMeters;
                   closestAheadCar = other;
@@ -3199,21 +3212,44 @@ function RaceCircuit3D({
 
             const prevState = overtakeLaneMap.get(entry.car.driverId);
             const isSideLocked = Boolean(prevState && prevState.overtakeSide !== 0 && prevState.overtakeLockTimer > 0);
+            // Do NOT cut back toward center until the overtaken car is cleared by > 6.2m longitudinally
+            let stillClearingOvertake = false;
+            if (prevState && prevState.overtakeSide !== 0) {
+              if (prevState.overtakingTargetId) {
+                const targetEntry = activeEntries.find((e) => e.car.driverId === prevState.overtakingTargetId);
+                if (targetEntry) {
+                  let dUToTarget = entry.effU - targetEntry.effU;
+                  if (dUToTarget > 0.5) dUToTarget -= 1;
+                  if (dUToTarget < -0.5) dUToTarget += 1;
+                  const alongPastTarget = dUToTarget * totalTrackLength; // positive when ahead of overtaken car
+                  if (alongPastTarget >= -overtakeTriggerMeters && alongPastTarget <= 6.2) {
+                    stillClearingOvertake = true;
+                  }
+                }
+              }
+              if (
+                !stillClearingOvertake &&
+                nearbyCars.some((n) => n.signedMeters >= -6.2 && n.signedMeters <= 0)
+              ) {
+                stillClearingOvertake = true;
+              }
+            }
             let finalLat = baseLat;
 
-            if (isSideLocked && prevState && !bothAheadLanesBlocked) {
-              // Strictly hold the previously committed side for the full 3.0s lock (zero left<->right zig-zag)
+            if (prevState && prevState.overtakeSide !== 0 && (stillClearingOvertake || (isSideLocked && !bothAheadLanesBlocked))) {
+              // Hold the committed overtake lane while side-by-side or until cleared by > 6.2m (zero cut-in / zig-zag)
               finalLat = THREE.MathUtils.clamp(
                 prevState.overtakeSide * overtakeLaneMag,
                 -maxSafeLateral,
                 maxSafeLateral
               );
-              if (isAttemptingOvertake || hasSideBySideOverlap) {
-                // Keep side alive while wheel-to-wheel or actively closing
+              if (isAttemptingOvertake && !prevState.overtakingTargetId && closestAheadCar) {
+                prevState.overtakingTargetId = closestAheadCar.car.driverId;
+              }
+              if (isAttemptingOvertake || hasSideBySideOverlap || stillClearingOvertake) {
                 avoidLatMap.set(entry.car.driverId, finalLat);
               } else {
-                // Even if pass cleared slightly early, keep soft commitment until lock expires only if near another car
-                const anyClose = nearbyCars.some((n) => Math.abs(n.signedMeters) < 8.5);
+                const anyClose = nearbyCars.some((n) => n.signedMeters >= -6.2 && n.signedMeters <= 8.5);
                 if (anyClose) {
                   avoidLatMap.set(entry.car.driverId, finalLat);
                 }
@@ -3221,7 +3257,11 @@ function RaceCircuit3D({
             } else if (bothAheadLanesBlocked && !hasSideBySideOverlap) {
               // 3rd car behind 2 side-by-side cars: stay calmly in single-file slipstream behind them
               finalLat = THREE.MathUtils.clamp(baseLat, -maxSafeLateral, maxSafeLateral);
-              overtakeLaneMap.set(entry.car.driverId, { overtakeSide: 0, overtakeLockTimer: 0 });
+              overtakeLaneMap.set(entry.car.driverId, {
+                overtakeSide: 0,
+                overtakeLockTimer: 0,
+                overtakingTargetId: null,
+              });
             } else if (isAttemptingOvertake) {
               const overtakeCandidates: ReadonlyArray<-1 | 1> = [-1, 1];
               let bestSide: -1 | 1 = curLat < 0 ? -1 : 1;
@@ -3261,19 +3301,24 @@ function RaceCircuit3D({
                   -maxSafeLateral,
                   maxSafeLateral
                 );
-                // Commit side for at least 3.0 seconds
+                // Commit side for at least 3.0 seconds and track overtaken car until cleared by > 6.2m
                 overtakeLaneMap.set(entry.car.driverId, {
                   overtakeSide: bestSide,
                   overtakeLockTimer: 3.0,
+                  overtakingTargetId: closestAheadCar ? closestAheadCar.car.driverId : null,
                 });
                 avoidLatMap.set(entry.car.driverId, finalLat);
               } else {
-                overtakeLaneMap.set(entry.car.driverId, { overtakeSide: 0, overtakeLockTimer: 0 });
+                overtakeLaneMap.set(entry.car.driverId, {
+                  overtakeSide: 0,
+                  overtakeLockTimer: 0,
+                  overtakingTargetId: null,
+                });
                 finalLat = THREE.MathUtils.clamp(baseLat, -maxSafeLateral, maxSafeLateral);
               }
             } else {
-              // Lock expired and not overtaking: glide smoothly back to single-file
-              if (prevState && prevState.overtakeLockTimer <= 0) {
+              // Lock expired, cleared > 6.2m past overtaken car, and not overtaking: glide smoothly back to single-file
+              if (prevState && prevState.overtakeLockTimer <= 0 && !stillClearingOvertake) {
                 overtakeLaneMap.delete(entry.car.driverId);
               }
               finalLat = THREE.MathUtils.clamp(baseLat, -maxSafeLateral, maxSafeLateral);
@@ -4212,17 +4257,17 @@ function RaceCircuit3D({
         });
       });
 
-      // Post-calculation 3-iteration Hard Bumper Constraint (active on-track cars only, ordered 1st -> 20th)
+      // Post-calculation 4-iteration 360° Rectangular Collision Shield (active on-track cars only, ordered 1st -> 20th)
       if (!isPreStartGrid && frameCarEntries.length > 1) {
         const trackOrdered = frameCarEntries
           .filter((e) => !e.car.inPitLane && !e.car.retired)
           .sort((a, b) => a.car.position - b.car.position);
 
-        const MIN_BUMPER_ALONG = 5.35;
-        const MIN_LANE_ACROSS = 2.15;
+        const BOX_ALONG = 5.45;
+        const BOX_ACROSS = 2.30;
         const CHECK_DIST_SQ = 100; // 10m radius
 
-        for (let iter = 0; iter < 3; iter++) {
+        for (let iter = 0; iter < 4; iter++) {
           for (let backIdx = 1; backIdx < trackOrdered.length; backIdx++) {
             const back = trackOrdered[backIdx];
             for (let frontIdx = 0; frontIdx < backIdx; frontIdx++) {
@@ -4240,14 +4285,17 @@ function RaceCircuit3D({
               const rx = fz;
               const rz = -fx;
 
-              const along = dx * fx + dz * fz; // negative if back is behind front
-              let across = dx * rx + dz * rz;
+              const along = dx * fx + dz * fz;
+              const across = dx * rx + dz * rz;
 
-              if (Math.abs(across) >= MIN_LANE_ACROSS) continue;
+              if (Math.abs(along) >= BOX_ALONG || Math.abs(across) >= BOX_ACROSS) continue;
 
-              // Side-by-side contact check: push only the attacking/trailing car along right to >= 2.15m
-              if (Math.abs(along) < 5.0 && Math.abs(across) >= 1.1) {
-                const pushSign =
+              const penAlong = BOX_ALONG - Math.abs(along);
+              const penAcross = BOX_ACROSS - Math.abs(across);
+
+              if (penAcross < penAlong) {
+                // Minimum penetration on lateral axis: push only back car toward the free side within ±maxSafeLateral
+                const naturalSign =
                   Math.abs(across) > 0.02
                     ? across >= 0
                       ? 1
@@ -4255,30 +4303,34 @@ function RaceCircuit3D({
                     : back.car.driverId < front.car.driverId
                       ? -1
                       : 1;
-                const targetAcross = pushSign * MIN_LANE_ACROSS;
-                const candX = front.pos.x + fx * along + rx * targetAcross;
-                const candZ = front.pos.z + fz * along + rz * targetAcross;
-                const backLat =
+
+                const candAcross = naturalSign * BOX_ACROSS;
+                const candX = front.pos.x + fx * along + rx * candAcross;
+                const candZ = front.pos.z + fz * along + rz * candAcross;
+                const candLat =
                   (candX - back.basePt.x) * back.baseSide.x +
                   (candZ - back.basePt.z) * back.baseSide.z;
-                if (Math.abs(backLat) <= maxSafeLateral) {
+
+                if (Math.abs(candLat) <= maxSafeLateral) {
                   back.pos.x = candX;
                   back.pos.z = candZ;
                   back.car.smoothLateral = THREE.MathUtils.clamp(
-                    backLat,
+                    candLat,
                     -maxSafeLateral,
                     maxSafeLateral
                   );
                   back.wasConstrained = true;
                   continue;
                 }
-                // Try opposite side if still within safe asphalt margin
-                const oppAcross = -pushSign * MIN_LANE_ACROSS;
+
+                // Try opposite side of track if it fits cleanly within ±maxSafeLateral
+                const oppAcross = -naturalSign * BOX_ACROSS;
                 const oppX = front.pos.x + fx * along + rx * oppAcross;
                 const oppZ = front.pos.z + fz * along + rz * oppAcross;
                 const oppLat =
                   (oppX - back.basePt.x) * back.baseSide.x +
                   (oppZ - back.basePt.z) * back.baseSide.z;
+
                 if (Math.abs(oppLat) <= maxSafeLateral) {
                   back.pos.x = oppX;
                   back.pos.z = oppZ;
@@ -4292,23 +4344,21 @@ function RaceCircuit3D({
                 }
               }
 
-              // Hard longitudinal bumper clamp: mathematically blocks nose-to-tail overlap
-              if (along > -MIN_BUMPER_ALONG) {
-                across = THREE.MathUtils.clamp(across, -maxSafeLateral, maxSafeLateral);
-                back.pos.x = front.pos.x - fx * MIN_BUMPER_ALONG + rx * across;
-                back.pos.z = front.pos.z - fz * MIN_BUMPER_ALONG + rz * across;
-                const backLat =
-                  (back.pos.x - back.basePt.x) * back.baseSide.x +
-                  (back.pos.z - back.basePt.z) * back.baseSide.z;
-                if (Math.abs(backLat) > maxSafeLateral) {
-                  const clampedLat = THREE.MathUtils.clamp(backLat, -maxSafeLateral, maxSafeLateral);
-                  const corr = clampedLat - backLat;
-                  back.pos.x += back.baseSide.x * corr;
-                  back.pos.z += back.baseSide.z * corr;
-                  back.car.smoothLateral = clampedLat;
-                }
-                back.wasConstrained = true;
+              // Minimum penetration on longitudinal axis (or narrow-track fallback): push only back car along -forward
+              const clampedAcross = THREE.MathUtils.clamp(across, -maxSafeLateral, maxSafeLateral);
+              back.pos.x = front.pos.x - fx * BOX_ALONG + rx * clampedAcross;
+              back.pos.z = front.pos.z - fz * BOX_ALONG + rz * clampedAcross;
+              const backLat =
+                (back.pos.x - back.basePt.x) * back.baseSide.x +
+                (back.pos.z - back.basePt.z) * back.baseSide.z;
+              if (Math.abs(backLat) > maxSafeLateral) {
+                const clampedLat = THREE.MathUtils.clamp(backLat, -maxSafeLateral, maxSafeLateral);
+                const corr = clampedLat - backLat;
+                back.pos.x += back.baseSide.x * corr;
+                back.pos.z += back.baseSide.z * corr;
+                back.car.smoothLateral = clampedLat;
               }
+              back.wasConstrained = true;
             }
           }
         }
