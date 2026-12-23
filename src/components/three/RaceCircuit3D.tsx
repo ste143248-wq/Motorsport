@@ -597,6 +597,325 @@ function createSoftParticleTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+interface SafetyCarHandle {
+  group: THREE.Group;
+  wheels: THREE.Object3D[];
+  leftAmberMat: THREE.MeshStandardMaterial;
+  rightAmberMat: THREE.MeshStandardMaterial;
+  centerWhiteMat: THREE.MeshStandardMaterial;
+  dispose: () => void;
+}
+
+/**
+ * Lightweight metallic silver Safety Car coupe/sedan (+Z forward) with flashing amber roof lightbar.
+ */
+function buildSafetyCar3D(scale = 1): SafetyCarHandle {
+  const group = new THREE.Group();
+  const geoms: THREE.BufferGeometry[] = [];
+  const mats: THREE.Material[] = [];
+  const tG = <T extends THREE.BufferGeometry>(g: T): T => {
+    geoms.push(g);
+    return g;
+  };
+  const tM = <T extends THREE.Material>(m: T): T => {
+    mats.push(m);
+    return m;
+  };
+
+  const silverBodyMat = tM(
+    new THREE.MeshPhysicalMaterial({
+      color: 0xd4d8de,
+      metalness: 0.78,
+      roughness: 0.22,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.08,
+    })
+  );
+  const darkGlassMat = tM(
+    new THREE.MeshPhysicalMaterial({
+      color: 0x0f172a,
+      metalness: 0.85,
+      roughness: 0.1,
+      clearcoat: 1.0,
+    })
+  );
+  const trimMat = tM(
+    new THREE.MeshStandardMaterial({
+      color: 0x18181b,
+      metalness: 0.35,
+      roughness: 0.55,
+    })
+  );
+  const headlightMat = tM(
+    new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: 0xe0f2fe,
+      emissiveIntensity: 2.2,
+      roughness: 0.2,
+    })
+  );
+  const tailLightMat = tM(
+    new THREE.MeshStandardMaterial({
+      color: 0xdc2626,
+      emissive: 0xef4444,
+      emissiveIntensity: 1.8,
+      roughness: 0.2,
+    })
+  );
+  const tireMat = tM(
+    new THREE.MeshStandardMaterial({ color: 0x141417, roughness: 0.86, metalness: 0.08 })
+  );
+  const rimMat = tM(
+    new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.22, metalness: 0.9 })
+  );
+  const leftAmberMat = tM(
+    new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 3.6,
+      roughness: 0.18,
+    })
+  );
+  const rightAmberMat = tM(
+    new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xf97316,
+      emissiveIntensity: 0.2,
+      roughness: 0.18,
+    })
+  );
+  const centerWhiteMat = tM(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0xffffff,
+      emissiveIntensity: 0.3,
+      roughness: 0.15,
+    })
+  );
+
+  // Lower body shell (+Z forward)
+  const chassis = new THREE.Mesh(tG(new THREE.BoxGeometry(1.88, 0.56, 4.42)), silverBodyMat);
+  chassis.position.set(0, 0.52, 0);
+  chassis.castShadow = true;
+  chassis.receiveShadow = true;
+  group.add(chassis);
+
+  // Sculpted front hood bevel
+  const hood = new THREE.Mesh(tG(new THREE.BoxGeometry(1.76, 0.18, 1.45)), silverBodyMat);
+  hood.position.set(0, 0.82, 1.28);
+  hood.rotation.x = 0.09;
+  group.add(hood);
+
+  // Cabin greenhouse
+  const cabin = new THREE.Mesh(tG(new THREE.BoxGeometry(1.58, 0.52, 2.0)), darkGlassMat);
+  cabin.position.set(0, 1.02, -0.18);
+  cabin.castShadow = true;
+  group.add(cabin);
+
+  // Silver roof cap
+  const roof = new THREE.Mesh(tG(new THREE.BoxGeometry(1.5, 0.08, 1.55)), silverBodyMat);
+  roof.position.set(0, 1.29, -0.2);
+  group.add(roof);
+
+  // Black front splitter & rear diffuser
+  const splitter = new THREE.Mesh(tG(new THREE.BoxGeometry(1.9, 0.08, 0.45)), trimMat);
+  splitter.position.set(0, 0.24, 2.12);
+  group.add(splitter);
+
+  const rearWing = new THREE.Mesh(tG(new THREE.BoxGeometry(1.72, 0.07, 0.26)), trimMat);
+  rearWing.position.set(0, 0.96, -2.02);
+  rearWing.rotation.x = 0.18;
+  group.add(rearWing);
+
+  // LED headlights (+Z front) & rear lightbar (-Z back)
+  [-0.64, 0.64].forEach((x) => {
+    const hl = new THREE.Mesh(tG(new THREE.BoxGeometry(0.42, 0.11, 0.08)), headlightMat);
+    hl.position.set(x, 0.62, 2.22);
+    group.add(hl);
+  });
+  const tailBar = new THREE.Mesh(tG(new THREE.BoxGeometry(1.62, 0.11, 0.08)), tailLightMat);
+  tailBar.position.set(0, 0.66, -2.22);
+  group.add(tailBar);
+
+  // Roof Safety Lightbar (amber left/right + white center strobe)
+  const barBase = new THREE.Mesh(tG(new THREE.BoxGeometry(1.24, 0.09, 0.28)), trimMat);
+  barBase.position.set(0, 1.37, -0.1);
+  group.add(barBase);
+
+  const leftBeacon = new THREE.Mesh(tG(new THREE.BoxGeometry(0.42, 0.14, 0.22)), leftAmberMat);
+  leftBeacon.position.set(-0.36, 1.44, -0.1);
+  group.add(leftBeacon);
+
+  const rightBeacon = new THREE.Mesh(tG(new THREE.BoxGeometry(0.42, 0.14, 0.22)), rightAmberMat);
+  rightBeacon.position.set(0.36, 1.44, -0.1);
+  group.add(rightBeacon);
+
+  const centerBeacon = new THREE.Mesh(tG(new THREE.BoxGeometry(0.24, 0.13, 0.22)), centerWhiteMat);
+  centerBeacon.position.set(0, 1.44, -0.1);
+  group.add(centerBeacon);
+
+  // 4 Wheels
+  const wheelGeo = tG(new THREE.CylinderGeometry(0.33, 0.33, 0.26, 16));
+  wheelGeo.rotateZ(Math.PI / 2);
+  const rimGeo = tG(new THREE.CylinderGeometry(0.2, 0.2, 0.28, 12));
+  rimGeo.rotateZ(Math.PI / 2);
+
+  const wheels: THREE.Object3D[] = [];
+  const wCoords: [number, number, number][] = [
+    [-0.89, 0.33, 1.34],
+    [0.89, 0.33, 1.34],
+    [-0.89, 0.33, -1.32],
+    [0.89, 0.33, -1.32],
+  ];
+  wCoords.forEach(([x, y, z]) => {
+    const wg = new THREE.Group();
+    wg.position.set(x, y, z);
+    wg.add(new THREE.Mesh(wheelGeo, tireMat));
+    wg.add(new THREE.Mesh(rimGeo, rimMat));
+    group.add(wg);
+    wheels.push(wg);
+  });
+
+  group.scale.setScalar(scale);
+
+  return {
+    group,
+    wheels,
+    leftAmberMat,
+    rightAmberMat,
+    centerWhiteMat,
+    dispose() {
+      geoms.forEach((g) => g.dispose());
+      mats.forEach((m) => m.dispose());
+    },
+  };
+}
+
+interface DynamicParticlePool {
+  points: THREE.Points;
+  spawn: (
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    lifeSec: number,
+    r?: number,
+    g?: number,
+    b?: number
+  ) => void;
+  update: (dt: number, gravity: number, drag: number) => void;
+  dispose: () => void;
+}
+
+function createDynamicParticlePool(
+  capacity: number,
+  texture: THREE.Texture,
+  size: number,
+  additive: boolean,
+  opacity: number,
+  useVertexColors: boolean,
+  baseColorHex: number
+): DynamicParticlePool {
+  const positions = new Float32Array(capacity * 3);
+  const colors = useVertexColors ? new Float32Array(capacity * 3) : null;
+  const vx = new Float32Array(capacity);
+  const vy = new Float32Array(capacity);
+  const vz = new Float32Array(capacity);
+  const life = new Float32Array(capacity);
+  const maxLife = new Float32Array(capacity);
+
+  for (let i = 0; i < capacity; i++) {
+    positions[i * 3 + 1] = -9999;
+    life[i] = 0;
+    maxLife[i] = 1;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  if (colors) {
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  }
+
+  const mat = new THREE.PointsMaterial({
+    map: texture,
+    color: useVertexColors ? 0xffffff : baseColorHex,
+    vertexColors: useVertexColors,
+    size,
+    transparent: true,
+    opacity,
+    depthWrite: false,
+    blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    sizeAttenuation: true,
+  });
+
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+
+  let cursor = 0;
+  let hadLiveLastFrame = false;
+
+  return {
+    points,
+    spawn(x, y, z, pvx, pvy, pvz, lifeSec, r = 1, g = 1, b = 1) {
+      const i = cursor;
+      cursor = (cursor + 1) % capacity;
+      const idx = i * 3;
+      positions[idx] = x;
+      positions[idx + 1] = y;
+      positions[idx + 2] = z;
+      vx[i] = pvx;
+      vy[i] = pvy;
+      vz[i] = pvz;
+      life[i] = lifeSec;
+      maxLife[i] = Math.max(0.05, lifeSec);
+      if (colors) {
+        colors[idx] = r;
+        colors[idx + 1] = g;
+        colors[idx + 2] = b;
+      }
+    },
+    update(dt, gravity, drag) {
+      const damp = Math.exp(-drag * dt);
+      let anyLive = false;
+      for (let i = 0; i < capacity; i++) {
+        if (life[i] <= 0) continue;
+        life[i] -= dt;
+        const idx = i * 3;
+        if (life[i] <= 0) {
+          positions[idx + 1] = -9999;
+          continue;
+        }
+        anyLive = true;
+        vx[i] *= damp;
+        vz[i] *= damp;
+        vy[i] += gravity * dt;
+        positions[idx] += vx[i] * dt;
+        positions[idx + 1] += vy[i] * dt;
+        positions[idx + 2] += vz[i] * dt;
+        if (colors) {
+          const fade = Math.max(0.15, life[i] / maxLife[i]);
+          colors[idx] *= 0.995;
+          colors[idx + 1] = Math.max(0.25, colors[idx + 1] * (0.94 + fade * 0.05));
+          colors[idx + 2] *= 0.88;
+        }
+      }
+      if (anyLive || hadLiveLastFrame) {
+        geo.getAttribute('position').needsUpdate = true;
+        if (colors) {
+          geo.getAttribute('color').needsUpdate = true;
+        }
+      }
+      hadLiveLastFrame = anyLive;
+    },
+    dispose() {
+      geo.dispose();
+      mat.dispose();
+    },
+  };
+}
+
 // Pre-allocated math helpers (zero GC inside animation loop)
 const _pt = new THREE.Vector3();
 const _tan = new THREE.Vector3();
@@ -1510,6 +1829,26 @@ function RaceCircuit3D({
     spraySystem.visible = !isLowInit && isWetInit;
     scene.add(spraySystem);
 
+    // Lightweight race-event particle pools (sparks, engine smoke, gravel/dust)
+    const sparksPool = createDynamicParticlePool(240, sprayTex, 1.15, true, 0.95, true, 0xffffff);
+    const smokePool = createDynamicParticlePool(260, sprayTex, 2.8, false, 0.42, false, 0xd4d4d8);
+    const dustPool = createDynamicParticlePool(220, sprayTex, 3.5, false, 0.5, false, 0xc2a87e);
+    scene.add(sparksPool.points, smokePool.points, dustPool.points);
+
+    const retiredTracksideMap = new Map<
+      string,
+      {
+        pos: THREE.Vector3;
+        quat: THREE.Quaternion;
+        incidentType: 'CRASH' | 'MECHANICAL';
+        retiredAtLeaderLap: number;
+        dustBurstLeft: number;
+        hidden: boolean;
+      }
+    >();
+    const wasActiveRaceCarSet = new Set<string>();
+    const lastCarTrackPosMap = new Map<string, { u: number; pos: THREE.Vector3; tan: THREE.Vector3 }>();
+
     // Build 20 Formula 3D Cars + Badges ONLY for P1 & P2
     const initialCars = carsRef.current;
     const carHandles = new Map<string, BuiltCarHandle>();
@@ -1558,18 +1897,7 @@ function RaceCircuit3D({
       }
     });
 
-    const scHandle = buildFormulaCar(
-      {
-        pattern: initialCars[0]?.livery.pattern ?? ('STRIPES' as never),
-        primaryColor: '#f59e0b',
-        secondaryColor: '#18181b',
-        accentColor: '#ffffff',
-      },
-      'SC',
-      TireCompound.MEDIUM,
-      maxAniso,
-      CAR_SCALE * 1.08
-    );
+    const scHandle = buildSafetyCar3D(CAR_SCALE * 1.12);
     scHandle.group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) obj.frustumCulled = false;
     });
@@ -2757,6 +3085,19 @@ function RaceCircuit3D({
       const accordionAlpha = 1 - Math.exp(-5.0 * frameDelta);
       const visualUMap = new Map<string, number>();
       const avoidLatMap = new Map<string, number>();
+      const wheelToWheelSet = new Set<string>();
+
+      let currentLeaderLap = 1;
+      let raceLeaderCar: RaceCarTelemetry | null = null;
+      for (let li = 0; li < cars.length; li++) {
+        const lc = cars[li];
+        if (!lc.retired && lc.lap > currentLeaderLap) {
+          currentLeaderLap = lc.lap;
+        }
+        if (!lc.retired && !lc.inPitLane && (!raceLeaderCar || lc.position < raceLeaderCar.position)) {
+          raceLeaderCar = lc;
+        }
+      }
 
       if (!isPreStartGrid) {
         // Advance per-car overtake lock timers by real frame delta (frozen cleanly during pause)
@@ -2956,6 +3297,10 @@ function RaceCircuit3D({
                 const latA = assignedLatMap.get(entryA.car.driverId) ?? (entryA.car.smoothLateral ?? 0);
                 const latB = assignedLatMap.get(entryB.car.driverId) ?? (entryB.car.smoothLateral ?? 0);
                 const latSep = Math.abs(latA - latB);
+                if (latSep < 2.85) {
+                  wheelToWheelSet.add(entryA.car.driverId);
+                  wheelToWheelSet.add(entryB.car.driverId);
+                }
                 if (latSep < 2.4) {
                   const midLat = (latA + latB) * 0.5;
                   const stateA = overtakeLaneMap.get(entryA.car.driverId);
@@ -3087,6 +3432,19 @@ function RaceCircuit3D({
         }
       }
 
+      interface FrameCarEntry {
+        car: RaceCarTelemetry;
+        idx: number;
+        handle: BuiltCarHandle;
+        badge: PositionBadgeHandle | undefined;
+        pos: THREE.Vector3;
+        tan: THREE.Vector3;
+        basePt: THREE.Vector3;
+        baseSide: THREE.Vector3;
+        wasConstrained: boolean;
+      }
+      const frameCarEntries: FrameCarEntry[] = [];
+
       cars.forEach((car, idx) => {
         const handle = carHandles.get(car.driverId);
         if (!handle) return;
@@ -3100,16 +3458,112 @@ function RaceCircuit3D({
 
         if (car.retired) {
           visualLagMap.delete(car.driverId);
-          handle.group.visible = false;
           if (badge) badge.sprite.visible = false;
           if (spraySystem.visible && idx < 20) {
             for (let s = 0; s < 10; s++) {
               sprayPos[(idx * 10 + s) * 3 + 1] = -9999;
             }
           }
+
+          let parked = retiredTracksideMap.get(car.driverId);
+          if (!parked && wasActiveRaceCarSet.has(car.driverId) && !isPreStartGrid) {
+            const last = lastCarTrackPosMap.get(car.driverId);
+            const uRet = last?.u ?? ((car.trackProgress % 1) + 1) % 1;
+            activeCurve.getPointAt(uRet, _pt);
+            activeCurve.getTangentAt(uRet, _tan).normalize();
+            _side.crossVectors(_up, _tan).normalize();
+            const isCrash =
+              car.incidentReason === 'CRASH' ||
+              car.incidentReason === 'WING_DAMAGE' ||
+              /(incidente|crash|muro|urto|barriera)/i.test(car.retireReason ?? '');
+            const sideSign: -1 | 1 = (car.smoothLateral ?? 0) >= 0 ? 1 : -1;
+            const parkPos = _pt
+              .clone()
+              .addScaledVector(_side, sideSign * (trackHalfWidth + 2.8));
+            parkPos.y = activeGlb ? _pt.y : Y_CARS;
+
+            const yawAngle = isCrash ? sideSign * 0.42 : sideSign * 0.14;
+            const parkTan = _tan.clone().applyAxisAngle(_up, yawAngle).normalize();
+            _lookTarget.copy(parkPos).add(parkTan);
+            _lookMat.lookAt(_lookTarget, parkPos, _up);
+            const parkQuat = new THREE.Quaternion().setFromRotationMatrix(_lookMat);
+
+            parked = {
+              pos: parkPos,
+              quat: parkQuat,
+              incidentType: isCrash ? 'CRASH' : 'MECHANICAL',
+              retiredAtLeaderLap: currentLeaderLap,
+              dustBurstLeft: isCrash ? 1.5 : 0.45,
+              hidden: false,
+            };
+            retiredTracksideMap.set(car.driverId, parked);
+
+            // Immediate dust/gravel cloud burst at the exit point
+            const burstCount = isCrash ? 34 : 14;
+            for (let b = 0; b < burstCount; b++) {
+              const ang = Math.random() * Math.PI * 2;
+              const spd = 1.5 + Math.random() * (isCrash ? 6.5 : 3.2);
+              dustPool.spawn(
+                parkPos.x + (Math.random() - 0.5) * 2.2,
+                parkPos.y + 0.35 + Math.random() * 0.6,
+                parkPos.z + (Math.random() - 0.5) * 2.2,
+                Math.cos(ang) * spd,
+                1.2 + Math.random() * (isCrash ? 3.5 : 1.8),
+                Math.sin(ang) * spd,
+                1.0 + Math.random() * 1.1
+              );
+            }
+          }
+
+          if (parked && !parked.hidden) {
+            // Keep stranded car parked off-asphalt for 1-2 laps with flashing rear rain light
+            if (currentLeaderLap - parked.retiredAtLeaderLap >= 2) {
+              parked.hidden = true;
+              handle.group.visible = false;
+            } else {
+              handle.group.visible = true;
+              handle.group.position.copy(parked.pos);
+              handle.group.quaternion.copy(parked.quat);
+              handle.rainLightMaterial.emissiveIntensity =
+                Math.sin(now * 0.014) > 0 ? 4.8 : 0.15;
+
+              if (speed > 0) {
+                if (parked.dustBurstLeft > 0) {
+                  parked.dustBurstLeft = Math.max(0, parked.dustBurstLeft - frameDelta);
+                  if (Math.random() < 0.7) {
+                    dustPool.spawn(
+                      parked.pos.x + (Math.random() - 0.5) * 2.0,
+                      parked.pos.y + 0.4,
+                      parked.pos.z + (Math.random() - 0.5) * 2.0,
+                      (Math.random() - 0.5) * 2.2,
+                      1.1 + Math.random() * 1.6,
+                      (Math.random() - 0.5) * 2.2,
+                      0.8 + Math.random() * 0.6
+                    );
+                  }
+                }
+                if (parked.incidentType === 'MECHANICAL' && Math.random() < 0.55) {
+                  smokePool.spawn(
+                    parked.pos.x + (Math.random() - 0.5) * 0.5,
+                    parked.pos.y + 0.9,
+                    parked.pos.z + (Math.random() - 0.5) * 0.5,
+                    (Math.random() - 0.5) * 0.9,
+                    1.8 + Math.random() * 1.6,
+                    (Math.random() - 0.5) * 0.9,
+                    0.9 + Math.random() * 0.6
+                  );
+                }
+              }
+            }
+          } else {
+            handle.group.visible = false;
+          }
           return;
         }
         handle.group.visible = true;
+        if (!isPreStartGrid && !car.inPitLane) {
+          wasActiveRaceCarSet.add(car.driverId);
+        }
 
         if (carCompounds.get(car.driverId) !== car.compound) {
           carCompounds.set(car.driverId, car.compound);
@@ -3745,22 +4199,149 @@ function RaceCircuit3D({
           }
         }
 
+        frameCarEntries.push({
+          car,
+          idx,
+          handle,
+          badge,
+          pos: _carPos.clone(),
+          tan: _tan.clone(),
+          basePt: _pt.clone(),
+          baseSide: _side.clone(),
+          wasConstrained: false,
+        });
+      });
+
+      // Post-calculation 3-iteration Hard Bumper Constraint (active on-track cars only, ordered 1st -> 20th)
+      if (!isPreStartGrid && frameCarEntries.length > 1) {
+        const trackOrdered = frameCarEntries
+          .filter((e) => !e.car.inPitLane && !e.car.retired)
+          .sort((a, b) => a.car.position - b.car.position);
+
+        const MIN_BUMPER_ALONG = 5.35;
+        const MIN_LANE_ACROSS = 2.15;
+        const CHECK_DIST_SQ = 100; // 10m radius
+
+        for (let iter = 0; iter < 3; iter++) {
+          for (let backIdx = 1; backIdx < trackOrdered.length; backIdx++) {
+            const back = trackOrdered[backIdx];
+            for (let frontIdx = 0; frontIdx < backIdx; frontIdx++) {
+              const front = trackOrdered[frontIdx];
+              const dx = back.pos.x - front.pos.x;
+              const dz = back.pos.z - front.pos.z;
+              if (dx * dx + dz * dz > CHECK_DIST_SQ) continue;
+
+              // Local horizontal axes of the front car (never push front car)
+              const fLen = Math.hypot(front.tan.x, front.tan.z);
+              if (fLen < 1e-5) continue;
+              const fx = front.tan.x / fLen;
+              const fz = front.tan.z / fLen;
+              // right = cross(up(0,1,0), forward(fx,0,fz)) = (fz, 0, -fx)
+              const rx = fz;
+              const rz = -fx;
+
+              const along = dx * fx + dz * fz; // negative if back is behind front
+              let across = dx * rx + dz * rz;
+
+              if (Math.abs(across) >= MIN_LANE_ACROSS) continue;
+
+              // Side-by-side contact check: push only the attacking/trailing car along right to >= 2.15m
+              if (Math.abs(along) < 5.0 && Math.abs(across) >= 1.1) {
+                const pushSign =
+                  Math.abs(across) > 0.02
+                    ? across >= 0
+                      ? 1
+                      : -1
+                    : back.car.driverId < front.car.driverId
+                      ? -1
+                      : 1;
+                const targetAcross = pushSign * MIN_LANE_ACROSS;
+                const candX = front.pos.x + fx * along + rx * targetAcross;
+                const candZ = front.pos.z + fz * along + rz * targetAcross;
+                const backLat =
+                  (candX - back.basePt.x) * back.baseSide.x +
+                  (candZ - back.basePt.z) * back.baseSide.z;
+                if (Math.abs(backLat) <= maxSafeLateral) {
+                  back.pos.x = candX;
+                  back.pos.z = candZ;
+                  back.car.smoothLateral = THREE.MathUtils.clamp(
+                    backLat,
+                    -maxSafeLateral,
+                    maxSafeLateral
+                  );
+                  back.wasConstrained = true;
+                  continue;
+                }
+                // Try opposite side if still within safe asphalt margin
+                const oppAcross = -pushSign * MIN_LANE_ACROSS;
+                const oppX = front.pos.x + fx * along + rx * oppAcross;
+                const oppZ = front.pos.z + fz * along + rz * oppAcross;
+                const oppLat =
+                  (oppX - back.basePt.x) * back.baseSide.x +
+                  (oppZ - back.basePt.z) * back.baseSide.z;
+                if (Math.abs(oppLat) <= maxSafeLateral) {
+                  back.pos.x = oppX;
+                  back.pos.z = oppZ;
+                  back.car.smoothLateral = THREE.MathUtils.clamp(
+                    oppLat,
+                    -maxSafeLateral,
+                    maxSafeLateral
+                  );
+                  back.wasConstrained = true;
+                  continue;
+                }
+              }
+
+              // Hard longitudinal bumper clamp: mathematically blocks nose-to-tail overlap
+              if (along > -MIN_BUMPER_ALONG) {
+                across = THREE.MathUtils.clamp(across, -maxSafeLateral, maxSafeLateral);
+                back.pos.x = front.pos.x - fx * MIN_BUMPER_ALONG + rx * across;
+                back.pos.z = front.pos.z - fz * MIN_BUMPER_ALONG + rz * across;
+                const backLat =
+                  (back.pos.x - back.basePt.x) * back.baseSide.x +
+                  (back.pos.z - back.basePt.z) * back.baseSide.z;
+                if (Math.abs(backLat) > maxSafeLateral) {
+                  const clampedLat = THREE.MathUtils.clamp(backLat, -maxSafeLateral, maxSafeLateral);
+                  const corr = clampedLat - backLat;
+                  back.pos.x += back.baseSide.x * corr;
+                  back.pos.z += back.baseSide.z * corr;
+                  back.car.smoothLateral = clampedLat;
+                }
+                back.wasConstrained = true;
+              }
+            }
+          }
+        }
+      }
+
+      // Final mesh placement, orientation, steering/suspension rig, and VFX pass
+      for (let fi = 0; fi < frameCarEntries.length; fi++) {
+        const entryF = frameCarEntries[fi];
+        const { car, idx, handle, badge, wasConstrained } = entryF;
+        _carPos.copy(entryF.pos);
+        _tan.copy(entryF.tan);
+
         // Orient car nose strictly from actual 3D displacement vector (forward spline + lateral apex/overtake motion)
         const prevPos = prevCarPosMap.get(car.driverId);
         let didMoveThisFrame = false;
         if (prevPos) {
-          _actualVel.subVectors(_carPos, prevPos);
-          const moveLenSq = _actualVel.lengthSq();
-          const isStationary = isPreStartGrid || (car.inPitLane && car.pitPhase === 'STOPPED');
-          if (!isStationary && moveLenSq > 1e-6 && moveLenSq < 400) {
-            const horizLen = Math.hypot(_actualVel.x, _actualVel.z);
-            if (horizLen > 1e-4) {
-              _actualVel.y = THREE.MathUtils.clamp(_actualVel.y, -horizLen * 0.35, horizLen * 0.35);
+          if (wasConstrained) {
+            // Sync prevPos cleanly when bumper constraint adjusted position to prevent orientation bounce/vibration
+            prevPos.copy(_carPos);
+          } else {
+            _actualVel.subVectors(_carPos, prevPos);
+            const moveLenSq = _actualVel.lengthSq();
+            const isStationary = isPreStartGrid || (car.inPitLane && car.pitPhase === 'STOPPED');
+            if (!isStationary && moveLenSq > 1e-6 && moveLenSq < 400) {
+              const horizLen = Math.hypot(_actualVel.x, _actualVel.z);
+              if (horizLen > 1e-4) {
+                _actualVel.y = THREE.MathUtils.clamp(_actualVel.y, -horizLen * 0.35, horizLen * 0.35);
+              }
+              _tan.copy(_actualVel).normalize();
+              didMoveThisFrame = true;
             }
-            _tan.copy(_actualVel).normalize();
-            didMoveThisFrame = true;
+            prevPos.copy(_carPos);
           }
-          prevPos.copy(_carPos);
         } else {
           prevCarPosMap.set(car.driverId, _carPos.clone());
         }
@@ -3889,18 +4470,118 @@ function RaceCircuit3D({
             }
           }
         }
-      });
+
+        // Track last on-track spline position for DNF dust/parking placement
+        if (!car.inPitLane && !isPreStartGrid) {
+          const uLast = ((visualUMap.get(car.driverId) ?? car.trackProgress) % 1 + 1) % 1;
+          const cached = lastCarTrackPosMap.get(car.driverId);
+          if (cached) {
+            cached.u = uLast;
+            cached.pos.copy(_carPos);
+            cached.tan.copy(_tan);
+          } else {
+            lastCarTrackPosMap.set(car.driverId, {
+              u: uLast,
+              pos: _carPos.clone(),
+              tan: _tan.clone(),
+            });
+          }
+        }
+
+        // Race-event VFX (active cars only, paused cleanly when speed === 0)
+        if (speed > 0 && !isPreStartGrid && !(car.inPitLane && car.pitPhase === 'STOPPED')) {
+          const isHighPush =
+            !car.inPitLane &&
+            car.speedKmh > 225 &&
+            (car.engineMode === 'SORPASSO' || car.paceMode === 'ATTACCO' || Boolean(car.ersBoostActive));
+          const isWheelToWheel = !car.inPitLane && wheelToWheelSet.has(car.driverId) && car.speedKmh > 95;
+
+          // 1. Bright orange/gold sparks under floor/flank on close battles or full attack/overtake speed
+          if (isWheelToWheel || isHighPush) {
+            const sparkCount = isWheelToWheel ? 2 : Math.random() < 0.65 ? 1 : 0;
+            const rx = -_tan.z;
+            const rz = _tan.x;
+            for (let sp = 0; sp < sparkCount; sp++) {
+              const sideSpread = (Math.random() - 0.5) * (isWheelToWheel ? 1.8 : 0.9);
+              const rearOff = 0.6 + Math.random() * 1.4;
+              const isGold = Math.random() < 0.45;
+              sparksPool.spawn(
+                _carPos.x - _tan.x * rearOff + rx * sideSpread,
+                _carPos.y + 0.14 + Math.random() * 0.12,
+                _carPos.z - _tan.z * rearOff + rz * sideSpread,
+                -_tan.x * (10 + Math.random() * 8) + rx * (Math.random() - 0.5) * 3.0,
+                1.4 + Math.random() * 2.8,
+                -_tan.z * (10 + Math.random() * 8) + rz * (Math.random() - 0.5) * 3.0,
+                0.18 + Math.random() * 0.16,
+                1.0,
+                isGold ? 0.82 : 0.54,
+                isGold ? 0.24 : 0.08
+              );
+            }
+          }
+
+          // 2. Light grey/white engine cover smoke when any component reliability < 25%
+          const minPartHealth = car.partHealth
+            ? Math.min(...Object.values(car.partHealth))
+            : car.carCondition;
+          if (minPartHealth < 25 && Math.random() < 0.65) {
+            smokePool.spawn(
+              _carPos.x - _tan.x * 0.85 + (Math.random() - 0.5) * 0.45,
+              _carPos.y + 0.82 + Math.random() * 0.2,
+              _carPos.z - _tan.z * 0.85 + (Math.random() - 0.5) * 0.45,
+              -_tan.x * (2.5 + Math.random() * 2.5) + (Math.random() - 0.5) * 0.8,
+              1.6 + Math.random() * 1.7,
+              -_tan.z * (2.5 + Math.random() * 2.5) + (Math.random() - 0.5) * 0.8,
+              0.7 + Math.random() * 0.6
+            );
+          }
+        }
+      }
       frameCounter++;
 
-      if (safetyCarActiveRef.current && curSession === 'RACE') {
+      // Update lightweight GPU particle pools
+      if (speed > 0) {
+        sparksPool.update(frameDelta, -14.0, 2.2);
+        smokePool.update(frameDelta, 0.35, 1.3);
+        dustPool.update(frameDelta, -1.6, 1.8);
+      }
+
+      // 3D Silver Safety Car sedan (real SC only — never VSC) leading ahead of the race leader
+      const scType = simCtxRef.current.scType;
+      const realScActive =
+        curSession === 'RACE' &&
+        safetyCarActiveRef.current &&
+        (scType === 'SC' || scType === undefined);
+      if (realScActive) {
+        const wasScHidden = !scHandle.group.visible;
         scHandle.group.visible = true;
-        const scT = ((safetyCarProgressRef.current % 1) + 1) % 1;
+        const scT = raceLeaderCar
+          ? (((raceLeaderCar.trackProgress + 16 / totalTrackLength) % 1) + 1) % 1
+          : ((safetyCarProgressRef.current % 1) + 1) % 1;
+        safetyCarProgressRef.current = scT;
         activeCurve.getPointAt(scT, _pt);
         activeCurve.getTangentAt(scT, _tan).normalize();
         const scY = activeGlb ? _pt.y : Y_CARS;
         scHandle.group.position.set(_pt.x, scY, _pt.z);
         _lookTarget.copy(_pt).add(_tan).setY(scY + _tan.y);
-        scHandle.group.lookAt(_lookTarget);
+        _lookMat.lookAt(_lookTarget, scHandle.group.position, _up);
+        _targetQuat.setFromRotationMatrix(_lookMat);
+        if (wasScHidden) {
+          scHandle.group.quaternion.copy(_targetQuat);
+        } else {
+          scHandle.group.quaternion.slerp(_targetQuat, 1 - Math.exp(-10.0 * frameDelta));
+        }
+
+        // Alternate flashing amber roof beacons + center white strobe
+        const flashPhase = Math.floor(now * 0.011) % 2;
+        scHandle.leftAmberMat.emissiveIntensity = flashPhase === 0 ? 4.2 : 0.15;
+        scHandle.rightAmberMat.emissiveIntensity = flashPhase === 1 ? 4.2 : 0.15;
+        scHandle.centerWhiteMat.emissiveIntensity = Math.sin(now * 0.025) > 0.65 ? 3.5 : 0.2;
+
+        const scSpin = speed > 0 ? 2.4 * frameDelta * Math.max(1, speed) * 4.5 : 0;
+        for (let w = 0; w < scHandle.wheels.length; w++) {
+          scHandle.wheels[w].rotation.x += scSpin;
+        }
       } else {
         scHandle.group.visible = false;
       }
@@ -4225,6 +4906,9 @@ function RaceCircuit3D({
       carHandles.forEach((h) => h.dispose());
       carBadges.forEach((b) => b.dispose());
       scHandle.dispose();
+      sparksPool.dispose();
+      smokePool.dispose();
+      dustPool.dispose();
       geoms.forEach((g) => g.dispose());
       disposables.forEach((d) => d.dispose());
       envTex.dispose();
