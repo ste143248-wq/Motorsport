@@ -3002,7 +3002,7 @@ function RaceCircuit3D({
       const getSafeLateralForFactor = (cf: number): number =>
         cf >= 0.85
           ? Math.min(2.45, trackHalfWidth * 0.46)
-          : Math.min(1.45, trackHalfWidth * 0.34);
+          : Math.min(0.95, trackHalfWidth * 0.34);
       const getSafeLateralAtU = (u: number): number =>
         getSafeLateralForFactor(evalCornerBrakeFactorAtU(u, 1.0));
 
@@ -3240,7 +3240,7 @@ function RaceCircuit3D({
             const carSafeLat = getSafeLateralForFactor(localCf);
             const laneMag = isThreeWideStraight
               ? Math.min(2.2, carSafeLat)
-              : Math.min(1.25, carSafeLat);
+              : Math.min(0.85, carSafeLat);
 
             // Track 2.0s post-corner exit cooldown (frozen while paused)
             if (speed > 0) {
@@ -3453,7 +3453,7 @@ function RaceCircuit3D({
                   getSafeLateralAtU(entryB.effU)
                 );
                 const minSideSep = Math.min(2.15, pairSafeLat * 1.9);
-                const halfSep = Math.min(1.25, pairSafeLat);
+                const halfSep = pairSafeLat <= 0.95 ? Math.min(0.85, pairSafeLat) : Math.min(1.25, pairSafeLat);
                 const latA = assignedLatMap.get(entryA.car.driverId) ?? (entryA.car.smoothLateral ?? 0);
                 const latB = assignedLatMap.get(entryB.car.driverId) ?? (entryB.car.smoothLateral ?? 0);
                 const latSep = Math.abs(latA - latB);
