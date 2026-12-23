@@ -56,35 +56,35 @@ export default function TopBar({
           : Sun;
 
   return (
-    <header className="relative z-30 h-11 w-full bg-zinc-950/95 border-b border-white/10 px-3 flex items-center justify-between gap-2 shrink-0 select-none">
+    <header className="relative z-30 h-9 max-h-[36px] w-full bg-zinc-950/95 border-b border-white/10 px-2.5 flex items-center justify-between gap-2 shrink-0 select-none">
       {/* Left: Team Badge + Team Name */}
-      <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex items-center gap-2 min-w-0">
         <div
-          className="w-7 h-7 rounded-md border border-white/20 flex items-center justify-center font-display text-[11px] font-bold text-white shrink-0 shadow-inner"
+          className="w-6 h-6 rounded-md border border-white/20 flex items-center justify-center font-display text-[10px] font-bold text-white shrink-0 shadow-inner"
           style={{
             background: `linear-gradient(135deg, ${team.livery.primaryColor} 55%, ${team.livery.secondaryColor} 55%)`,
           }}
         >
           {team.shortCode}
         </div>
-        <div className="min-w-0 leading-tight">
-          <div className="text-xs font-bold text-white truncate max-w-[170px] sm:max-w-[230px]">
+        <div className="min-w-0 leading-none">
+          <div className="text-xs font-bold text-white truncate max-w-[140px] sm:max-w-[200px]">
             {team.name}
           </div>
-          <div className="text-[10px] text-zinc-400 truncate">
-            {career.managerName} · Stagione {career.season}
+          <div className="text-[9.5px] text-zinc-400 truncate mt-0.5">
+            {career.managerName} · St.{career.season}
           </div>
         </div>
       </div>
 
       {/* Center: Emerald Balance + Series */}
-      <div className="flex items-center gap-4">
-        <div className="flex items-center gap-2 bg-zinc-900/90 border border-white/10 rounded-lg px-2.5 py-1">
+      <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-1.5 bg-zinc-900/90 border border-white/10 rounded-lg px-2 py-0.5">
           <span className="text-[10px] text-zinc-400 uppercase tracking-wider hidden sm:inline">
             Saldo
           </span>
           <span
-            className={`text-xs sm:text-sm font-bold font-mono-tabular ${
+            className={`text-xs font-bold font-mono-tabular ${
               team.budget >= 0 ? 'text-emerald-400' : 'text-rose-400'
             }`}
           >
@@ -92,18 +92,18 @@ export default function TopBar({
           </span>
         </div>
 
-        <div className="hidden md:flex items-center gap-2 text-xs font-mono-tabular">
-          <span className="px-2 py-0.5 rounded bg-zinc-900 border border-white/10 text-zinc-200 font-semibold">
+        <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-mono-tabular">
+          <span className="px-1.5 py-0.5 rounded bg-zinc-900 border border-white/10 text-zinc-200 font-semibold">
             {team.tier}
           </span>
           <span className="text-zinc-400">
-            Gara {currentRound}/{totalRounds}
+            GP {currentRound}/{totalRounds}
           </span>
         </div>
       </div>
 
       {/* Right: Standings, Next GP Weather & Countdown, GMA, Inbox, Menu */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1 shrink-0">
         <button
           onClick={() => onSelectSection(NavSection.STANDINGS)}
           title="Classifica Costruttori"

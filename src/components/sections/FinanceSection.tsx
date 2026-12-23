@@ -289,9 +289,9 @@ export default function FinanceSection({
     >
       {currentView === 'SPONSORS' ? (
         /* 100% DEDICATED FULLSCREEN SPONSOR MANAGER (Top half: 6 slots, Bottom half: 3 side-by-side offers) */
-        <div className="flex-1 min-h-0 p-2.5 flex flex-col gap-2 overflow-y-auto panel-scroll">
+        <div className="flex-1 min-h-0 p-2 flex flex-col gap-1.5 overflow-y-auto panel-scroll">
           {/* TOP HALF: 6 Sponsor Slots (Row 1: Fixed 1-3, Row 2: Bonus 4-6) */}
-          <div className="bg-zinc-950/90 border border-white/10 rounded-xl p-2.5 flex flex-col gap-2 shrink-0">
+          <div className="bg-zinc-950/90 border border-white/10 rounded-xl p-2 flex flex-col gap-1.5 shrink-0">
             <div className="flex items-center justify-between gap-2 text-[10px] px-0.5">
               <h2 className="font-bold text-white flex items-center gap-1.5 text-xs">
                 <Handshake className="w-3.5 h-3.5 text-orange-400" />
@@ -304,16 +304,16 @@ export default function FinanceSection({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-3 gap-1.5">
               {fixedSlots.map(renderSponsorSlotCard)}
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-3 gap-1.5">
               {bonusSlots.map(renderSponsorSlotCard)}
             </div>
           </div>
 
           {/* BOTTOM HALF: 3 Side-by-Side Sponsor Offers (full natural height, zero clipping) */}
-          <div className="bg-zinc-950/90 border border-white/10 rounded-xl p-2.5 flex flex-col gap-2 shrink-0">
+          <div className="bg-zinc-950/90 border border-white/10 rounded-xl p-2 flex flex-col gap-1.5 shrink-0">
             <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-1.5">
               <div className="flex items-center gap-2 min-w-0">
                 <span
@@ -451,9 +451,9 @@ export default function FinanceSection({
         </div>
       ) : (
         /* FINANCE VIEW: Full Accounting Ledger + Read-only Chairman Target Summary */
-        <div className="flex-1 min-h-0 p-3 grid grid-cols-12 gap-3 overflow-hidden">
-          <div className="col-span-12 lg:col-span-8 min-h-0 overflow-y-auto panel-scroll pr-1 flex flex-col gap-2.5">
-            <div className="bg-zinc-950/90 border border-white/10 rounded-2xl p-3.5 space-y-2.5">
+        <div className="flex-1 min-h-0 p-2 grid grid-cols-12 gap-2 overflow-hidden">
+          <div className="col-span-8 min-h-0 overflow-y-auto panel-scroll pr-1 flex flex-col gap-2">
+            <div className="bg-zinc-950/90 border border-white/10 rounded-xl p-2.5 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
                 <div>
                   <h2 className="text-sm font-bold text-white flex items-center gap-1.5">
@@ -568,8 +568,8 @@ export default function FinanceSection({
           </div>
 
           {/* RIGHT SUMMARY COLUMN (Read-only status + shortcut to Sponsor Manager) */}
-          <div className="col-span-12 lg:col-span-4 flex flex-col gap-3 min-h-0">
-            <div className="bg-zinc-950/90 border border-white/10 rounded-2xl p-4 space-y-3">
+          <div className="col-span-4 flex flex-col gap-2 min-h-0 overflow-y-auto panel-scroll">
+            <div className="bg-zinc-950/90 border border-white/10 rounded-xl p-2.5 space-y-2">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold text-white flex items-center gap-1.5">
                   <Target className="w-4 h-4 text-orange-400" />

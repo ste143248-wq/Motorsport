@@ -108,7 +108,7 @@ export default function StaffSection({
       )}
 
       {/* 3-Column Simultaneous Horizontal Grid (Zero Bottom Clipping) */}
-      <div className="flex-1 min-h-0 p-3 grid grid-cols-3 gap-3 overflow-hidden">
+      <div className="flex-1 min-h-0 p-2 grid grid-cols-3 gap-2 overflow-hidden">
         {cards.slice(0, 3).map(({ member, roleTitle, roleAccent, badge, traitLabel }) => {
           const stars = getStaffStars(member);
           const avg = getStaffOverall(member);
@@ -122,7 +122,7 @@ export default function StaffSection({
           return (
             <div
               key={member.id}
-              className="h-full min-h-0 bg-zinc-950/90 border border-white/12 rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 overflow-hidden"
+              className="h-full min-h-0 bg-zinc-950/90 border border-white/12 rounded-xl p-2.5 flex flex-col justify-between gap-2 overflow-hidden"
             >
               {/* Header: Avatar + Name + Role + 5.0★ Half-Star Rating */}
               <div className="space-y-2 border-b border-white/10 pb-2.5 shrink-0">

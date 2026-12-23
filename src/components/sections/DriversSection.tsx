@@ -101,9 +101,9 @@ export default function DriversSection({
       )}
 
       {/* Main Split: 3 Side-by-Side Driver Cards (8 cols) + Right Negotiation Panel (4 cols) */}
-      <div className="flex-1 min-h-0 p-3 grid grid-cols-12 gap-3 overflow-hidden">
+      <div className="flex-1 min-h-0 p-2 grid grid-cols-12 gap-2 overflow-hidden">
         {/* 3 Side-by-Side Driver Cards */}
-        <div className="col-span-12 lg:col-span-8 min-h-0 overflow-y-auto panel-scroll pr-1 grid grid-cols-1 md:grid-cols-3 gap-2.5">
+        <div className="col-span-8 min-h-0 overflow-y-auto panel-scroll pr-1 grid grid-cols-3 gap-2">
           {teamDrivers.map((d) => {
             const ovr = getDriverOverall(d);
             const active = selected?.id === d.id;
@@ -118,7 +118,7 @@ export default function DriversSection({
               <div
                 key={d.id}
                 onClick={() => setSelectedId(d.id)}
-                className={`p-3.5 rounded-2xl border transition-colors cursor-pointer flex flex-col justify-between gap-3 ${
+                className={`p-2.5 rounded-xl border transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
                   active
                     ? 'bg-zinc-900/95 border-orange-500'
                     : 'bg-zinc-950/85 border-white/10 hover:bg-zinc-900/80'
@@ -313,7 +313,7 @@ export default function DriversSection({
         </div>
 
         {/* Right Side: Permanent Contract Negotiation & Career Stats Panel */}
-        <div className="col-span-12 lg:col-span-4 bg-zinc-950/88 border border-white/10 rounded-2xl p-4 flex flex-col justify-between min-h-0 overflow-y-auto panel-scroll">
+        <div className="col-span-4 bg-zinc-950/88 border border-white/10 rounded-xl p-2.5 flex flex-col justify-between min-h-0 overflow-y-auto panel-scroll">
           {selected && (
             <>
               <div className="space-y-4">

@@ -979,16 +979,16 @@ export default function CarSection({
           )}
 
           {/* Top Comparative Performance Chart vs Grid */}
-          <div className="bg-zinc-950/88 border border-white/10 rounded-2xl p-3.5 shrink-0">
-            <div className="flex items-center justify-between mb-2">
+          <div className="bg-zinc-950/88 border border-white/10 rounded-xl p-2.5 shrink-0">
+            <div className="flex items-center justify-between mb-1.5">
               <span className="text-xs font-semibold text-zinc-200">
                 Confronto Prestazioni vs Griglia {team.tier}
               </span>
-              <span className="text-[11px] text-zinc-400">
+              <span className="text-[10px] text-zinc-400">
                 Linea bianca = Media Griglia · Barra Arancio = Tua Migliore Specifica
               </span>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            <div className="grid grid-cols-6 gap-2">
               {partTypes.map((pt) => {
                 const { playerBest, tierAvg, tierMax } = getPartBenchmark(pt);
                 const pct = Math.min(100, Math.round((playerBest / Math.max(1000, tierMax + 40)) * 100));
@@ -1016,7 +1016,7 @@ export default function CarSection({
           </div>
 
           {/* 6 Clickable Component Selector Cards opening Dedicated Part Design Screen */}
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 flex-1 min-h-[210px]">
+          <div className="grid grid-cols-3 gap-2 flex-1 min-h-0">
             {partTypes.map((pt) => {
               const bestPart = [...career.parts]
                 .filter((p) => p.type === pt)
@@ -1434,7 +1434,7 @@ export default function CarSection({
 
       {/* TAB 2: MONTA COMPONENTI (Clean 2-Column Layout: 65% Parts List | 35% Auto 1 & Auto 2 Summary) */}
       {activeTab === 'FIT' && (
-        <div className="flex-1 min-h-0 p-3 grid grid-cols-1 lg:grid-cols-[65fr_35fr] gap-3 overflow-hidden">
+        <div className="flex-1 min-h-0 p-2 grid grid-cols-[65fr_35fr] gap-2 overflow-hidden">
           {(() => {
             const SLOT_ORDER: PartType[] = [
               PartType.MOTORE,
@@ -1937,7 +1937,7 @@ export default function CarSection({
           </div>
 
           {/* Interactive Bottom Bar: Priorità Meccanici Fabbrica (Clean Single Row, Zero Overlap) */}
-          <div className="min-h-12 px-4 py-2 border-t border-white/10 bg-zinc-950/95 flex flex-wrap lg:flex-nowrap items-center justify-between gap-4 shrink-0">
+          <div className="min-h-10 px-3 py-1.5 border-t border-white/10 bg-zinc-950/95 flex flex-nowrap items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-3 min-w-0 flex-1">
               <span className="text-xs font-bold text-white whitespace-nowrap shrink-0">
                 Priorità Fabbrica
@@ -2374,8 +2374,8 @@ export default function CarSection({
 
       {/* TAB 4: EDITOR LIVREA 3D */}
       {activeTab === 'SHOWROOM' && (
-        <div className="flex-1 min-h-0 p-3 grid grid-cols-12 gap-3 overflow-hidden">
-          <div className="col-span-12 lg:col-span-8 bg-zinc-950/85 border border-white/10 rounded-2xl relative overflow-hidden flex flex-col min-h-[280px]">
+        <div className="flex-1 min-h-0 p-2 grid grid-cols-12 gap-2 overflow-hidden">
+          <div className="col-span-8 bg-zinc-950/85 border border-white/10 rounded-xl relative overflow-hidden flex flex-col min-h-0">
             <div className="flex-1 min-h-0">
               <CarShowroom3D
                 livery={team.livery}
@@ -2435,7 +2435,7 @@ export default function CarSection({
             </div>
           </div>
 
-          <div className="col-span-12 lg:col-span-4 bg-zinc-950/88 border border-white/10 rounded-2xl p-4 flex flex-col justify-between min-h-0 overflow-y-auto panel-scroll">
+          <div className="col-span-4 bg-zinc-950/88 border border-white/10 rounded-xl p-2.5 flex flex-col justify-between min-h-0 overflow-y-auto panel-scroll">
             <div className="space-y-4">
               <div>
                 <h2 className="text-sm font-bold text-white">Editor Livrea 3D</h2>

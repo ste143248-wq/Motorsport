@@ -75,7 +75,7 @@ export default function BottomDock({
   ).length;
 
   return (
-    <nav className="relative z-30 h-12 w-full bg-zinc-950/95 border-t border-white/10 flex items-stretch justify-between shrink-0 select-none">
+    <nav className="relative z-30 h-10 w-full bg-zinc-950/95 border-t border-white/10 flex items-stretch justify-between shrink-0 select-none">
       {/* Scrollable Horizontal MM PC Dock Tabs */}
       <div className="flex-1 min-w-0 flex items-stretch overflow-x-auto no-scrollbar">
         {DOCK_TABS.map((item) => {
@@ -95,7 +95,7 @@ export default function BottomDock({
             <button
               key={item.id}
               onClick={() => onSelectSection(item.id)}
-              className={`relative px-3 lg:px-3.5 flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 border-r border-white/5 transition-colors cursor-pointer ${
+              className={`relative px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 border-r border-white/5 transition-colors cursor-pointer ${
                 isActive
                   ? 'bg-zinc-900 text-white border-t-2 border-t-orange-500'
                   : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60 border-t-2 border-t-transparent'

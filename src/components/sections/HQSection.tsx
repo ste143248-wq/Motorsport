@@ -160,8 +160,8 @@ export default function HQSection({ career, onUpgradeBuilding, onClose }: HQSect
     >
       {!selected ? (
         /* VISTA 1: Panoramica Completa del Campus (10 Edifici in 5x2 a Schermo Intero) */
-        <div className="flex-1 min-h-0 p-3 flex flex-col overflow-hidden">
-          <div className="flex-1 min-h-0 grid grid-cols-2 lg:grid-cols-5 lg:grid-rows-2 gap-3 overflow-y-auto lg:overflow-hidden panel-scroll">
+        <div className="flex-1 min-h-0 p-2 flex flex-col overflow-hidden">
+          <div className="flex-1 min-h-0 grid grid-cols-5 grid-rows-2 gap-2 overflow-hidden">
             {career.buildings.map((b) => {
               const isMax = b.level >= b.maxLevel;
               const isUpgrading = b.upgradingDaysLeft > 0;
@@ -171,7 +171,7 @@ export default function HQSection({ career, onUpgradeBuilding, onClose }: HQSect
                 <button
                   key={b.id}
                   onClick={() => setSelectedId(b.id)}
-                  className={`p-3 rounded-2xl border text-left transition-all flex flex-col justify-between gap-2 cursor-pointer group ${
+                  className={`p-2 rounded-xl border text-left transition-all flex flex-col justify-between gap-1 cursor-pointer group ${
                     isUpgrading
                       ? 'bg-zinc-950/90 border-amber-400/55 hover:border-amber-300'
                       : 'bg-zinc-950/88 border-white/15 hover:border-orange-400/75 hover:bg-zinc-900/95'
@@ -235,9 +235,9 @@ export default function HQSection({ career, onUpgradeBuilding, onClose }: HQSect
         </div>
       ) : (
         /* VISTA 2: Scheda Dettaglio & Potenziamento Edificio a Schermo Intero */
-        <div className="flex-1 min-h-0 p-4 grid grid-cols-12 gap-4 overflow-hidden">
+        <div className="flex-1 min-h-0 p-2.5 grid grid-cols-12 gap-2.5 overflow-hidden">
           {/* LEFT: Description & Complete Lv. 1 -> Lv. 5 Bonus Progression */}
-          <div className="col-span-7 bg-zinc-950/90 border border-white/12 rounded-2xl p-4 flex flex-col gap-3 min-h-0 overflow-hidden">
+          <div className="col-span-7 bg-zinc-950/90 border border-white/12 rounded-xl p-2.5 flex flex-col gap-2 min-h-0 overflow-hidden">
             <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-3 shrink-0">
               <div className="min-w-0">
                 <div className="text-[11px] font-semibold text-orange-400 flex items-center gap-1.5">
@@ -318,7 +318,7 @@ export default function HQSection({ career, onUpgradeBuilding, onClose }: HQSect
           </div>
 
           {/* RIGHT: Economic Summary & Large Upgrade Action */}
-          <div className="col-span-5 bg-zinc-950/90 border border-white/12 rounded-2xl p-4 flex flex-col justify-between gap-4 min-h-0">
+          <div className="col-span-5 bg-zinc-950/90 border border-white/12 rounded-xl p-2.5 flex flex-col justify-between gap-2 min-h-0 overflow-y-auto panel-scroll">
             <div className="space-y-4">
               <div>
                 <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">

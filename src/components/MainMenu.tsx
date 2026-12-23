@@ -187,37 +187,37 @@ export default function MainMenu({
         />
         <div className="absolute inset-0 bg-zinc-950/68" />
 
-        <div className="relative z-10 w-full h-full flex flex-col justify-between p-4 lg:p-5 gap-3 overflow-hidden">
+        <div className="relative z-10 w-full h-full flex flex-col justify-between p-2.5 sm:p-4 gap-2 overflow-hidden">
           {/* Header with Back + 3 Category Tabs */}
-          <header className="shrink-0 flex flex-wrap items-center justify-between gap-3 bg-zinc-950/90 border border-white/15 rounded-2xl px-4 py-2.5">
-            <div className="flex items-center gap-3">
+          <header className="shrink-0 flex flex-wrap items-center justify-between gap-2 bg-zinc-950/90 border border-white/15 rounded-xl px-3 py-1.5">
+            <div className="flex items-center gap-2.5">
               <button
                 onClick={() => setStep('TITLE')}
-                className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-xs font-semibold text-white flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer"
               >
-                <ArrowLeft className="w-4 h-4" />
+                <ArrowLeft className="w-3.5 h-3.5" />
                 Indietro
               </button>
               <div>
-                <h1 className="font-display text-2xl lg:text-3xl font-bold text-white leading-none">
+                <h1 className="font-display text-lg sm:text-2xl font-bold text-white leading-none">
                   Nuova Carriera · Seleziona Scuderia
                 </h1>
-                <p className="text-[11px] text-zinc-400">
+                <p className="text-[10.5px] text-zinc-400">
                   3 Campionati · 10 Scuderie per serie · Scegli dove iniziare
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-1 p-1 bg-zinc-900 rounded-xl border border-white/10">
+            <div className="flex items-center gap-1 p-0.5 bg-zinc-900 rounded-lg border border-white/10">
               {([
-                { id: SeriesTier.ERS, label: 'ERS — Campionato Europeo (Tier 3)' },
-                { id: SeriesTier.APSC, label: 'APSC — Campionato Asia-Pacifico (Tier 2)' },
-                { id: SeriesTier.WMC, label: 'WMC — Campionato Mondiale (Tier 1)' },
+                { id: SeriesTier.ERS, label: 'ERS (Tier 3)' },
+                { id: SeriesTier.APSC, label: 'APSC (Tier 2)' },
+                { id: SeriesTier.WMC, label: 'WMC (Tier 1)' },
               ] as const).map((t) => (
                 <button
                   key={t.id}
                   onClick={() => handleSelectTier(t.id)}
-                  className={`px-2.5 lg:px-3 py-1.5 text-[11px] lg:text-xs font-semibold rounded-lg whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md whitespace-nowrap transition-colors cursor-pointer ${
                     selectedTier === t.id
                       ? 'bg-rose-600 text-white'
                       : 'text-zinc-300 hover:text-white'
@@ -230,7 +230,7 @@ export default function MainMenu({
           </header>
 
           {/* 10-Team Landscape Grid */}
-          <div className="flex-1 min-h-0 panel-scroll overflow-y-auto grid grid-cols-2 lg:grid-cols-5 gap-2.5 pr-1">
+          <div className="flex-1 min-h-0 panel-scroll overflow-y-auto grid grid-cols-5 gap-2 pr-1">
             {tierTeams.map((team) => {
               const active = team.id === chosenTeam.id;
               const avgChassis = Math.round(

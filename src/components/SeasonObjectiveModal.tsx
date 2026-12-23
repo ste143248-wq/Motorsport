@@ -32,16 +32,16 @@ export default function SeasonObjectiveModal({
     <div className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3">
       <div className="w-full max-w-3xl bg-[#0e1218] border border-orange-500/45 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
-        <div className="px-4 py-3 bg-zinc-950/95 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-orange-500/20 border border-orange-400/40 flex items-center justify-center shrink-0">
-              <Target className="w-5 h-5 text-orange-400" />
+        <div className="px-3 py-2 bg-zinc-950/95 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-orange-500/20 border border-orange-400/40 flex items-center justify-center shrink-0">
+              <Target className="w-4 h-4 text-orange-400" />
             </div>
             <div className="min-w-0">
               <div className="text-[10px] uppercase tracking-wider font-bold text-orange-400">
                 Mandato del Presidente · Stagione {career.season} · {team.tier}
               </div>
-              <h2 className="text-sm sm:text-base font-bold text-white truncate">
+              <h2 className="text-xs sm:text-sm font-bold text-white truncate">
                 Budget Stagionale Presidente — Scegli l’Obiettivo di {team.name}
               </h2>
             </div>
@@ -50,15 +50,15 @@ export default function SeasonObjectiveModal({
             onClick={onClose}
             title="Chiudi temporaneamente"
             aria-label="Chiudi"
-            className="w-7 h-7 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-300 flex items-center justify-center cursor-pointer shrink-0"
+            className="w-6 h-6 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-300 flex items-center justify-center cursor-pointer shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-4 space-y-3 overflow-y-auto">
-          <p className="text-xs text-zinc-300 leading-relaxed">
+        <div className="p-2.5 space-y-2 overflow-y-auto">
+          <p className="text-xs text-zinc-300 leading-snug">
             Seleziona il piazzamento costruttori che ti impegni a raggiungere in questa stagione.
             Il relativo <strong className="text-emerald-400">Budget Stagionale Presidente</strong> verrà
             accreditato immediatamente sul tuo saldo attuale (
@@ -66,7 +66,7 @@ export default function SeasonObjectiveModal({
             e registrato in Finanze.
           </p>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-2 gap-2">
             {options.map((opt) => {
               const active = selectedTarget === opt.targetPos;
               const isTitle = opt.targetPos === 1;
@@ -74,7 +74,7 @@ export default function SeasonObjectiveModal({
                 <button
                   key={opt.targetPos}
                   onClick={() => setSelectedTarget(opt.targetPos)}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-2 ${
+                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
                     active
                       ? 'bg-orange-500/20 border-orange-400 ring-1 ring-orange-400/60'
                       : 'bg-zinc-900/75 border-white/10 hover:border-white/30'

@@ -121,11 +121,11 @@ export default function ChampionshipSection({
         </span>
       }
     >
-      <div className="flex-1 min-h-0 p-3 flex flex-col overflow-hidden">
+      <div className="flex-1 min-h-0 p-2 flex flex-col overflow-hidden">
       {/* STANDINGS (Full-height single table with Classifica Piloti / Classifica Costruttori tabs) */}
       {subTab === 'STANDINGS' && (
-        <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 bg-zinc-950/88 border border-white/10 rounded-xl px-3 py-2">
+        <div className="flex-1 min-h-0 flex flex-col gap-2 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 bg-zinc-950/88 border border-white/10 rounded-xl px-2.5 py-1.5">
             <div className="flex items-center gap-1.5">
               <button
                 onClick={() => setStandingsTab('DRIVERS')}
@@ -341,10 +341,10 @@ export default function ChampionshipSection({
         const nextPreview = getCircuitPreviewInfo(nextCircuit);
 
         return (
-          <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
+          <div className="flex-1 min-h-0 flex flex-col gap-2 overflow-hidden">
             {/* Highlighted Next Grand Prix Banner */}
-            <div className="shrink-0 bg-zinc-950/90 border border-orange-500/60 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-1 min-w-0">
+            <div className="shrink-0 bg-zinc-950/90 border border-orange-500/60 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5 min-w-0">
                 <div className="flex items-center gap-2 text-[11px]">
                   <span className="px-2 py-0.5 rounded bg-orange-500 text-zinc-950 font-extrabold uppercase tracking-wide">
                     {selectedTier === playerTeam.tier ? `Prossimo GP · Round ${highlightIdx + 1}` : `Round ${highlightIdx + 1} · ${selectedTier}`}
@@ -353,27 +353,27 @@ export default function ChampionshipSection({
                     {nextCircuit.country} · {nextCircuit.isNight ? 'Notturna' : 'Diurna'}
                   </span>
                 </div>
-                <h2 className="font-display text-xl sm:text-2xl font-bold text-white leading-tight">
+                <h2 className="font-display text-lg sm:text-xl font-bold text-white leading-tight">
                   {nextCircuit.name}
                 </h2>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                <div className="bg-zinc-900/90 border border-white/10 rounded-xl px-3 py-1.5">
+              <div className="grid grid-cols-4 gap-1.5 text-xs">
+                <div className="bg-zinc-900/90 border border-white/10 rounded-lg px-2 py-1">
                   <div className="text-[10px] text-zinc-400">Distanza Gara</div>
                   <div className="font-mono-tabular font-bold text-white">
                     {nextCircuit.laps} Giri · {nextCircuit.lengthKm}km
                   </div>
                 </div>
-                <div className="bg-zinc-900/90 border border-white/10 rounded-xl px-3 py-1.5">
+                <div className="bg-zinc-900/90 border border-white/10 rounded-lg px-2 py-1">
                   <div className="text-[10px] text-zinc-400">Meteo Previsto</div>
                   <div className="font-semibold text-sky-300">{nextPreview.weatherLabel}</div>
                 </div>
-                <div className="bg-zinc-900/90 border border-white/10 rounded-xl px-3 py-1.5">
+                <div className="bg-zinc-900/90 border border-white/10 rounded-lg px-2 py-1">
                   <div className="text-[10px] text-zinc-400">Mescole Consigliate</div>
                   <div className="font-semibold text-amber-300">{nextPreview.recommendedCompounds}</div>
                 </div>
-                <div className="bg-zinc-900/90 border border-white/10 rounded-xl px-3 py-1.5">
+                <div className="bg-zinc-900/90 border border-white/10 rounded-lg px-2 py-1">
                   <div className="text-[10px] text-zinc-400">Caratteristiche</div>
                   <div className="font-mono-tabular font-semibold text-zinc-200">
                     Mot {nextCircuit.keyStats.motore}/5 · Aero {nextCircuit.keyStats.aerodinamica}/5
@@ -383,8 +383,8 @@ export default function ChampionshipSection({
             </div>
 
             {/* Season Calendar Rounds Grid */}
-            <div className="flex-1 min-h-0 bg-zinc-950/88 border border-white/10 rounded-2xl p-3 flex flex-col overflow-hidden">
-              <div className="flex-1 min-h-0 panel-scroll overflow-y-auto grid grid-cols-2 lg:grid-cols-3 gap-2.5 pr-1">
+            <div className="flex-1 min-h-0 bg-zinc-950/88 border border-white/10 rounded-xl p-2 flex flex-col overflow-hidden">
+              <div className="flex-1 min-h-0 panel-scroll overflow-y-auto grid grid-cols-3 gap-2 pr-1">
                 {calendarCircuitIds.map((cId, idx) => {
                   const c = career.circuits.find((x) => x.id === cId) ?? career.circuits[0];
                   const isCurrent = selectedTier === playerTeam.tier && idx === career.currentRoundIndex;
@@ -584,11 +584,11 @@ export default function ChampionshipSection({
                         <PlusCircle className="w-3.5 h-3.5" />
                         Proponi Nuova Regola ({formatMoney(GMA_PROPOSAL_COST)})
                       </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      <div className="grid grid-cols-2 gap-2">
                         {availableTemplates.slice(0, 4).map((tmpl) => (
                           <div
                             key={tmpl.title}
-                            className="bg-zinc-950/85 border border-white/10 rounded-lg p-2.5 flex items-center justify-between gap-2"
+                            className="bg-zinc-950/85 border border-white/10 rounded-lg p-2 flex items-center justify-between gap-2"
                           >
                             <div className="min-w-0">
                               <div className="text-xs font-bold text-white truncate">{tmpl.title}</div>
@@ -612,8 +612,8 @@ export default function ChampionshipSection({
               )}
 
               {/* READ-ONLY CURRENT ACTIVE REGULATIONS (no vote buttons) */}
-              <div className="bg-zinc-900/65 border border-white/10 rounded-xl p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between border-b border-white/10 pb-2">
+              <div className="bg-zinc-900/65 border border-white/10 rounded-xl p-2.5 space-y-2">
+                <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-200 flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4 text-emerald-400" />
                     Regolamento Attuale in Vigore
@@ -621,7 +621,7 @@ export default function ChampionshipSection({
                   <span className="text-[10px] text-zinc-400">Solo consultazione</span>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   {extraPassedRules.map((rule) => (
                     <div
                       key={rule.id}

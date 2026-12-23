@@ -452,14 +452,14 @@ export default function PreSeasonSetupScreen({
               )}
 
               {/* 3 Season Goal Tiers */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-3 gap-2">
                 {goalOptions.map((opt) => {
                   const active = selectedGoal.id === opt.id;
                   return (
                     <button
                       key={opt.id}
                       onClick={() => setSelectedGoalId(opt.id)}
-                      className={`text-left p-4 rounded-2xl border flex flex-col justify-between gap-3 transition-colors cursor-pointer ${
+                      className={`text-left p-2.5 rounded-xl border flex flex-col justify-between gap-2 transition-colors cursor-pointer ${
                         active
                           ? 'bg-zinc-900/95 border-rose-500 ring-1 ring-rose-500/70'
                           : 'bg-zinc-950/86 border-white/12 hover:bg-zinc-900/80 hover:border-white/25'
@@ -556,14 +556,14 @@ export default function PreSeasonSetupScreen({
             </div>
 
             {/* 4 Chassis Modules Grid */}
-            <div className="flex-1 min-h-0 panel-scroll overflow-y-auto pr-1 grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="flex-1 min-h-0 panel-scroll overflow-y-auto pr-1 grid grid-cols-2 gap-2">
               {CHASSIS_MODULES.map((mod) => {
                 const chosenTier = suppliers[mod.key];
                 const chosenSpec = supplierCatalog[chosenTier];
                 return (
                   <div
                     key={mod.key}
-                    className="bg-zinc-950/88 border border-white/15 rounded-2xl p-3.5 flex flex-col justify-between gap-2.5"
+                    className="bg-zinc-950/88 border border-white/15 rounded-xl p-2.5 flex flex-col justify-between gap-2"
                   >
                     <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
                       <div className="flex items-center gap-2">

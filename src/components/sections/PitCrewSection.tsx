@@ -162,11 +162,11 @@ export default function PitCrewSection({
       }
     >
       {/* Strict 2-Column Non-Overlapping Grid */}
-      <div className="flex-1 min-h-0 grid grid-cols-12 gap-3 p-3 overflow-hidden">
+      <div className="flex-1 min-h-0 grid grid-cols-12 gap-2 p-2 overflow-hidden">
         {/* LEFT COLUMN (col-span-7): Pit Box Top + Controls Bottom */}
-        <div className="col-span-7 flex flex-col gap-2.5 h-full min-h-0 overflow-hidden">
+        <div className="col-span-7 flex flex-col gap-2 h-full min-h-0 overflow-hidden">
           {/* Upper Card: Top-Down Car Silhouette with 8 Grid-Spaced Stations (Zero absolute overlap) */}
-          <div className="flex-1 min-h-0 bg-zinc-950/90 border border-white/10 rounded-xl p-3 flex flex-col gap-2 overflow-hidden">
+          <div className="flex-1 min-h-0 bg-zinc-950/90 border border-white/10 rounded-xl p-2 flex flex-col gap-1.5 overflow-hidden">
             <div className="flex items-center justify-between gap-2 shrink-0">
               <div className="text-xs font-bold text-zinc-100 flex items-center gap-1.5">
                 <Wrench className="w-3.5 h-3.5 text-orange-400" />

@@ -93,9 +93,9 @@ export default function InboxSection({
       }
     >
       {/* Main 3-Column Landscape Grid */}
-      <div className="flex-1 min-h-0 p-3 grid grid-cols-12 gap-3 overflow-hidden">
+      <div className="flex-1 min-h-0 p-2 grid grid-cols-12 gap-2 overflow-hidden">
         {/* Email List */}
-        <div className="col-span-4 bg-zinc-950/80 border border-white/10 rounded-xl p-2.5 flex flex-col min-h-0">
+        <div className="col-span-4 bg-zinc-950/80 border border-white/10 rounded-xl p-2 flex flex-col min-h-0">
           <div className="text-xs font-semibold text-zinc-300 px-2 pb-2 border-b border-white/10 shrink-0 flex items-center justify-between">
             <span>Posta in Arrivo ({career.inbox.length})</span>
             {career.inbox.some((m) => m.requiresAction && !m.actionTaken) && (
@@ -172,7 +172,7 @@ export default function InboxSection({
         </div>
 
         {/* Email Reader */}
-        <div className="col-span-5 bg-zinc-950/80 border border-white/10 rounded-xl p-4 flex flex-col justify-between min-h-0 overflow-hidden">
+        <div className="col-span-5 bg-zinc-950/80 border border-white/10 rounded-xl p-2.5 flex flex-col justify-between min-h-0 overflow-hidden">
           {selectedMail ? (
             <>
               <div className="flex-1 min-h-0 space-y-3 overflow-y-auto panel-scroll pr-1">

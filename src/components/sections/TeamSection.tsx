@@ -131,10 +131,10 @@ export default function TeamSection({
       }
     >
       {/* 3-Column MM PC Team Hub */}
-      <div className="flex-1 min-h-0 p-3 grid grid-cols-12 gap-3 overflow-hidden">
+      <div className="flex-1 min-h-0 p-2 grid grid-cols-12 gap-2 overflow-hidden">
         {/* LEFT COLUMN: Team Identity, Car Stars & Livery */}
-        <div className="col-span-12 lg:col-span-4 min-h-0 overflow-y-auto panel-scroll pr-1 flex flex-col gap-3">
-          <div className="bg-zinc-950/88 border border-white/10 rounded-2xl p-4 space-y-4">
+        <div className="col-span-4 min-h-0 overflow-y-auto panel-scroll pr-1 flex flex-col gap-2">
+          <div className="bg-zinc-950/88 border border-white/10 rounded-xl p-2.5 space-y-2.5">
             <div className="flex items-center gap-3">
               <div
                 className="w-12 h-12 rounded-xl border border-white/20 flex items-center justify-center font-display text-lg font-bold text-white shrink-0"
@@ -204,7 +204,7 @@ export default function TeamSection({
         </div>
 
         {/* CENTER COLUMN: Staff Chiave */}
-        <div className="col-span-12 lg:col-span-4 bg-zinc-950/88 border border-white/10 rounded-2xl p-4 flex flex-col gap-3 min-h-0 overflow-y-auto panel-scroll">
+        <div className="col-span-4 bg-zinc-950/88 border border-white/10 rounded-xl p-2.5 flex flex-col gap-2 min-h-0 overflow-y-auto panel-scroll">
           <div className="flex items-center justify-between border-b border-white/10 pb-2">
             <h2 className="text-sm font-bold text-white flex items-center gap-1.5">
               <UserCheck className="w-4 h-4 text-orange-400" />
@@ -335,9 +335,9 @@ export default function TeamSection({
         </div>
 
         {/* RIGHT COLUMN: Chairman Happiness, Team Comparison Bars & HQ Card */}
-        <div className="col-span-12 lg:col-span-4 min-h-0 overflow-y-auto panel-scroll pr-1 flex flex-col gap-3">
+        <div className="col-span-4 min-h-0 overflow-y-auto panel-scroll pr-1 flex flex-col gap-2">
           {/* Chairman Happiness */}
-          <div className="bg-zinc-950/88 border border-white/10 rounded-2xl p-4 space-y-2.5">
+          <div className="bg-zinc-950/88 border border-white/10 rounded-xl p-2.5 space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
                 <Target className="w-3.5 h-3.5 text-orange-400" />

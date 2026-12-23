@@ -188,17 +188,17 @@ export default function ScoutingSection({
         </span>
       }
     >
-      <div className="flex-1 min-h-0 p-3 flex flex-col gap-2.5 overflow-hidden">
+      <div className="flex-1 min-h-0 p-2 flex flex-col gap-2 overflow-hidden">
         {/* Filters Toolbar */}
-        <div className="flex items-center justify-between gap-3 shrink-0 bg-zinc-950/80 border border-white/10 rounded-xl px-3 py-2">
+        <div className="flex items-center justify-between gap-2 shrink-0 bg-zinc-950/80 border border-white/10 rounded-xl px-2.5 py-1.5">
           <div className="relative flex-1 max-w-sm">
-            <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Cerca per nome, #numero o nazionalità..."
-              className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-white focus:outline-none focus:border-rose-500"
+              className="w-full pl-8 pr-2.5 py-1 rounded-lg bg-zinc-900 border border-white/10 text-xs text-white focus:outline-none focus:border-rose-500"
             />
           </div>
 
@@ -207,7 +207,7 @@ export default function ScoutingSection({
               <button
                 key={tf}
                 onClick={() => setTierFilter(tf)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer ${
                   tierFilter === tf
                     ? 'bg-rose-600 text-white'
                     : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
@@ -220,7 +220,7 @@ export default function ScoutingSection({
         </div>
 
         {/* Progressive Scouting Queue Strip (Active Parallel Slots + Unlimited Queue) */}
-        <div className="shrink-0 bg-zinc-950/85 border border-white/10 rounded-xl px-3 py-2 flex flex-col gap-1.5">
+        <div className="shrink-0 bg-zinc-950/85 border border-white/10 rounded-xl px-2.5 py-1.5 flex flex-col gap-1">
           <div className="flex items-center justify-between gap-2 text-[11px]">
             <div className="flex items-center gap-2 text-zinc-200 font-semibold">
               <Eye className="w-3.5 h-3.5 text-amber-400" />
