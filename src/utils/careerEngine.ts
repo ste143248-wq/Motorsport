@@ -1,7 +1,10 @@
 import {
+  CATEGORY_PERF_RANGES,
   createEmptyLedger,
   createSponsorPoolForTier,
+  getHqUpkeepStepAdd,
   getTierEconomyScale,
+  HQ_UPGRADE_COSTS,
 } from '../data/economyConfig';
 import {
   createExtraScoutDrivers,
@@ -352,6 +355,29 @@ export function loadCareer(): CareerState | null {
       };
     }
 
+    // Sync calibrated HQ upgrade costs across existing saves without resetting levels
+    let hqPatched = false;
+    const syncedBuildings = migrated.buildings.map((b) => {
+      const needsSync =
+        !b.upgradeCosts ||
+        b.upgradeCosts.length !== 4 ||
+        b.upgradeCosts.some((c, i) => c !== HQ_UPGRADE_COSTS[i]);
+      if (needsSync) {
+        hqPatched = true;
+        return {
+          ...b,
+          upgradeCosts: [...HQ_UPGRADE_COSTS] as [number, number, number, number],
+        };
+      }
+      return b;
+    });
+    if (hqPatched) {
+      migrated = {
+        ...migrated,
+        buildings: syncedBuildings,
+      };
+    }
+
     if (migrated !== parsed) {
       saveCareer(migrated);
     }
@@ -437,6 +463,130 @@ export function getPlayerDrivers(state: CareerState): {
   const starter2 = teamDrivers.find((d) => d.role === 'STARTER_2') ?? teamDrivers[1] ?? teamDrivers[0];
   const reserve = teamDrivers.find((d) => d.role === 'RESERVE') ?? null;
   return { starter1, starter2, reserve };
+}
+
+export interface ActiveRaceLineup {
+  slot1Driver: Driver;
+  slot2Driver: Driver;
+  slot1ReplacedFor: Driver | null;
+  slot2ReplacedFor: Driver | null;
+  reserve: Driver | null;
+}
+
+const EMERGENCY_SUB_PROFILES = [
+  { name: 'Matteo Conti', shortName: 'CON', nationality: 'ITA' },
+  { name: 'Lucas Moreau', shortName: 'MOR', nationality: 'FRA' },
+];
+
+export function createEmergencySubstituteDriver(team: Team, slot: 1 | 2): Driver {
+  const prof = EMERGENCY_SUB_PROFILES[(slot - 1) % EMERGENCY_SUB_PROFILES.length];
+  return {
+    id: `sub_${team.id}_slot${slot}`,
+    name: prof.name,
+    shortName: prof.shortName,
+    nationality: prof.nationality,
+    age: 23,
+    teamId: team.id,
+    role: slot === 1 ? 'STARTER_1' : 'STARTER_2',
+    tierOrigin: team.tier,
+    attributes: {
+      frenata: 10,
+      curva: 10,
+      rettilineo: 10,
+      sorpasso: 10,
+      difesa: 11,
+      costanza: 11,
+      adattabilita: 10,
+      formaFisica: 12,
+      feedback: 9,
+    },
+    potential: 13,
+    morale: 74,
+    marketability: 32,
+    salaryPerRace: 0,
+    contractRacesLeft: 1,
+    traits: ['Sostituto Temporaneo'],
+    seasonPoints: 0,
+    careerWins: 0,
+    careerPodiums: 0,
+    scouted: true,
+    emergencySubstitute: true,
+  };
+}
+
+export function getActiveRaceLineup(state: CareerState): ActiveRaceLineup {
+  const playerTeam = getPlayerTeam(state);
+  const { starter1, starter2, reserve } = getPlayerDrivers(state);
+  let reserveAssigned = false;
+
+  const isHealthy = (d: Driver | null | undefined): d is Driver =>
+    Boolean(d) && (d!.injuredRacesLeft ?? 0) <= 0;
+
+  let slot1Driver = starter1;
+  let slot1ReplacedFor: Driver | null = null;
+  if (!isHealthy(starter1)) {
+    slot1ReplacedFor = starter1;
+    if (isHealthy(reserve) && !reserveAssigned) {
+      slot1Driver = reserve;
+      reserveAssigned = true;
+    } else {
+      slot1Driver = createEmergencySubstituteDriver(playerTeam, 1);
+    }
+  }
+
+  let slot2Driver = starter2;
+  let slot2ReplacedFor: Driver | null = null;
+  if (!isHealthy(starter2)) {
+    slot2ReplacedFor = starter2;
+    if (isHealthy(reserve) && !reserveAssigned) {
+      slot2Driver = reserve;
+      reserveAssigned = true;
+    } else {
+      slot2Driver = createEmergencySubstituteDriver(playerTeam, 2);
+    }
+  }
+
+  return {
+    slot1Driver,
+    slot2Driver,
+    slot1ReplacedFor,
+    slot2ReplacedFor,
+    reserve,
+  };
+}
+
+export function getTierRaceDrivers(state: CareerState, tier: SeriesTier): Driver[] {
+  const tierTeams = state.teams.filter((t) => t.tier === tier);
+  const lineup = getActiveRaceLineup(state);
+  const result: Driver[] = [];
+
+  tierTeams.forEach((tm) => {
+    if (tm.id === state.playerTeamId) {
+      result.push(lineup.slot1Driver, lineup.slot2Driver);
+      return;
+    }
+    const starters = state.drivers.filter(
+      (d) => d.teamId === tm.id && (d.role === 'STARTER_1' || d.role === 'STARTER_2')
+    );
+    const reserve = state.drivers.find(
+      (d) => d.teamId === tm.id && d.role === 'RESERVE' && (d.injuredRacesLeft ?? 0) <= 0
+    );
+    let aiReserveUsed = false;
+    starters.slice(0, 2).forEach((d, idx) => {
+      if ((d.injuredRacesLeft ?? 0) > 0) {
+        if (reserve && !aiReserveUsed) {
+          aiReserveUsed = true;
+          result.push(reserve);
+        } else {
+          result.push(createEmergencySubstituteDriver(tm, idx === 0 ? 1 : 2));
+        }
+      } else {
+        result.push(d);
+      }
+    });
+  });
+
+  return result.slice(0, 20);
 }
 
 export function getBuildingLevel(state: CareerState, id: HQBuilding['id']): number {
@@ -786,7 +936,7 @@ export function advanceCareerDays(state: CareerState, daysToAdvance: number): Ca
         ...b,
         level: newLv,
         upgradingDaysLeft: 0,
-        upkeepPerRace: Math.round(b.upkeepPerRace * 1.35),
+        upkeepPerRace: b.upkeepPerRace + getHqUpkeepStepAdd(newLv),
       };
     }
     return { ...b, upgradingDaysLeft: rem };
@@ -827,7 +977,7 @@ export function advanceCareerDays(state: CareerState, daysToAdvance: number): Ca
     next.pitCrew.stamina = avgStam;
   }
 
-  // 5. Medical center boosts fitness slightly
+  // 5. Medical center boosts fitness slightly + rare random training/off-track injury event
   const medLevel = getBuildingLevel(next, 'centroMedico');
   next.drivers = next.drivers.map((d) => {
     if (d.teamId !== next.playerTeamId) return d;
@@ -839,6 +989,51 @@ export function advanceCareerDays(state: CareerState, daysToAdvance: number): Ca
       },
     };
   });
+
+  const playerStarters = next.drivers.filter(
+    (d) =>
+      d.teamId === next.playerTeamId &&
+      (d.role === 'STARTER_1' || d.role === 'STARTER_2')
+  );
+  const anyStarterInjured = playerStarters.some((d) => (d.injuredRacesLeft ?? 0) > 0);
+  if (
+    elapsed >= 4 &&
+    next.currentRoundIndex > 0 &&
+    !anyStarterInjured &&
+    playerStarters.length > 0 &&
+    Math.random() < (medLevel >= 3 ? 0.015 : 0.028)
+  ) {
+    const victim = playerStarters[Math.floor(Math.random() * playerStarters.length)];
+    const offTrackReasons = [
+      'Affaticamento cervicale in allenamento',
+      'Contusione al polso in sessione kart',
+      'Contrattura lombare al simulatore',
+    ];
+    const injReason = offTrackReasons[Math.floor(Math.random() * offTrackReasons.length)];
+    const injRaces = Math.random() < 0.65 ? 1 : 2;
+    const reserveDrv = next.drivers.find(
+      (d) => d.teamId === next.playerTeamId && d.role === 'RESERVE' && (d.injuredRacesLeft ?? 0) <= 0
+    );
+    next.drivers = next.drivers.map((d) =>
+      d.id === victim.id ? { ...d, injuredRacesLeft: injRaces, injuryReason: injReason } : d
+    );
+    inboxAdds.unshift({
+      id: `mail_injury_offtrack_${Date.now()}`,
+      from: 'Staff Medico Scuderia',
+      role: 'Bollettino Medico',
+      category: 'PILOTI',
+      subject: `Infortunio ${victim.name}: stop per ${injRaces} GP`,
+      body: `Brutta notizia dal centro medico: ${victim.name} ha riportato "${injReason}" e dovrà saltare i prossimi ${injRaces} Gran Premi. ${
+        reserveDrv
+          ? `Il Terzo Pilota ${reserveDrv.name} è pronto a sostituirlo in pista.`
+          : 'Non hai un Terzo Pilota sano a contratto: verrà impiegato un sostituto temporaneo.'
+      }`,
+      day: next.day,
+      read: false,
+      actionLabel: 'Gestisci Piloti',
+      actionSection: NavSection.DRIVERS,
+    });
+  }
 
   // 6. Race week arrived notification
   if (next.day >= getNextRaceDay(next)) {
@@ -927,11 +1122,8 @@ export function createRaceWeekendSetup(state: CareerState): RaceWeekendSetupStat
   }
 
   const team = getPlayerTeam(state);
-  const tierDrivers = state.drivers.filter(
-    (d) =>
-      (d.role === 'STARTER_1' || d.role === 'STARTER_2') &&
-      state.teams.find((t) => t.id === d.teamId)?.tier === team.tier
-  );
+  const lineup = getActiveRaceLineup(state);
+  const tierDrivers = getTierRaceDrivers(state, team.tier);
 
   const feel1 = calculateSetupFeeling(initial1, ideal1, simBonus + re1SetupBonus);
   const feel2 = calculateSetupFeeling(initial2, ideal2, simBonus + re2SetupBonus);
@@ -951,6 +1143,8 @@ export function createRaceWeekendSetup(state: CareerState): RaceWeekendSetupStat
     driver2FeedbackText: generateSetupFeedback(initial2, ideal2, feel2),
     gridOrder: tierDrivers.slice(0, 20).map((d) => d.id),
     qualifyingTimes: {},
+    slot1DriverId: lineup.slot1Driver.id,
+    slot2DriverId: lineup.slot2Driver.id,
   };
 }
 
@@ -958,9 +1152,8 @@ export function simulateQualifyingGrid(state: CareerState, weekend: RaceWeekendS
   const team = getPlayerTeam(state);
   const circuit = state.circuits.find((c) => c.id === weekend.circuitId) ?? state.circuits[0];
   const tierTeams = state.teams.filter((t) => t.tier === team.tier);
-  const starters = state.drivers.filter(
-    (d) => (d.role === 'STARTER_1' || d.role === 'STARTER_2') && tierTeams.some((t) => t.id === d.teamId)
-  );
+  const lineup = getActiveRaceLineup(state);
+  const starters = getTierRaceDrivers(state, team.tier);
 
   const playerRating1 = getCarRatingForSlot(state, 1);
   const playerRating2 = getCarRatingForSlot(state, 2);
@@ -968,9 +1161,15 @@ export function simulateQualifyingGrid(state: CareerState, weekend: RaceWeekendS
 
   const times: Record<string, number> = {};
   starters.forEach((d) => {
-    const drvTeam = tierTeams.find((t) => t.id === d.teamId)!;
+    const drvTeam = tierTeams.find((t) => t.id === d.teamId) ?? team;
     const isP = drvTeam.id === team.id;
-    const slot = d.role === 'STARTER_1' ? 1 : 2;
+    const slot = isP
+      ? d.id === (weekend.slot1DriverId ?? lineup.slot1Driver.id)
+        ? 1
+        : 2
+      : d.role === 'STARTER_1'
+        ? 1
+        : 2;
     const carAvg = isP
       ? slot === 1
         ? playerRating1
@@ -1138,37 +1337,56 @@ export function applyPostRaceResults(
     });
   });
 
-  // AI Team Active In-Season Development (all 29 AI teams invest budget & HQ in car upgrades)
-  const tierCap: Record<SeriesTier, number> = {
-    [SeriesTier.ERS]: 58,
-    [SeriesTier.APSC]: 74,
-    [SeriesTier.WMC]: 96,
-  };
+  // AI Team Active In-Season Development: 4 upgrade waves per season (~every 3-4 GP on 15 GP calendar)
+  // Mid/backmarker AI: +45/+65 pt/season (+4.5..+6.5 rating); top teams near cap: +25/+40 pt/season diminishing returns
   const partKeys = Object.values(PartType);
+  const prevWave = Math.floor((next.currentRoundIndex * 4) / Math.max(1, seasonCalendarLen));
+  const nextWave = Math.floor(((next.currentRoundIndex + 1) * 4) / Math.max(1, seasonCalendarLen));
+  const triggerAiDevWave = nextWave > prevWave;
+
   next.teams = next.teams.map((tm) => {
     if (tm.id === next.playerTeamId) return tm;
-    const tierNet =
-      tm.tier === SeriesTier.WMC ? 520000 : tm.tier === SeriesTier.APSC ? 220000 : 110000;
+    const econ = getTierEconomyScale(tm.tier);
+    const tierNet = Math.round(220_000 * econ.revenueMult);
     const nextBudget = tm.budget + tierNet;
-    const upgradedStats = { ...tm.carBaseStats };
-    const cap = tierCap[tm.tier];
-    const targetPart = partKeys[Math.floor(Math.random() * partKeys.length)];
-    const devRate =
-      (tm.tier === SeriesTier.WMC ? 0.42 : tm.tier === SeriesTier.APSC ? 0.46 : 0.44) +
-      tm.hqLevelAvg * 0.06;
-    if (nextBudget > 3100000) {
-      upgradedStats[targetPart] = Math.min(
-        cap,
-        Number((upgradedStats[targetPart] + devRate * (0.6 + Math.random() * 0.5)).toFixed(1))
-      );
+
+    if (!triggerAiDevWave) {
+      return { ...tm, budget: Math.max(800_000, nextBudget) };
     }
+
+    const range = CATEGORY_PERF_RANGES[tm.tier];
+    const span = Math.max(1, range.maxRating - range.minRating);
+    const avgRating =
+      partKeys.reduce((sum, pt) => sum + (tm.carBaseStats[pt] ?? range.minRating), 0) /
+      partKeys.length;
+    const progress = Math.max(0, Math.min(1, (avgRating - range.minRating) / span));
+
+    // Interpolate seasonal gain target: low/midfield (~45..65 pt), top near cap (~25..40 pt)
+    const minSeasonRatingGain = progress <= 0.65 ? 4.5 : 4.5 - ((progress - 0.65) / 0.35) * 2.0; // 4.5 -> 2.5
+    const maxSeasonRatingGain = progress <= 0.65 ? 6.5 : 6.5 - ((progress - 0.65) / 0.35) * 2.5; // 6.5 -> 4.0
+    const waveMin = minSeasonRatingGain / 4;
+    const waveMax = maxSeasonRatingGain / 4;
+    const waveBaseGain = waveMin + Math.random() * (waveMax - waveMin);
+
+    // Extra damping as car approaches exact technological ceiling
+    const headroom = Math.max(0, range.maxRating - avgRating);
+    const capDamping = headroom < 3 ? Math.max(0.25, headroom / 3) : 1.0;
+
+    const upgradedStats = { ...tm.carBaseStats };
+    partKeys.forEach((pt) => {
+      const partVar = 0.8 + Math.random() * 0.4;
+      const curVal = upgradedStats[pt] ?? range.minRating;
+      const gain = waveBaseGain * capDamping * partVar;
+      upgradedStats[pt] = Number(Math.min(range.maxRating, curVal + gain).toFixed(1));
+    });
+
     const nextHqAvg =
-      nextBudget > 5500000 && Math.random() < 0.14
+      nextBudget > 6_000_000 && Math.random() < 0.2
         ? Math.min(5, Number((tm.hqLevelAvg + 0.1).toFixed(2)))
         : tm.hqLevelAvg;
     return {
       ...tm,
-      budget: Math.max(800000, nextBudget - (nextBudget > 3100000 ? 180000 : 0)),
+      budget: Math.max(800_000, nextBudget - Math.round(180_000 * econ.revenueMult)),
       carBaseStats: upgradedStats,
       hqLevelAvg: nextHqAvg,
     };
@@ -1288,10 +1506,91 @@ export function applyPostRaceResults(
     next.pitCrew.stamina = Math.max(35, next.pitCrew.stamina - 7);
   }
 
+  // 1. Decrement existing injuries from drivers who just sat out this race
   next.drivers = next.drivers.map((d) => {
-    if (d.teamId !== next.playerTeamId) return d;
-    return { ...d, contractRacesLeft: Math.max(0, d.contractRacesLeft - 1) };
+    const prevInj = d.injuredRacesLeft ?? 0;
+    let updated = d;
+    if (d.teamId === next.playerTeamId) {
+      updated = { ...updated, contractRacesLeft: Math.max(0, d.contractRacesLeft - 1) };
+    }
+    if (prevInj > 0) {
+      const rem = Math.max(0, prevInj - 1);
+      if (rem === 0 && d.teamId === next.playerTeamId) {
+        next.inbox.unshift({
+          id: `mail_healed_${d.id}_${Date.now()}`,
+          from: 'Staff Medico Scuderia',
+          role: 'Idoneità Medica',
+          category: 'PILOTI',
+          subject: `${d.name} è guarito e torna titolare!`,
+          body: `${d.name} ha completato il recupero ed è nuovamente abile per scendere in pista dal prossimo Gran Premio.`,
+          day: next.day,
+          read: false,
+          actionLabel: 'Vedi Piloti',
+          actionSection: NavSection.DRIVERS,
+        });
+      }
+      updated = {
+        ...updated,
+        injuredRacesLeft: rem,
+        injuryReason: rem > 0 ? d.injuryReason : undefined,
+      };
+    }
+    return updated;
   });
+
+  // 2. Roll temporary crash injuries from serious race crashes (DNF — Incidente)
+  const crashInjuries = [
+    'Contusione al polso',
+    'Affaticamento cervicale',
+    'Distorsione alla caviglia',
+    'Lieve trauma da impatto',
+  ];
+  sortedResults.forEach((car) => {
+    const isSeriousCrash =
+      car.retired &&
+      (car.incidentReason === 'CRASH' ||
+        (car.retireReason ?? '').toLowerCase().includes('incidente'));
+    if (!isSeriousCrash) return;
+    const drvIdx = next.drivers.findIndex((d) => d.id === car.driverId);
+    if (drvIdx < 0) return;
+    const drv = next.drivers[drvIdx];
+    const injChance = car.isPlayer ? 0.55 : 0.14;
+    if (Math.random() < injChance) {
+      const injGps = 1 + Math.floor(Math.random() * 3); // 1–3 GP
+      const injReason = crashInjuries[Math.floor(Math.random() * crashInjuries.length)];
+      next.drivers[drvIdx] = {
+        ...drv,
+        injuredRacesLeft: injGps,
+        injuryReason: injReason,
+      };
+      if (car.isPlayer) {
+        const reserveDrv = next.drivers.find(
+          (d) =>
+            d.teamId === next.playerTeamId &&
+            d.role === 'RESERVE' &&
+            d.id !== drv.id &&
+            (d.injuredRacesLeft ?? 0) <= 0
+        );
+        next.inbox.unshift({
+          id: `mail_crash_inj_${drv.id}_${Date.now()}`,
+          from: 'Staff Medico Scuderia',
+          role: 'Bollettino Medico Post-Gara',
+          category: 'PILOTI',
+          subject: `Infortunio ${drv.name} dopo l'incidente (${injGps} GP)`,
+          body: `A seguito dell'incidente a ${circuit.name}, ${drv.name} ha riportato "${injReason}" e dovrà restare fermo per ${injGps} Gran Prem${injGps === 1 ? 'io' : 'i'}. ${
+            reserveDrv
+              ? `Il Terzo Pilota ${reserveDrv.name} guiderà al suo posto fino al rientro.`
+              : 'Sarà schierato un pilota sostituto temporaneo fino al completo recupero.'
+          }`,
+          day: next.day,
+          read: false,
+          actionLabel: 'Apri Piloti',
+          actionSection: NavSection.DRIVERS,
+        });
+      }
+    }
+  });
+
   next.staff = next.staff.map((s) => {
     if (s.teamId !== next.playerTeamId) return s;
     return { ...s, contractRacesLeft: Math.max(0, s.contractRacesLeft - 1) };
@@ -1383,111 +1682,76 @@ export function applyPostRaceResults(
       next.seasonLedger.income.prizesAndTv += seasonBonus;
     }
 
-    // Classic MM Chassis Reset / Compression for next season across ALL 30 teams
-    const tierBaseRating: Record<SeriesTier, number> = {
-      [SeriesTier.ERS]: 40,
-      [SeriesTier.APSC]: 56,
-      [SeriesTier.WMC]: 74,
-    };
-    const tierRange: Record<SeriesTier, [number, number]> = {
-      [SeriesTier.ERS]: [35, 58],
-      [SeriesTier.APSC]: [50, 72],
-      [SeriesTier.WMC]: [69, 94],
-    };
-
+    // Season Rollover & New Regulations:
+    // - AI teams realigned proportionally inside their category range (leaving headroom for next season's +25/+40 pt growth)
+    // - Player keeps best developed component per slot as next season's base with reliability reset to 60%
     next.teams.forEach((tm) => {
-      const baseTarget = tierBaseRating[tm.tier];
-      const [minR, maxR] = tierRange[tm.tier];
-      const hqBonus = Math.max(0, (tm.hqLevelAvg - 1) * 1.4);
+      const range = CATEGORY_PERF_RANGES[tm.tier];
+      const minR = range.minRating;
+      const maxR = range.maxRating;
+      const span = Math.max(1, maxR - minR);
 
-      partKeys.forEach((pt) => {
-        const oldVal = tm.carBaseStats[pt] ?? baseTarget;
-        let compressed = baseTarget + (oldVal - baseTarget) * 0.45 + hqBonus;
-        if (promotedIds.has(tm.id)) {
-          compressed = minR + 2 + Math.random() * 3;
-        } else if (relegatedIds.has(tm.id)) {
-          compressed = maxR - 6 + Math.random() * 3;
-        }
-        tm.carBaseStats[pt] = Math.round(Math.max(minR, Math.min(maxR, compressed)));
-      });
+      if (tm.id !== next.playerTeamId) {
+        partKeys.forEach((pt) => {
+          const oldVal = tm.carBaseStats[pt] ?? minR;
+          let realigned: number;
+          if (promotedIds.has(tm.id)) {
+            realigned = minR + Math.random() * 2.0;
+          } else if (relegatedIds.has(tm.id)) {
+            realigned = maxR - 4.0 + Math.random() * 2.0;
+          } else {
+            const norm = Math.max(0, Math.min(1, (oldVal - minR) / span));
+            // Top teams pull back to ~84% of range (e.g. ERS 411, APSC 588, WMC 810) for fresh season dev
+            const resetNorm = Math.min(0.84, norm * 0.82 + 0.04);
+            realigned = minR + resetNorm * span;
+          }
+          tm.carBaseStats[pt] = Number(Math.max(minR, Math.min(maxR, realigned)).toFixed(1));
+        });
+      }
 
       if (promotedIds.has(tm.id)) tm.seasonTargetPos = 9;
       else if (relegatedIds.has(tm.id)) tm.seasonTargetPos = 2;
       tm.gmaVotePoints = 1;
     });
 
-    // Compress Player Chassis into fresh Spec-Base next-season parts keeping HQ & Chief Engineer permanent gains
+    // Refresh tier sponsor pool on promotion/relegation (HQ costs & upkeep remain fixed universal progression)
     const newPlayerTier = next.teams[pTeamIdx].tier;
     if (newPlayerTier !== playerTeam.tier) {
-      const nextEcon = getTierEconomyScale(newPlayerTier);
-      const scaleRatio = nextEcon.hqScaleMult / playerEcon.hqScaleMult;
-      next.buildings = next.buildings.map((b) => ({
-        ...b,
-        upkeepPerRace: Math.round((b.upkeepPerRace * scaleRatio) / 1000) * 1000,
-        upgradeCosts: [
-          Math.round((b.upgradeCosts[0] * scaleRatio) / 10000) * 10000,
-          Math.round((b.upgradeCosts[1] * scaleRatio) / 10000) * 10000,
-          Math.round((b.upgradeCosts[2] * scaleRatio) / 10000) * 10000,
-          Math.round((b.upgradeCosts[3] * scaleRatio) / 10000) * 10000,
-        ],
-      }));
       next.availableSponsors = createSponsorPoolForTier(newPlayerTier);
     }
-    const [pMinR, pMaxR] = tierRange[newPlayerTier];
-    const chiefEng = next.staff.find((s) => s.teamId === next.playerTeamId && s.role === 'CHIEF_ENGINEER');
-    const chiefSkillBonus = chiefEng ? Math.max(0, (chiefEng.skillDesign - 7) * 4.5) : 0;
-    const windLv = getBuildingLevel(next, 'galleriaVento');
-    const telLv = getBuildingLevel(next, 'centroTelemetria');
-    const testLv = getBuildingLevel(next, 'pistaTest');
-    const designLv = getBuildingLevel(next, 'centroDesign');
-    const factoryLv = getBuildingLevel(next, 'fabbrica');
+
+    const newRange = CATEGORY_PERF_RANGES[newPlayerTier];
+    const pMinPt = newRange.minPt;
+    const pMaxPt = newRange.maxPt;
 
     const newSeasonParts: CarPart[] = [];
     partKeys.forEach((pt) => {
-      const existingOfType = next.parts.filter((p) => p.type === pt);
-      const prevBest = existingOfType.length > 0 ? Math.max(...existingOfType.map((p) => p.performance)) : 450;
-      const tierAnchor = tierBaseRating[newPlayerTier] * 10;
-      const hqPartBonus =
-        pt === PartType.ALETTONE_ANT || pt === PartType.ALETTONE_POST
-          ? (windLv - 1) * 18
-          : pt === PartType.MOTORE || pt === PartType.CAMBIO
-            ? (telLv - 1) * 18
-            : (testLv - 1) * 15;
-      const designFloorBonus = (designLv - 1) * 18 + (factoryLv - 1) * 14;
-      const carryRetention = prevBest >= tierAnchor ? 0.58 : 0.42;
+      const existingOfType = next.parts
+        .filter((p) => p.type === pt)
+        .sort((a, b) => b.performance - a.performance);
+      const prevBest = existingOfType[0]?.performance ?? pMinPt;
+      const prevSecondBest = existingOfType[1]?.performance ?? Math.max(pMinPt, prevBest - 12);
 
-      let compressedPerf = Math.round(
-        Math.max(prevBest * 0.88, tierAnchor + (prevBest - tierAnchor) * carryRetention) +
-          hqPartBonus +
-          designFloorBonus +
-          chiefSkillBonus
-      );
+      // Keep player's best developed components as base (allow slight headroom on promotion/domination)
+      let basePerf1 = Math.round(prevBest);
       if (promotedIds.has(next.playerTeamId)) {
-        compressedPerf = Math.max(compressedPerf, pMinR * 10 + 30);
+        basePerf1 = Math.max(pMinPt, basePerf1);
       }
-      compressedPerf = Math.max(pMinR * 10, Math.min(pMaxR * 10, compressedPerf));
-      const car2Perf = Math.max(pMinR * 10 - 15, compressedPerf - 14);
+      basePerf1 = Math.max(pMinPt, Math.min(pMaxPt + 15, basePerf1));
+      const basePerf2 = Math.max(pMinPt, Math.min(basePerf1, Math.round(prevSecondBest)));
       const label = getPartLabel(pt);
 
-      const baseRelByPart: Record<PartType, number> = {
-        [PartType.MOTORE]: 44,
-        [PartType.CAMBIO]: 46,
-        [PartType.FRENI]: 42,
-        [PartType.SOSPENSIONI]: 48,
-        [PartType.ALETTONE_ANT]: 50,
-        [PartType.ALETTONE_POST]: 47,
-      };
-      const rel1 = baseRelByPart[pt] ?? 46;
-      const rel2 = Math.min(55, rel1 + 4);
+      // Update player team's summary carBaseStats so UI/standings match kept parts
+      next.teams[pTeamIdx].carBaseStats[pt] = Number((basePerf1 / 10).toFixed(1));
 
       newSeasonParts.push({
         id: `part_s${next.season + 1}_${pt}_1`,
         type: pt,
         name: `${label} Telaio S${next.season + 1} A`,
         specLevel: 1,
-        performance: compressedPerf,
-        maxPerformance: compressedPerf + 45,
-        reliability: rel1,
+        performance: basePerf1,
+        maxPerformance: basePerf1 + 30,
+        reliability: 60,
         isIllegal: false,
         illegalRisk: 0,
         equippedOn: 1,
@@ -1499,9 +1763,9 @@ export function applyPostRaceResults(
         type: pt,
         name: `${label} Telaio S${next.season + 1} B`,
         specLevel: 1,
-        performance: car2Perf,
-        maxPerformance: car2Perf + 40,
-        reliability: rel2,
+        performance: basePerf2,
+        maxPerformance: basePerf2 + 30,
+        reliability: 60,
         isIllegal: false,
         illegalRisk: 0,
         equippedOn: 2,
@@ -1512,7 +1776,7 @@ export function applyPostRaceResults(
     next.parts = newSeasonParts;
     next.activeDesignJob = null;
 
-    // Driver attribute natural multi-season evolution
+    // Driver attribute natural multi-season evolution & off-season injury recovery
     next.drivers.forEach((d) => {
       if (d.age <= 24) {
         if (d.attributes.curva < d.potential) d.attributes.curva = Math.min(20, d.attributes.curva + 1);
@@ -1522,6 +1786,8 @@ export function applyPostRaceResults(
       }
       d.age += 1;
       d.seasonPoints = 0;
+      d.injuredRacesLeft = 0;
+      d.injuryReason = undefined;
     });
 
     const finishedSeason = next.season;
@@ -1879,35 +2145,37 @@ export function getSponsorObjectiveText(offer: SponsorOffer): string {
   return `${pos}° o meglio in Gara`;
 }
 
-export function getSeasonObjectiveOptions(_tier: SeriesTier): SeasonObjectiveOption[] {
+export function getSeasonObjectiveOptions(tier: SeriesTier): SeasonObjectiveOption[] {
+  const mult = getTierEconomyScale(tier).revenueMult;
+  const r50k = (v: number) => Math.round((v * mult) / 50_000) * 50_000;
   return [
     {
       targetPos: 9,
       label: 'Salvezza (9° Costruttori o meglio)',
       shortLabel: 'Top 9',
       description: 'Obiettivo prudente per proteggere la categoria e consolidare le finanze.',
-      bonusGrant: 2_500_000,
+      bonusGrant: r50k(2_800_000),
     },
     {
       targetPos: 6,
       label: 'Metà Classifica (6° Costruttori o meglio)',
       shortLabel: 'Top 6',
       description: 'Traguardo equilibrato con un solido stanziamento iniziale dal Presidente.',
-      bonusGrant: 4_000_000,
+      bonusGrant: r50k(4_200_000),
     },
     {
       targetPos: 3,
       label: 'Podio Costruttori (3° o meglio)',
       shortLabel: 'Top 3',
       description: 'Ambizione da vertice con forte anticipo di cassa per lo sviluppo.',
-      bonusGrant: 6_000_000,
+      bonusGrant: r50k(5_800_000),
     },
     {
       targetPos: 1,
       label: 'Titolo Mondiale (1° Costruttori)',
       shortLabel: '1° Posto',
       description: 'Massima fiducia della proprietà per puntare direttamente al titolo.',
-      bonusGrant: 8_500_000,
+      bonusGrant: r50k(7_500_000),
     },
   ];
 }

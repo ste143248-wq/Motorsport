@@ -12,6 +12,7 @@ import { buildFormulaCar, BuiltCarHandle } from '../../utils/carMeshBuilder';
 import {
   BASE_LAP_SECONDS,
   RaceSimulationContext,
+  SafetyCarType,
   stepRaceSimulationTick,
 } from '../../utils/raceSimulation';
 import { DEFAULT_TRACK_PIT_CONFIGS, getPitConfigForTrack } from '../../data/customPitConfigs';
@@ -45,11 +46,15 @@ export type RaceSessionMode = 'PRACTICE' | 'QUALIFYING' | 'RACE';
 
 export interface RaceHudSnapshot {
   activeWeather: WeatherCondition;
+  scType: SafetyCarType;
   scLapsRemaining: number;
   leaderLap: number;
   raceTimeSec: number;
   leaderFinished: boolean;
   sortedCars: RaceCarTelemetry[];
+  lastEventMessage?: string | null;
+  lastEventType?: RaceSimulationContext['lastEventType'];
+  lastEventAtRaceSec?: number;
 }
 
 interface RaceCircuit3DProps {
@@ -2582,11 +2587,15 @@ function RaceCircuit3D({
               finishedEmitted = true;
               onHudSyncRef.current({
                 activeWeather: lastTickOut.activeWeather,
+                scType: simCtx.scType ?? 'NONE',
                 scLapsRemaining: simCtx.scLapsRemaining,
                 leaderLap: lastTickOut.leaderLap,
                 raceTimeSec: simCtx.raceTimeSec,
                 leaderFinished: true,
                 sortedCars: lastTickOut.sortedCars.map((c) => ({ ...c })),
+                lastEventMessage: simCtx.lastEventMessage,
+                lastEventType: simCtx.lastEventType,
+                lastEventAtRaceSec: simCtx.lastEventAtRaceSec,
               });
               break;
             }
@@ -2597,11 +2606,15 @@ function RaceCircuit3D({
             lastHudSyncMs = now;
             onHudSyncRef.current({
               activeWeather: lastTickOut.activeWeather,
+              scType: simCtx.scType ?? 'NONE',
               scLapsRemaining: simCtx.scLapsRemaining,
               leaderLap: lastTickOut.leaderLap,
               raceTimeSec: simCtx.raceTimeSec,
               leaderFinished: false,
               sortedCars: lastTickOut.sortedCars.map((c) => ({ ...c })),
+              lastEventMessage: simCtx.lastEventMessage,
+              lastEventType: simCtx.lastEventType,
+              lastEventAtRaceSec: simCtx.lastEventAtRaceSec,
             });
           }
         }

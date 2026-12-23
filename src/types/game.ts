@@ -88,6 +88,9 @@ export interface Driver {
   careerWins: number;
   careerPodiums: number;
   scouted: boolean;
+  injuredRacesLeft?: number;
+  injuryReason?: string;
+  emergencySubstitute?: boolean;
 }
 
 export type StaffRole = 'CHIEF_ENGINEER' | 'RACE_ENGINEER';
@@ -316,6 +319,8 @@ export interface RaceWeekendSetupState {
   driver2FeedbackText: string;
   gridOrder: string[]; // array of driver IDs (20 drivers)
   qualifyingTimes: Record<string, number>;
+  slot1DriverId?: string;
+  slot2DriverId?: string;
 }
 
 export interface RaceCarTelemetry {
@@ -358,6 +363,11 @@ export interface RaceCarTelemetry {
   retired: boolean;
   retireReason?: string;
   partHealth?: Record<PartType, number>;
+  initialPartHealth?: Record<PartType, number>;
+  frontWingDamaged?: boolean;
+  hasCriticalPart?: boolean;
+  criticalPartWarning?: string | null;
+  incidentReason?: 'WING_DAMAGE' | 'CRASH' | 'MECHANICAL' | null;
   qualifyingBestSec?: number;
   eliminatedInStage?: 'Q1' | 'Q2' | null;
   onOutLap?: boolean;

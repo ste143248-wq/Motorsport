@@ -15,6 +15,7 @@ import { CareerState, NavSection } from '../../types/game';
 import {
   calculatePitStopMetrics,
   formatMoney,
+  getActiveRaceLineup,
   getCarRatingForSlot,
   getCurrentCircuit,
   getDriverOverall,
@@ -38,6 +39,7 @@ export default function HomeSection({
 }: HomeSectionProps) {
   const team = getPlayerTeam(career);
   const { starter1, starter2 } = getPlayerDrivers(career);
+  const lineup = getActiveRaceLineup(career);
   const circuit = getCurrentCircuit(career);
   const daysLeft = Math.max(0, getNextRaceDay(career) - career.day);
   const raceReady = isRaceWeekReady(career);
@@ -160,31 +162,47 @@ export default function HomeSection({
           {/* Drivers Quick Summary */}
           <div className="grid grid-cols-2 gap-2.5 pt-1">
             {[
-              { slot: 1 as const, drv: starter1 },
-              { slot: 2 as const, drv: starter2 },
-            ].map(({ slot, drv }) => (
-              <div
-                key={drv.id}
-                onClick={() => onNavigate(NavSection.DRIVERS)}
-                className="bg-zinc-900/70 hover:bg-zinc-900 border border-white/10 rounded-xl p-3 flex items-center justify-between cursor-pointer transition-colors"
-              >
-                <div className="min-w-0">
-                  <div className="text-[10px] text-zinc-400">
-                    Auto {slot} · Rating {getCarRatingForSlot(career, slot)}
+              { slot: 1 as const, drv: starter1, active: lineup.slot1Driver },
+              { slot: 2 as const, drv: starter2, active: lineup.slot2Driver },
+            ].map(({ slot, drv, active }) => {
+              const inj = drv.injuredRacesLeft ?? 0;
+              return (
+                <div
+                  key={drv.id}
+                  onClick={() => onNavigate(NavSection.DRIVERS)}
+                  className={`border rounded-xl p-3 flex items-center justify-between cursor-pointer transition-colors ${
+                    inj > 0
+                      ? 'bg-rose-950/40 hover:bg-rose-950/60 border-rose-500/60'
+                      : 'bg-zinc-900/70 hover:bg-zinc-900 border-white/10'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-[10px] text-zinc-400 flex items-center gap-1.5">
+                      <span>
+                        Auto {slot} · Rating {getCarRatingForSlot(career, slot)}
+                      </span>
+                      {inj > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-black text-[9px]">
+                          INFORTUNATO {inj} GP
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-sm font-bold text-white truncate">{drv.name}</div>
+                    <div className="text-[11px] font-mono-tabular text-zinc-400 truncate">
+                      {inj > 0
+                        ? `In pista: ${active.name}`
+                        : `${drv.seasonPoints} pt · Morale ${drv.morale}%`}
+                    </div>
                   </div>
-                  <div className="text-sm font-bold text-white truncate">{drv.name}</div>
-                  <div className="text-[11px] font-mono-tabular text-zinc-400">
-                    {drv.seasonPoints} pt · Morale {drv.morale}%
+                  <div className="text-right shrink-0">
+                    <div className="font-display text-2xl font-bold text-white font-mono-tabular">
+                      {getDriverOverall(inj > 0 ? active : drv)}
+                    </div>
+                    <div className="text-[10px] text-zinc-400">/20</div>
                   </div>
                 </div>
-                <div className="text-right shrink-0">
-                  <div className="font-display text-2xl font-bold text-white font-mono-tabular">
-                    {getDriverOverall(drv)}
-                  </div>
-                  <div className="text-[10px] text-zinc-400">/20</div>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 

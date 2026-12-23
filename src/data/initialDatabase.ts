@@ -21,6 +21,8 @@ import {
   createEmptyLedger,
   createSponsorPoolForTier,
   getTierEconomyScale,
+  HQ_UPGRADE_COSTS,
+  HQ_UPKEEP_STEP_ADD,
 } from './economyConfig';
 
 // Authentic 3.5x Grand Prix F1 spline loops (~2,200 - 2,500m circumference, wide long main straights)
@@ -403,41 +405,41 @@ export const REAL_F1_PRESETS: RealF1Preset[] = [
 ];
 
 const TEAM_SEEDS: TeamSeed[] = [
-  // TIER 1: WMC — REAL FORMULA 1 GRID (10 teams, club reserve before Chairman Budget)
-  { id: 'wmc_1', name: 'Scuderia Ferrari', shortCode: 'FER', tier: SeriesTier.WMC, primary: '#dc0000', secondary: '#141418', accent: '#facc15', pattern: LiveryPattern.ARROW, budget: 8500000, baseRating: 91, targetPos: 1 },
-  { id: 'wmc_2', name: 'Oracle Red Bull Racing', shortCode: 'RBR', tier: SeriesTier.WMC, primary: '#0f172a', secondary: '#dc2626', accent: '#facc15', pattern: LiveryPattern.DIAGONAL, budget: 8800000, baseRating: 92, targetPos: 1 },
-  { id: 'wmc_3', name: 'Mercedes-AMG Petronas F1', shortCode: 'MER', tier: SeriesTier.WMC, primary: '#111827', secondary: '#d4d4d8', accent: '#00d2be', pattern: LiveryPattern.STRIPES, budget: 7800000, baseRating: 89, targetPos: 2 },
-  { id: 'wmc_4', name: 'McLaren Formula 1 Team', shortCode: 'MCL', tier: SeriesTier.WMC, primary: '#ff8000', secondary: '#1c1917', accent: '#38bdf8', pattern: LiveryPattern.CARBON_FADE, budget: 8000000, baseRating: 92, targetPos: 1 },
-  { id: 'wmc_5', name: 'Aston Martin Aramco F1', shortCode: 'AMR', tier: SeriesTier.WMC, primary: '#00594f', secondary: '#091c18', accent: '#84cc16', pattern: LiveryPattern.ARROW, budget: 6400000, baseRating: 82, targetPos: 4 },
-  { id: 'wmc_6', name: 'BWT Alpine F1 Team', shortCode: 'ALP', tier: SeriesTier.WMC, primary: '#1d4ed8', secondary: '#111827', accent: '#ec4899', pattern: LiveryPattern.DIAGONAL, budget: 5400000, baseRating: 78, targetPos: 5 },
-  { id: 'wmc_7', name: 'Atlassian Williams Racing', shortCode: 'WIL', tier: SeriesTier.WMC, primary: '#005aff', secondary: '#0f172a', accent: '#38bdf8', pattern: LiveryPattern.STRIPES, budget: 5000000, baseRating: 77, targetPos: 6 },
-  { id: 'wmc_8', name: 'Visa Cash App Racing Bulls', shortCode: 'VCB', tier: SeriesTier.WMC, primary: '#f8fafc', secondary: '#1d4ed8', accent: '#ef4444', pattern: LiveryPattern.CHEVRON, budget: 4600000, baseRating: 75, targetPos: 7 },
-  { id: 'wmc_9', name: 'MoneyGram Haas F1 Team', shortCode: 'HAA', tier: SeriesTier.WMC, primary: '#f4f4f5', secondary: '#18181b', accent: '#e6002b', pattern: LiveryPattern.STRIPES, budget: 4200000, baseRating: 73, targetPos: 8 },
-  { id: 'wmc_10', name: 'Audi F1 Team', shortCode: 'AUD', tier: SeriesTier.WMC, primary: '#52525b', secondary: '#18181b', accent: '#ef4444', pattern: LiveryPattern.CARBON_FADE, budget: 5600000, baseRating: 72, targetPos: 8 },
+  // TIER 1: WMC — REAL FORMULA 1 GRID (10 teams, range 600..850 pt)
+  { id: 'wmc_1', name: 'Scuderia Ferrari', shortCode: 'FER', tier: SeriesTier.WMC, primary: '#dc0000', secondary: '#141418', accent: '#facc15', pattern: LiveryPattern.ARROW, budget: 8500000, baseRating: 80, targetPos: 1 },
+  { id: 'wmc_2', name: 'Oracle Red Bull Racing', shortCode: 'RBR', tier: SeriesTier.WMC, primary: '#0f172a', secondary: '#dc2626', accent: '#facc15', pattern: LiveryPattern.DIAGONAL, budget: 8800000, baseRating: 81, targetPos: 1 },
+  { id: 'wmc_3', name: 'Mercedes-AMG Petronas F1', shortCode: 'MER', tier: SeriesTier.WMC, primary: '#111827', secondary: '#d4d4d8', accent: '#00d2be', pattern: LiveryPattern.STRIPES, budget: 7800000, baseRating: 78, targetPos: 2 },
+  { id: 'wmc_4', name: 'McLaren Formula 1 Team', shortCode: 'MCL', tier: SeriesTier.WMC, primary: '#ff8000', secondary: '#1c1917', accent: '#38bdf8', pattern: LiveryPattern.CARBON_FADE, budget: 8000000, baseRating: 82, targetPos: 1 },
+  { id: 'wmc_5', name: 'Aston Martin Aramco F1', shortCode: 'AMR', tier: SeriesTier.WMC, primary: '#00594f', secondary: '#091c18', accent: '#84cc16', pattern: LiveryPattern.ARROW, budget: 6400000, baseRating: 74, targetPos: 4 },
+  { id: 'wmc_6', name: 'BWT Alpine F1 Team', shortCode: 'ALP', tier: SeriesTier.WMC, primary: '#1d4ed8', secondary: '#111827', accent: '#ec4899', pattern: LiveryPattern.DIAGONAL, budget: 5400000, baseRating: 70, targetPos: 5 },
+  { id: 'wmc_7', name: 'Atlassian Williams Racing', shortCode: 'WIL', tier: SeriesTier.WMC, primary: '#005aff', secondary: '#0f172a', accent: '#38bdf8', pattern: LiveryPattern.STRIPES, budget: 5000000, baseRating: 68, targetPos: 6 },
+  { id: 'wmc_8', name: 'Visa Cash App Racing Bulls', shortCode: 'VCB', tier: SeriesTier.WMC, primary: '#f8fafc', secondary: '#1d4ed8', accent: '#ef4444', pattern: LiveryPattern.CHEVRON, budget: 4600000, baseRating: 65, targetPos: 7 },
+  { id: 'wmc_9', name: 'MoneyGram Haas F1 Team', shortCode: 'HAA', tier: SeriesTier.WMC, primary: '#f4f4f5', secondary: '#18181b', accent: '#e6002b', pattern: LiveryPattern.STRIPES, budget: 4200000, baseRating: 62, targetPos: 8 },
+  { id: 'wmc_10', name: 'Audi F1 Team', shortCode: 'AUD', tier: SeriesTier.WMC, primary: '#52525b', secondary: '#18181b', accent: '#ef4444', pattern: LiveryPattern.CARBON_FADE, budget: 5600000, baseRating: 60, targetPos: 8 },
 
-  // TIER 2: APSC (10 teams, club reserve before Chairman Budget)
-  { id: 'apsc_1', name: 'Eastwood Motorsport', shortCode: 'EWM', tier: SeriesTier.APSC, primary: '#15803d', secondary: '#f8fafc', accent: '#f59e0b', pattern: LiveryPattern.ARROW, budget: 4200000, baseRating: 66, targetPos: 1 },
-  { id: 'apsc_2', name: 'Kowloon Speedsters', shortCode: 'KWL', tier: SeriesTier.APSC, primary: '#b91c1c', secondary: '#facc15', accent: '#18181b', pattern: LiveryPattern.DIAGONAL, budget: 3900000, baseRating: 64, targetPos: 2 },
-  { id: 'apsc_3', name: 'Macau Dragon GP', shortCode: 'MCD', tier: SeriesTier.APSC, primary: '#0f766e', secondary: '#18181b', accent: '#fb923c', pattern: LiveryPattern.STRIPES, budget: 3600000, baseRating: 62, targetPos: 3 },
-  { id: 'apsc_4', name: 'Southern Cross Racing', shortCode: 'SCR', tier: SeriesTier.APSC, primary: '#1e3a8a', secondary: '#facc15', accent: '#ffffff', pattern: LiveryPattern.CHEVRON, budget: 3400000, baseRating: 60, targetPos: 4 },
-  { id: 'apsc_5', name: 'Seoul Dynamics', shortCode: 'SDL', tier: SeriesTier.APSC, primary: '#e2e8f0', secondary: '#2563eb', accent: '#ef4444', pattern: LiveryPattern.ARROW, budget: 3100000, baseRating: 58, targetPos: 5 },
-  { id: 'apsc_6', name: 'Osaka Velocity', shortCode: 'OSV', tier: SeriesTier.APSC, primary: '#f43f5e', secondary: '#18181b', accent: '#f8fafc', pattern: LiveryPattern.CARBON_FADE, budget: 2900000, baseRating: 56, targetPos: 6 },
-  { id: 'apsc_7', name: 'Bangkok Works', shortCode: 'BKW', tier: SeriesTier.APSC, primary: '#eab308', secondary: '#1e293b', accent: '#ef4444', pattern: LiveryPattern.DIAGONAL, budget: 2700000, baseRating: 54, targetPos: 7 },
-  { id: 'apsc_8', name: 'Pacific Trident', shortCode: 'PTR', tier: SeriesTier.APSC, primary: '#0369a1', secondary: '#e2e8f0', accent: '#38bdf8', pattern: LiveryPattern.STRIPES, budget: 2500000, baseRating: 53, targetPos: 8 },
-  { id: 'apsc_9', name: 'Manila Apex Team', shortCode: 'MAT', tier: SeriesTier.APSC, primary: '#be123c', secondary: '#1e1b4b', accent: '#facc15', pattern: LiveryPattern.CHEVRON, budget: 2300000, baseRating: 51, targetPos: 9 },
-  { id: 'apsc_10', name: 'Tasman Corsa', shortCode: 'TSC', tier: SeriesTier.APSC, primary: '#334155', secondary: '#10b981', accent: '#f8fafc', pattern: LiveryPattern.CARBON_FADE, budget: 2100000, baseRating: 50, targetPos: 9 },
+  // TIER 2: APSC (10 teams, range 420..620 pt)
+  { id: 'apsc_1', name: 'Eastwood Motorsport', shortCode: 'EWM', tier: SeriesTier.APSC, primary: '#15803d', secondary: '#f8fafc', accent: '#f59e0b', pattern: LiveryPattern.ARROW, budget: 4200000, baseRating: 58, targetPos: 1 },
+  { id: 'apsc_2', name: 'Kowloon Speedsters', shortCode: 'KWL', tier: SeriesTier.APSC, primary: '#b91c1c', secondary: '#facc15', accent: '#18181b', pattern: LiveryPattern.DIAGONAL, budget: 3900000, baseRating: 56, targetPos: 2 },
+  { id: 'apsc_3', name: 'Macau Dragon GP', shortCode: 'MCD', tier: SeriesTier.APSC, primary: '#0f766e', secondary: '#18181b', accent: '#fb923c', pattern: LiveryPattern.STRIPES, budget: 3600000, baseRating: 54, targetPos: 3 },
+  { id: 'apsc_4', name: 'Southern Cross Racing', shortCode: 'SCR', tier: SeriesTier.APSC, primary: '#1e3a8a', secondary: '#facc15', accent: '#ffffff', pattern: LiveryPattern.CHEVRON, budget: 3400000, baseRating: 52, targetPos: 4 },
+  { id: 'apsc_5', name: 'Seoul Dynamics', shortCode: 'SDL', tier: SeriesTier.APSC, primary: '#e2e8f0', secondary: '#2563eb', accent: '#ef4444', pattern: LiveryPattern.ARROW, budget: 3100000, baseRating: 50, targetPos: 5 },
+  { id: 'apsc_6', name: 'Osaka Velocity', shortCode: 'OSV', tier: SeriesTier.APSC, primary: '#f43f5e', secondary: '#18181b', accent: '#f8fafc', pattern: LiveryPattern.CARBON_FADE, budget: 2900000, baseRating: 48, targetPos: 6 },
+  { id: 'apsc_7', name: 'Bangkok Works', shortCode: 'BKW', tier: SeriesTier.APSC, primary: '#eab308', secondary: '#1e293b', accent: '#ef4444', pattern: LiveryPattern.DIAGONAL, budget: 2700000, baseRating: 46, targetPos: 7 },
+  { id: 'apsc_8', name: 'Pacific Trident', shortCode: 'PTR', tier: SeriesTier.APSC, primary: '#0369a1', secondary: '#e2e8f0', accent: '#38bdf8', pattern: LiveryPattern.STRIPES, budget: 2500000, baseRating: 45, targetPos: 8 },
+  { id: 'apsc_9', name: 'Manila Apex Team', shortCode: 'MAT', tier: SeriesTier.APSC, primary: '#be123c', secondary: '#1e1b4b', accent: '#facc15', pattern: LiveryPattern.CHEVRON, budget: 2300000, baseRating: 43, targetPos: 9 },
+  { id: 'apsc_10', name: 'Tasman Corsa', shortCode: 'TSC', tier: SeriesTier.APSC, primary: '#334155', secondary: '#10b981', accent: '#f8fafc', pattern: LiveryPattern.CARBON_FADE, budget: 2100000, baseRating: 42, targetPos: 9 },
 
-  // TIER 3: ERS (10 teams, club reserve before Chairman Budget)
-  { id: 'ers_1', name: 'Predator Racing Group', shortCode: 'PRG', tier: SeriesTier.ERS, primary: '#fbbf24', secondary: '#18181b', accent: '#ffffff', pattern: LiveryPattern.ARROW, budget: 2200000, baseRating: 48, targetPos: 1 },
-  { id: 'ers_2', name: 'Archer Motorsport', shortCode: 'ARC', tier: SeriesTier.ERS, primary: '#0284c7', secondary: '#0f172a', accent: '#f43f5e', pattern: LiveryPattern.DIAGONAL, budget: 2000000, baseRating: 46, targetPos: 2 },
-  { id: 'ers_3', name: 'Vexala Racing', shortCode: 'VXL', tier: SeriesTier.ERS, primary: '#7c3aed', secondary: '#18181b', accent: '#22d3ee', pattern: LiveryPattern.STRIPES, budget: 1850000, baseRating: 45, targetPos: 3 },
-  { id: 'ers_4', name: 'Zampelli Corse', shortCode: 'ZMP', tier: SeriesTier.ERS, primary: '#dc2626', secondary: '#f8fafc', accent: '#16a34a', pattern: LiveryPattern.CHEVRON, budget: 1700000, baseRating: 44, targetPos: 4 },
-  { id: 'ers_5', name: 'Ocelot Motorsport', shortCode: 'OCL', tier: SeriesTier.ERS, primary: '#f97316', secondary: '#27272a', accent: '#fde047', pattern: LiveryPattern.CARBON_FADE, budget: 1550000, baseRating: 42, targetPos: 5 },
-  { id: 'ers_6', name: 'Bavaria Speed', shortCode: 'BAV', tier: SeriesTier.ERS, primary: '#f8fafc', secondary: '#1d4ed8', accent: '#ef4444', pattern: LiveryPattern.STRIPES, budget: 1450000, baseRating: 40, targetPos: 6 },
-  { id: 'ers_7', name: 'Lyon Grand Prix', shortCode: 'LGP', tier: SeriesTier.ERS, primary: '#1e40af', secondary: '#ef4444', accent: '#ffffff', pattern: LiveryPattern.ARROW, budget: 1350000, baseRating: 39, targetPos: 7 },
-  { id: 'ers_8', name: 'Iberia Racing Club', shortCode: 'IRC', tier: SeriesTier.ERS, primary: '#991b1b', secondary: '#eab308', accent: '#18181b', pattern: LiveryPattern.DIAGONAL, budget: 1250000, baseRating: 38, targetPos: 8 },
-  { id: 'ers_9', name: 'Alpine Velocity', shortCode: 'ALV', tier: SeriesTier.ERS, primary: '#0f766e', secondary: '#e4e4e7', accent: '#f97316', pattern: LiveryPattern.CHEVRON, budget: 1150000, baseRating: 36, targetPos: 9 },
-  { id: 'ers_10', name: 'Lombardia Racing', shortCode: 'LMB', tier: SeriesTier.ERS, primary: '#2563eb', secondary: '#18181b', accent: '#22c55e', pattern: LiveryPattern.CARBON_FADE, budget: 1050000, baseRating: 35, targetPos: 9 },
+  // TIER 3: ERS (10 teams, range 260..440 pt)
+  { id: 'ers_1', name: 'Predator Racing Group', shortCode: 'PRG', tier: SeriesTier.ERS, primary: '#fbbf24', secondary: '#18181b', accent: '#ffffff', pattern: LiveryPattern.ARROW, budget: 2200000, baseRating: 40, targetPos: 1 },
+  { id: 'ers_2', name: 'Archer Motorsport', shortCode: 'ARC', tier: SeriesTier.ERS, primary: '#0284c7', secondary: '#0f172a', accent: '#f43f5e', pattern: LiveryPattern.DIAGONAL, budget: 2000000, baseRating: 38, targetPos: 2 },
+  { id: 'ers_3', name: 'Vexala Racing', shortCode: 'VXL', tier: SeriesTier.ERS, primary: '#7c3aed', secondary: '#18181b', accent: '#22d3ee', pattern: LiveryPattern.STRIPES, budget: 1850000, baseRating: 37, targetPos: 3 },
+  { id: 'ers_4', name: 'Zampelli Corse', shortCode: 'ZMP', tier: SeriesTier.ERS, primary: '#dc2626', secondary: '#f8fafc', accent: '#16a34a', pattern: LiveryPattern.CHEVRON, budget: 1700000, baseRating: 35, targetPos: 4 },
+  { id: 'ers_5', name: 'Ocelot Motorsport', shortCode: 'OCL', tier: SeriesTier.ERS, primary: '#f97316', secondary: '#27272a', accent: '#fde047', pattern: LiveryPattern.CARBON_FADE, budget: 1550000, baseRating: 33, targetPos: 5 },
+  { id: 'ers_6', name: 'Bavaria Speed', shortCode: 'BAV', tier: SeriesTier.ERS, primary: '#f8fafc', secondary: '#1d4ed8', accent: '#ef4444', pattern: LiveryPattern.STRIPES, budget: 1450000, baseRating: 32, targetPos: 6 },
+  { id: 'ers_7', name: 'Lyon Grand Prix', shortCode: 'LGP', tier: SeriesTier.ERS, primary: '#1e40af', secondary: '#ef4444', accent: '#ffffff', pattern: LiveryPattern.ARROW, budget: 1350000, baseRating: 30, targetPos: 7 },
+  { id: 'ers_8', name: 'Iberia Racing Club', shortCode: 'IRC', tier: SeriesTier.ERS, primary: '#991b1b', secondary: '#eab308', accent: '#18181b', pattern: LiveryPattern.DIAGONAL, budget: 1250000, baseRating: 29, targetPos: 8 },
+  { id: 'ers_9', name: 'Alpine Velocity', shortCode: 'ALV', tier: SeriesTier.ERS, primary: '#0f766e', secondary: '#e4e4e7', accent: '#f97316', pattern: LiveryPattern.CHEVRON, budget: 1150000, baseRating: 27, targetPos: 9 },
+  { id: 'ers_10', name: 'Lombardia Racing', shortCode: 'LMB', tier: SeriesTier.ERS, primary: '#2563eb', secondary: '#18181b', accent: '#22c55e', pattern: LiveryPattern.CARBON_FADE, budget: 1050000, baseRating: 26, targetPos: 9 },
 ];
 
 const DRIVER_NAMES_POOL: Array<[string, string, number]> = [
@@ -883,15 +885,15 @@ export function createInitialParts(baseRating: number): CarPart[] {
 
 export function createInitialBuildings(tier: SeriesTier): HQBuilding[] {
   const startLv = tier === SeriesTier.WMC ? 2 : 1;
-  const econ = getTierEconomyScale(tier);
-  const scaleUpkeep = (baseErs: number) => Math.round((baseErs * econ.hqScaleMult) / 1000) * 1000;
-  const scaleCosts = (costs: [number, number, number, number]): [number, number, number, number] => [
-    Math.round((costs[0] * econ.hqScaleMult) / 10000) * 10000,
-    Math.round((costs[1] * econ.hqScaleMult) / 10000) * 10000,
-    Math.round((costs[2] * econ.hqScaleMult) / 10000) * 10000,
-    Math.round((costs[3] * econ.hqScaleMult) / 10000) * 10000,
+  const lv2Extra = startLv >= 2 ? HQ_UPKEEP_STEP_ADD[0] : 0;
+  const stdCosts = (): [number, number, number, number] => [...HQ_UPGRADE_COSTS] as [
+    number,
+    number,
+    number,
+    number,
   ];
 
+  // Sum Lv.1 upkeep across all 9 buildings = €210k/GP (+€15k/GP per Lv.2 building)
   return [
     {
       id: 'fabbrica',
@@ -899,8 +901,8 @@ export function createInitialBuildings(tier: SeriesTier): HQBuilding[] {
       level: startLv,
       maxLevel: 5,
       upgradingDaysLeft: 0,
-      upkeepPerRace: scaleUpkeep(22000 * startLv),
-      upgradeCosts: scaleCosts([1500000, 2800000, 4600000, 7200000]),
+      upkeepPerRace: 28_000 + lv2Extra,
+      upgradeCosts: stdCosts(),
       bonusSummary: '+2 slot meccanici e +15% velocità miglioramento pezzi per livello',
       mapCoords: { x: 67, y: 37 },
     },
@@ -910,9 +912,9 @@ export function createInitialBuildings(tier: SeriesTier): HQBuilding[] {
       level: startLv,
       maxLevel: 5,
       upgradingDaysLeft: 0,
-      upkeepPerRace: scaleUpkeep(21000 * startLv),
-      upgradeCosts: scaleCosts([1700000, 3100000, 5000000, 7800000]),
-      bonusSummary: 'Sblocca progetti avanzati (Lv.2-5) e riduce i giorni di sviluppo',
+      upkeepPerRace: 27_000 + lv2Extra,
+      upgradeCosts: stdCosts(),
+      bonusSummary: 'Sblocca progetti Ottimo/Epico/Leggendario e riduce i giorni di sviluppo',
       mapCoords: { x: 34, y: 63 },
     },
     {
@@ -921,9 +923,9 @@ export function createInitialBuildings(tier: SeriesTier): HQBuilding[] {
       level: 1,
       maxLevel: 5,
       upgradingDaysLeft: 0,
-      upkeepPerRace: scaleUpkeep(26000),
-      upgradeCosts: scaleCosts([2100000, 3700000, 6000000, 9000000]),
-      bonusSummary: '+12 prestazioni base su Alettone Ant. e Post. per livello',
+      upkeepPerRace: 32_000,
+      upgradeCosts: stdCosts(),
+      bonusSummary: '+4 prestazioni base su Alettone Ant. e Post. per livello',
       mapCoords: { x: 61, y: 53 },
     },
     {
@@ -932,9 +934,9 @@ export function createInitialBuildings(tier: SeriesTier): HQBuilding[] {
       level: 1,
       maxLevel: 5,
       upgradingDaysLeft: 0,
-      upkeepPerRace: scaleUpkeep(19000),
-      upgradeCosts: scaleCosts([1400000, 2500000, 4100000, 6500000]),
-      bonusSummary: '+10 prestazioni su Freni e Sospensioni; cresce Forma Piloti',
+      upkeepPerRace: 24_000,
+      upgradeCosts: stdCosts(),
+      bonusSummary: '+4 prestazioni su Freni e Sospensioni; cresce Forma Piloti',
       mapCoords: { x: 82, y: 69 },
     },
     {
@@ -943,8 +945,8 @@ export function createInitialBuildings(tier: SeriesTier): HQBuilding[] {
       level: 1,
       maxLevel: 5,
       upgradingDaysLeft: 0,
-      upkeepPerRace: scaleUpkeep(17000),
-      upgradeCosts: scaleCosts([1250000, 2300000, 3700000, 5800000]),
+      upkeepPerRace: 22_000,
+      upgradeCosts: stdCosts(),
       bonusSummary: '+6% Feeling iniziale assetto in Prove Libere e +1 Feedback',
       mapCoords: { x: 40, y: 31 },
     },
@@ -954,9 +956,9 @@ export function createInitialBuildings(tier: SeriesTier): HQBuilding[] {
       level: 1,
       maxLevel: 5,
       upgradingDaysLeft: 0,
-      upkeepPerRace: scaleUpkeep(18000),
-      upgradeCosts: scaleCosts([1350000, 2400000, 3900000, 6100000]),
-      bonusSummary: '+12 prestazioni su Motore e Cambio e analisi usura gomme',
+      upkeepPerRace: 23_000,
+      upgradeCosts: stdCosts(),
+      bonusSummary: '+4 prestazioni su Motore e Cambio e analisi usura gomme',
       mapCoords: { x: 28, y: 42 },
     },
     {
@@ -965,8 +967,8 @@ export function createInitialBuildings(tier: SeriesTier): HQBuilding[] {
       level: 1,
       maxLevel: 5,
       upgradingDaysLeft: 0,
-      upkeepPerRace: scaleUpkeep(12000),
-      upgradeCosts: scaleCosts([850000, 1550000, 2500000, 4000000]),
+      upkeepPerRace: 18_000,
+      upgradeCosts: stdCosts(),
       bonusSummary: 'Recupero fisico rapido tra i GP e +2 Forma Fisica piloti',
       mapCoords: { x: 50, y: 26 },
     },
@@ -976,8 +978,8 @@ export function createInitialBuildings(tier: SeriesTier): HQBuilding[] {
       level: 1,
       maxLevel: 5,
       upgradingDaysLeft: 0,
-      upkeepPerRace: scaleUpkeep(15000),
-      upgradeCosts: scaleCosts([1200000, 2200000, 3700000, 6000000]),
+      upkeepPerRace: 21_000,
+      upgradeCosts: stdCosts(),
       bonusSummary: 'Sblocca offerte Sponsor a 3, 4 e 5 stelle ad alto rendimento',
       mapCoords: { x: 23, y: 56 },
     },
@@ -987,8 +989,8 @@ export function createInitialBuildings(tier: SeriesTier): HQBuilding[] {
       level: 1,
       maxLevel: 5,
       upgradingDaysLeft: 0,
-      upkeepPerRace: scaleUpkeep(9000),
-      upgradeCosts: scaleCosts([750000, 1400000, 2200000, 3500000]),
+      upkeepPerRace: 15_000,
+      upgradeCosts: stdCosts(),
       bonusSummary: `Genera ricavi extra garantiti ad ogni GP (scala per categoria)`,
       mapCoords: { x: 76, y: 43 },
     },

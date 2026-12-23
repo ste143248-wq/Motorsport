@@ -8,23 +8,30 @@ import {
 } from '../types/game';
 import {
   calculatePitStopMetrics,
+  getActiveRaceLineup,
   getCarRatingForSlot,
   getChassisProfile,
   getCurrentCircuit,
   getDriverOverall,
   getPartLabel,
-  getPlayerDrivers,
   getPlayerTeam,
+  getTierRaceDrivers,
   isGmaRuleActive,
 } from './careerEngine';
 
+export type SafetyCarType = 'NONE' | 'VSC' | 'SC';
+
 export interface RaceSimulationContext {
+  scType: SafetyCarType;
   scLapsRemaining: number;
   scEventsCount: number;
   crashesCount: number;
   raceTimeSec: number;
   sessionCheckeredFlag?: boolean;
   playerKnowledge?: [number, number];
+  lastEventMessage?: string | null;
+  lastEventType?: 'WING_DAMAGE' | 'CRASH' | 'MECHANICAL_DNF' | 'CRITICAL_PART' | 'SC' | 'VSC' | null;
+  lastEventAtRaceSec?: number;
 }
 
 export function computePracticeQualiLapTime(
@@ -38,10 +45,23 @@ export function computePracticeQualiLapTime(
 ): number {
   const team = getPlayerTeam(career);
   const circuit = getCurrentCircuit(career);
-  const drv = career.drivers.find((d) => d.id === driverId);
+  const lineup = getActiveRaceLineup(career);
+  const drv =
+    career.drivers.find((d) => d.id === driverId) ??
+    (lineup.slot1Driver.id === driverId
+      ? lineup.slot1Driver
+      : lineup.slot2Driver.id === driverId
+        ? lineup.slot2Driver
+        : undefined);
   const drvTeam = career.teams.find((t) => t.id === drv?.teamId) ?? team;
   const isP = drvTeam.id === team.id;
-  const slot = drv?.role === 'STARTER_1' ? 1 : 2;
+  const slot = isP
+    ? driverId === (career.activeRaceWeekend?.slot1DriverId ?? lineup.slot1Driver.id)
+      ? 1
+      : 2
+    : drv?.role === 'STARTER_1'
+      ? 1
+      : 2;
   const carAvg = isP
     ? getCarRatingForSlot(career, slot)
     : Math.round(Object.values(drvTeam.carBaseStats).reduce((a, b) => a + b, 0) / 6);
@@ -108,7 +128,16 @@ export function createInitialRaceCars(
   qualiCompound: TireCompound
 ): RaceCarTelemetry[] {
   const circuit = getCurrentCircuit(career);
-  const { starter1 } = getPlayerDrivers(career);
+  const playerTeam = getPlayerTeam(career);
+  const lineup = getActiveRaceLineup(career);
+  const slot1Id = weekend.slot1DriverId ?? lineup.slot1Driver.id;
+  const activeTierDrivers = getTierRaceDrivers(career, playerTeam.tier);
+  const driverLookup = new Map(
+    [...career.drivers, ...activeTierDrivers, lineup.slot1Driver, lineup.slot2Driver].map((d) => [
+      d.id,
+      d,
+    ])
+  );
   const refuelingAllowed = isGmaRuleActive(career, 'REFUELING_ALLOWED');
   const startWeather = weekend.forecast[0];
   const startCompound =
@@ -119,7 +148,7 @@ export function createInitialRaceCars(
         : qualiCompound;
 
   const gridDrivers = weekend.gridOrder
-    .map((id) => career.drivers.find((d) => d.id === id))
+    .map((id) => driverLookup.get(id))
     .filter(Boolean);
 
   const partKeys = Object.values(PartType);
@@ -132,7 +161,7 @@ export function createInitialRaceCars(
     const drv = d!;
     const tm = career.teams.find((t) => t.id === drv.teamId)!;
     const isP = tm.id === career.playerTeamId;
-    const slot = isP ? (drv.id === starter1.id ? 1 : 2) : null;
+    const slot = isP ? (drv.id === slot1Id ? 1 : 2) : null;
     const pos = idx + 1;
     const comp = isP
       ? startCompound
@@ -151,7 +180,7 @@ export function createInitialRaceCars(
         partHealth[pt] = equipped.find((p) => p.type === pt)?.reliability ?? 72;
       });
     } else {
-      const baseHealth = Math.max(70, Math.min(96, 74 + Math.round(tm.hqLevelAvg * 4.2)));
+      const baseHealth = Math.max(68, Math.min(95, 72 + Math.round(tm.hqLevelAvg * 4.2)));
       partKeys.forEach((pt, pIdx) => {
         partHealth[pt] = Math.min(98, baseHealth + ((idx + pIdx) % 7) - 3);
       });
@@ -159,6 +188,7 @@ export function createInitialRaceCars(
     const avgCondition = Math.round(
       partKeys.reduce((sum, pt) => sum + partHealth[pt], 0) / partKeys.length
     );
+    const minPart = Math.min(...Object.values(partHealth));
 
     return {
       driverId: drv.id,
@@ -196,6 +226,12 @@ export function createInitialRaceCars(
       pitStopsCount: 0,
       retired: false,
       partHealth,
+      initialPartHealth: { ...partHealth },
+      frontWingDamaged: false,
+      hasCriticalPart: minPart < 25,
+      criticalPartWarning:
+        minPart < 25 ? '⚠️ Componente critico: rientra ai box per riparare' : null,
+      incidentReason: null,
     };
   });
 }
@@ -375,6 +411,8 @@ export function stepRaceSimulationTick(
   let maxLap = 1;
   let leaderFinished = false;
   const safetyCarActive = simCtx.scLapsRemaining > 0;
+  const leaderCar = topCar;
+  const leaderProgTotal = leaderCar ? leaderCar.lap + leaderCar.trackProgress : 1;
 
   cars.forEach((car) => {
     if (car.retired) return;
@@ -410,7 +448,6 @@ export function stepRaceSimulationTick(
                   repairMechs.length
                 : 10;
             const repairRatio = Math.max(0, Math.min(1, (avgRepairSkill - 1) / 19));
-            const repairPerPartSec = 4.0 - repairRatio * 1.5;
 
             const baseStop = car.isPlayer ? Math.max(1.1, Number(pitMetrics.estStopTime)) : 2.1;
             const errorChance = car.isPlayer ? pitMetrics.estErrorPct : 5;
@@ -430,13 +467,26 @@ export function stepRaceSimulationTick(
               refuelingAllowed && car.nextFuelLaps > 0 ? car.nextFuelLaps * FUEL_LITERS_PER_LAP : 0;
             const fuelAddSec = litersAdded * 0.06;
 
-            const criticalPartsCount = car.repairInPit
-              ? Math.max(
-                  1,
-                  car.partHealth ? partKeys.filter((pt) => car.partHealth![pt] < 75).length : 1
+            // Mechanics automatically repair critical (<25%) parts or damaged front wing (+3.5s .. +4.5s)
+            const criticalPartsCount = car.partHealth
+              ? partKeys.filter((pt) => car.partHealth![pt] < 25).length
+              : 0;
+            const damagedPartsCount = car.partHealth
+              ? partKeys.filter((pt) => car.partHealth![pt] < 55).length
+              : 0;
+            const autoNeedsRepair = Boolean(car.frontWingDamaged) || criticalPartsCount > 0;
+            if (autoNeedsRepair) {
+              car.repairInPit = true;
+            }
+            const repairDuration = car.repairInPit
+              ? Number(
+                  (
+                    3.5 +
+                    (1 - repairRatio) * 0.7 +
+                    Math.min(0.3, Math.max(0, Math.max(criticalPartsCount, damagedPartsCount) - 1) * 0.15)
+                  ).toFixed(2)
                 )
               : 0;
-            const repairDuration = criticalPartsCount * repairPerPartSec;
 
             const totalStopSec = Number((baseStop + errorPenaltySec + fuelAddSec + repairDuration).toFixed(2));
             car.pitTimerSec = totalStopSec;
@@ -490,11 +540,14 @@ export function stepRaceSimulationTick(
           if (refuelingAllowed && car.nextFuelLaps > 0) {
             car.fuelLaps = Math.min(circuit.laps + 1.5, car.fuelLaps + car.nextFuelLaps);
           }
-          const repairHeal = car.isPlayer ? 32 + (chassis.repairability - 3) * 5 : 32;
+          const repairHeal = car.isPlayer ? 42 + (chassis.repairability - 3) * 5 : 42;
           if (car.repairInPit && car.partHealth) {
             partKeys.forEach((pt) => {
-              if (car.partHealth![pt] < 75) {
-                car.partHealth![pt] = Math.min(100, car.partHealth![pt] + repairHeal);
+              const isWing = pt === PartType.ALETTONE_ANT && car.frontWingDamaged;
+              if (car.partHealth![pt] < 75 || isWing) {
+                car.partHealth![pt] = isWing
+                  ? Math.min(100, Math.max(76, car.partHealth![pt] + repairHeal))
+                  : Math.min(100, Math.max(66, car.partHealth![pt] + repairHeal));
               }
             });
             car.carCondition = Math.round(
@@ -502,6 +555,11 @@ export function stepRaceSimulationTick(
             );
           } else if (car.repairInPit) {
             car.carCondition = Math.min(100, car.carCondition + repairHeal);
+          }
+          if (car.repairInPit) {
+            car.frontWingDamaged = false;
+            car.hasCriticalPart = false;
+            car.criticalPartWarning = null;
           }
           car.pitRequested = false;
           car.repairInPit = false;
@@ -526,6 +584,7 @@ export function stepRaceSimulationTick(
         car.lap += 1;
         if (car.position === 1 && simCtx.scLapsRemaining > 0) {
           simCtx.scLapsRemaining = Math.max(0, simCtx.scLapsRemaining - 1);
+          if (simCtx.scLapsRemaining === 0) simCtx.scType = 'NONE';
         }
       }
       if (car.lap > maxLap) maxLap = car.lap;
@@ -586,9 +645,40 @@ export function stepRaceSimulationTick(
     const minPartHealth = car.partHealth
       ? Math.min(...Object.values(car.partHealth))
       : car.carCondition;
+    const critSecLoss =
+      minPartHealth < 25 ? 0.6 + ((25 - Math.max(0, minPartHealth)) / 25) * 0.9 : 0;
+    const wingSecLoss = car.frontWingDamaged ? 1.4 : 0;
+    const totalDmgSecLoss = Math.min(2.8, critSecLoss + wingSecLoss);
     const partPerfPenalty =
-      minPartHealth < 35 ? Math.max(0.88, 1 - (35 - minPartHealth) * 0.0045) : 1.0;
-    const scCap = safetyCarActive ? 0.68 : 1.0;
+      totalDmgSecLoss > 0
+        ? Math.max(0.84, 1 - totalDmgSecLoss / Math.max(60, baseRealLap))
+        : minPartHealth < 35
+          ? Math.max(0.95, 1 - (35 - minPartHealth) * 0.002)
+          : 1.0;
+
+    car.hasCriticalPart = minPartHealth < 25 || Boolean(car.frontWingDamaged);
+    car.criticalPartWarning = car.frontWingDamaged
+      ? '⚠️ Alettone danneggiato: -1.4s/giro'
+      : minPartHealth < 25
+        ? '⚠️ Componente critico: rientra ai box per riparare'
+        : null;
+
+    let scCap = 1.0;
+    if (safetyCarActive) {
+      if (simCtx.scType === 'VSC') {
+        scCap = 0.74;
+      } else {
+        const myProgTotal = car.lap + car.trackProgress;
+        const gapBehindLeaderProg = Math.max(0, leaderProgTotal - myProgTotal);
+        if (car.position === 1 || gapBehindLeaderProg <= 0.014) {
+          scCap = 0.60;
+        } else {
+          // Compress pack behind Safety Car smoothly without overtaking
+          const catchBoost = Math.min(0.18, gapBehindLeaderProg * 2.4);
+          scCap = 0.60 + catchBoost;
+        }
+      }
+    }
 
     const speedFactor =
       (0.9 + carPerf * 0.00095 + drvOvr * 0.0028) *
@@ -759,31 +849,36 @@ export function stepRaceSimulationTick(
 
       if (car.position === 1 && simCtx.scLapsRemaining > 0) {
         simCtx.scLapsRemaining = Math.max(0, simCtx.scLapsRemaining - 1);
+        if (simCtx.scLapsRemaining === 0) simCtx.scType = 'NONE';
       }
 
-      // 6-Component Wear (calibrated for MM PC 40%-55% starting reliability)
-      const engWear =
-        (car.engineMode === 'SORPASSO' ? 1.55 : car.engineMode === 'RISPARMIO' ? 0.55 : 0.92) +
+      // 6-Component Wear: accelerated by SORPASSO/ATTACCO and low starting reliability (< 75%)
+      const fragMult = (pt: PartType) => {
+        const initRel = car.initialPartHealth?.[pt] ?? 80;
+        return initRel < 75 ? 1 + (75 - initRel) * 0.024 : 1.0;
+      };
+      const engWearBase =
+        (car.engineMode === 'SORPASSO' ? 2.15 : car.engineMode === 'RISPARMIO' ? 0.5 : 0.95) +
         (circuit.keyStats.motore - 3) * 0.14;
-      const brakeWear =
-        (car.paceMode === 'ATTACCO' ? 1.35 : car.paceMode === 'CONSERVATIVO' ? 0.52 : 0.85) +
+      const brakeWearBase =
+        (car.paceMode === 'ATTACCO' ? 1.9 : car.paceMode === 'CONSERVATIVO' ? 0.48 : 0.85) +
         (circuit.keyStats.freni - 3) * 0.12;
-      const aeroWear =
-        (car.paceMode === 'ATTACCO' ? 1.15 : car.paceMode === 'CONSERVATIVO' ? 0.48 : 0.78) +
+      const aeroWearBase =
+        (car.paceMode === 'ATTACCO' ? 1.65 : car.paceMode === 'CONSERVATIVO' ? 0.44 : 0.78) +
         (circuit.keyStats.aerodinamica - 3) * 0.1;
 
       if (car.partHealth) {
-        car.partHealth[PartType.MOTORE] = Math.max(5, car.partHealth[PartType.MOTORE] - engWear);
-        car.partHealth[PartType.CAMBIO] = Math.max(5, car.partHealth[PartType.CAMBIO] - engWear * 0.92);
-        car.partHealth[PartType.FRENI] = Math.max(5, car.partHealth[PartType.FRENI] - brakeWear);
-        car.partHealth[PartType.SOSPENSIONI] = Math.max(5, car.partHealth[PartType.SOSPENSIONI] - brakeWear * 0.9);
-        car.partHealth[PartType.ALETTONE_ANT] = Math.max(5, car.partHealth[PartType.ALETTONE_ANT] - aeroWear);
-        car.partHealth[PartType.ALETTONE_POST] = Math.max(5, car.partHealth[PartType.ALETTONE_POST] - aeroWear * 0.88);
+        const prevMin = Math.min(...partKeys.map((pt) => car.partHealth![pt]));
+        car.partHealth[PartType.MOTORE] = Math.max(0, car.partHealth[PartType.MOTORE] - engWearBase * fragMult(PartType.MOTORE));
+        car.partHealth[PartType.CAMBIO] = Math.max(0, car.partHealth[PartType.CAMBIO] - engWearBase * 0.92 * fragMult(PartType.CAMBIO));
+        car.partHealth[PartType.FRENI] = Math.max(0, car.partHealth[PartType.FRENI] - brakeWearBase * fragMult(PartType.FRENI));
+        car.partHealth[PartType.SOSPENSIONI] = Math.max(0, car.partHealth[PartType.SOSPENSIONI] - brakeWearBase * 0.9 * fragMult(PartType.SOSPENSIONI));
+        car.partHealth[PartType.ALETTONE_ANT] = Math.max(0, car.partHealth[PartType.ALETTONE_ANT] - aeroWearBase * fragMult(PartType.ALETTONE_ANT));
+        car.partHealth[PartType.ALETTONE_POST] = Math.max(0, car.partHealth[PartType.ALETTONE_POST] - aeroWearBase * 0.88 * fragMult(PartType.ALETTONE_POST));
         car.carCondition = Math.round(
           partKeys.reduce((sum, pt) => sum + car.partHealth![pt], 0) / partKeys.length
         );
 
-        // Mechanical failure guaranteed under 10%, probabilistic in red danger zone (< 25%)
         let worstPart: PartType = PartType.MOTORE;
         let worstVal = 100;
         partKeys.forEach((pt) => {
@@ -792,46 +887,113 @@ export function stepRaceSimulationTick(
             worstPart = pt;
           }
         });
-        if (worstVal < 10 || (worstVal < 25 && Math.random() < (25 - worstVal) * 0.022)) {
+
+        if (worstVal < 25) {
+          car.hasCriticalPart = true;
+          car.criticalPartWarning = car.frontWingDamaged
+            ? '⚠️ Alettone danneggiato: -1.4s/giro'
+            : '⚠️ Componente critico: rientra ai box per riparare';
+          if (car.isPlayer && prevMin >= 25) {
+            simCtx.lastEventMessage = `⚠️ ${car.shortName}: ${getPartLabel(worstPart)} critico (<25%)! Rientra ai box per riparare.`;
+            simCtx.lastEventType = 'CRITICAL_PART';
+            simCtx.lastEventAtRaceSec = simCtx.raceTimeSec;
+          }
+          if (!car.isPlayer && !car.pitRequested && car.lap < circuit.laps - 1) {
+            car.pitRequested = true;
+            car.repairInPit = true;
+          }
+        }
+
+        // Guaranteed Mechanical Failure DNF when reliability reaches 0%
+        if (worstVal <= 0) {
           car.retired = true;
-          car.retireReason = `Ritirato: Guasto ${getPartLabel(worstPart)}`;
+          car.retireReason = `DNF — Guasto ${getPartLabel(worstPart)}`;
+          car.incidentReason = 'MECHANICAL';
           car.speedKmh = 0;
           car.currentSpeed = 0;
+          simCtx.lastEventMessage = `${car.shortName} (${car.teamShortCode}): ${car.retireReason}`;
+          simCtx.lastEventType = 'MECHANICAL_DNF';
+          simCtx.lastEventAtRaceSec = simCtx.raceTimeSec;
           return;
         }
       }
 
-      // Realistic Driver Incidents / Crashes (target ~1-2 per race across 20 cars)
+      // Realistic Race Incidents: Low Grip / Rain + ATTACCO + Concentration/Consistency (~1-3 events per GP)
       if (!safetyCarActive && simCtx.crashesCount < 3 && car.lap <= circuit.laps) {
+        const drvConc = drv?.attributes.difesa ?? 12;
         const drvCostanza = drv?.attributes.costanza ?? 12;
-        const drvFrenata = drv?.attributes.frenata ?? 12;
+        const drvAdatt = drv?.attributes.adattabilita ?? 12;
+        const avgFocus = isWetTrack ? (drvConc + drvCostanza + drvAdatt) / 3 : (drvConc + drvCostanza) / 2;
+
         const rainMult =
           activeWeather === WeatherCondition.HEAVY_RAIN
-            ? 2.2
+            ? 2.15
             : activeWeather === WeatherCondition.LIGHT_RAIN
-              ? 1.55
+              ? 1.5
               : 1.0;
+        const mismatchMult = wetPenalty < 1 ? 1.55 : car.tireWear < 30 ? 1.25 : 1.0;
         const paceCrashMult =
           car.paceMode === 'ATTACCO'
-            ? 1.85
+            ? 1.78
             : car.paceMode === 'SPINGI'
-              ? 1.25
+              ? 1.22
               : car.paceMode === 'CONSERVATIVO'
                 ? 0.45
                 : 1.0;
-        const skillFactor = Math.max(0.45, 1.4 - ((drvCostanza + drvFrenata) / 2) * 0.045);
-        const crashProb = 0.0042 * rainMult * paceCrashMult * skillFactor;
-        if (Math.random() < crashProb) {
-          car.retired = true;
-          car.retireReason = 'Incidente di Gara';
-          car.speedKmh = 0;
-          car.currentSpeed = 0;
+        const skillFactor = Math.max(0.42, 1.46 - avgFocus * 0.048);
+        const incidentProb = 0.0048 * rainMult * mismatchMult * paceCrashMult * skillFactor;
+
+        if (Math.random() < incidentProb) {
           simCtx.crashesCount += 1;
-          if (simCtx.scEventsCount < 2 && simCtx.scLapsRemaining === 0) {
-            simCtx.scLapsRemaining = 2;
-            simCtx.scEventsCount += 1;
+          const isContactWingOnly = !car.frontWingDamaged && Math.random() < 0.56;
+
+          if (isContactWingOnly) {
+            car.frontWingDamaged = true;
+            if (car.partHealth) {
+              car.partHealth[PartType.ALETTONE_ANT] = Math.max(
+                12,
+                car.partHealth[PartType.ALETTONE_ANT] - 38
+              );
+              car.carCondition = Math.round(
+                partKeys.reduce((sum, pt) => sum + car.partHealth![pt], 0) / partKeys.length
+              );
+            }
+            car.hasCriticalPart = true;
+            car.criticalPartWarning = '⚠️ Alettone danneggiato: -1.4s/giro';
+            car.incidentReason = 'WING_DAMAGE';
+            if (!car.isPlayer && car.lap < circuit.laps - 1) {
+              car.pitRequested = true;
+              car.repairInPit = true;
+            }
+            simCtx.lastEventMessage = `Contatto in pista per ${car.shortName} (${car.teamShortCode}): alettone anteriore danneggiato!`;
+            simCtx.lastEventType = 'WING_DAMAGE';
+            simCtx.lastEventAtRaceSec = simCtx.raceTimeSec;
+          } else {
+            car.retired = true;
+            car.retireReason = 'DNF — Incidente';
+            car.incidentReason = 'CRASH';
+            car.speedKmh = 0;
+            car.currentSpeed = 0;
+            if (simCtx.scEventsCount < 2 && simCtx.scLapsRemaining === 0 && car.lap < circuit.laps) {
+              const useVsc = Math.random() < 0.48;
+              simCtx.scType = useVsc ? 'VSC' : 'SC';
+              simCtx.scLapsRemaining = useVsc
+                ? Math.random() < 0.55
+                  ? 1
+                  : 2
+                : Math.random() < 0.55
+                  ? 2
+                  : 3;
+              simCtx.scEventsCount += 1;
+              simCtx.lastEventMessage = `${useVsc ? 'VIRTUAL SAFETY CAR' : 'SAFETY CAR'}: Incidente per ${car.shortName} (${car.teamShortCode})!`;
+              simCtx.lastEventType = useVsc ? 'VSC' : 'SC';
+            } else {
+              simCtx.lastEventMessage = `DNF — Incidente per ${car.shortName} (${car.teamShortCode})!`;
+              simCtx.lastEventType = 'CRASH';
+            }
+            simCtx.lastEventAtRaceSec = simCtx.raceTimeSec;
+            return;
           }
-          return;
         }
       }
     }
@@ -842,7 +1004,7 @@ export function stepRaceSimulationTick(
     if (car.lap > maxLap) maxLap = car.lap;
   });
 
-  // Heavy rain mid-race Safety Car trigger (lap-synchronized, max 2 SC events)
+  // Heavy rain mid-race Safety Car / VSC trigger (lap-synchronized, max 2 events)
   if (
     isRaceMode &&
     simCtx.scLapsRemaining === 0 &&
@@ -850,8 +1012,12 @@ export function stepRaceSimulationTick(
     activeWeather === WeatherCondition.HEAVY_RAIN &&
     maxLap === Math.floor(circuit.laps / 2)
   ) {
+    simCtx.scType = 'SC';
     simCtx.scLapsRemaining = 2;
     simCtx.scEventsCount += 1;
+    simCtx.lastEventMessage = 'SAFETY CAR: Pioggia intensa in pista!';
+    simCtx.lastEventType = 'SC';
+    simCtx.lastEventAtRaceSec = simCtx.raceTimeSec;
   }
 
   const sortedCars = [...cars].sort((a, b) => {

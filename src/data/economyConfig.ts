@@ -1,7 +1,64 @@
 import { FinancialLedger, SeriesTier, SponsorOffer } from '../types/game';
 
+export interface CategoryPerfRange {
+  minRating: number; // carBaseStats scale (0..100)
+  maxRating: number; // carBaseStats scale (0..100)
+  minPt: number; // parts.performance scale (0..1000)
+  maxPt: number; // parts.performance scale (0..1000)
+}
+
+export const CATEGORY_PERF_RANGES: Record<SeriesTier, CategoryPerfRange> = {
+  [SeriesTier.ERS]: { minRating: 26, maxRating: 44, minPt: 260, maxPt: 440 },
+  [SeriesTier.APSC]: { minRating: 42, maxRating: 62, minPt: 420, maxPt: 620 },
+  [SeriesTier.WMC]: { minRating: 60, maxRating: 85, minPt: 600, maxPt: 850 },
+};
+
+// Fixed HQ progression across all categories (1 construction site at a time -> 8-10 seasons to max)
+export const HQ_UPGRADE_COSTS: [number, number, number, number] = [
+  4_500_000, // Lv. 1 -> Lv. 2
+  11_500_000, // Lv. 2 -> Lv. 3
+  24_000_000, // Lv. 3 -> Lv. 4
+  42_000_000, // Lv. 4 -> Lv. 5
+];
+
+export const HQ_UPGRADE_DAYS: [number, number, number, number] = [32, 48, 68, 90];
+
+// Additional upkeep/GP added when finishing each level upgrade (Lv.2:+15k, Lv.3:+35k, Lv.4:+65k, Lv.5:+110k)
+export const HQ_UPKEEP_STEP_ADD: [number, number, number, number] = [
+  15_000,
+  35_000,
+  65_000,
+  110_000,
+];
+
+export function getHqUpgradeDaysForLevel(currentLevel: number): number {
+  const idx = Math.max(0, Math.min(3, currentLevel - 1));
+  return HQ_UPGRADE_DAYS[idx];
+}
+
+export function getHqUpkeepStepAdd(targetLevel: number): number {
+  const idx = Math.max(0, Math.min(3, targetLevel - 2));
+  return HQ_UPKEEP_STEP_ADD[idx];
+}
+
+export interface PartGradeTargetSpec {
+  cost: number;
+  days: number;
+  avgPerfGain: number;
+  maxPerfBonus: number;
+}
+
+export const PART_GRADE_TARGETS: Record<1 | 2 | 3 | 4 | 5, PartGradeTargetSpec> = {
+  1: { cost: 600_000, days: 11, avgPerfGain: 7, maxPerfBonus: 14 }, // NORMALE
+  2: { cost: 1_300_000, days: 15, avgPerfGain: 14, maxPerfBonus: 20 }, // BUONO
+  3: { cost: 2_500_000, days: 19, avgPerfGain: 24, maxPerfBonus: 26 }, // OTTIMO
+  4: { cost: 4_400_000, days: 23, avgPerfGain: 38, maxPerfBonus: 32 }, // EPICO
+  5: { cost: 7_000_000, days: 28, avgPerfGain: 55, maxPerfBonus: 40 }, // LEGGENDARIO
+};
+
 export interface TierEconomyConfig {
   tier: SeriesTier;
+  revenueMult: number; // ERS = 1.0, APSC = 1.40 (+40%), WMC = 1.95 (+95%)
   chairmanBudgets: [number, number, number]; // Conservative, Balanced, Ambitious
   chassisModuleCosts: {
     ECONOMY: number;
@@ -28,22 +85,23 @@ export interface TierEconomyConfig {
 export const TIER_ECONOMY: Record<SeriesTier, TierEconomyConfig> = {
   [SeriesTier.ERS]: {
     tier: SeriesTier.ERS,
-    chairmanBudgets: [4_500_000, 6_200_000, 8_000_000],
+    revenueMult: 1.0,
+    chairmanBudgets: [4_500_000, 6_000_000, 7_500_000],
     chassisModuleCosts: {
-      ECONOMY: 800_000, // x4 = €3.2M
-      BALANCED: 1_150_000, // x4 = €4.6M
-      HIGHTECH: 1_625_000, // x4 = €6.5M
+      ECONOMY: 600_000, // x4 = €2.4M
+      BALANCED: 850_000, // x4 = €3.4M
+      HIGHTECH: 1_150_000, // x4 = €4.6M
     },
     partDesignMult: 1.0,
     hqScaleMult: 1.0,
-    tourBoxPerLevel: 75_000,
-    raceTravelPerRace: 110_000,
-    pitCrewWagesPerRace: 55_000,
-    tvRightsPerRace: 115_000,
-    gpPrizeTop: 280_000,
-    gpPrizeFloor: 85_000,
-    seasonPrizeTop: 2_600_000,
-    seasonPrizeFloor: 1_100_000,
+    tourBoxPerLevel: 120_000,
+    raceTravelPerRace: 240_000,
+    pitCrewWagesPerRace: 110_000,
+    tvRightsPerRace: 180_000,
+    gpPrizeTop: 340_000,
+    gpPrizeFloor: 120_000,
+    seasonPrizeTop: 5_000_000,
+    seasonPrizeFloor: 2_200_000,
     driverSalaryBase: 45_000,
     driverSalaryStep: 9_500,
     staffSalaryChiefMult: 7_500,
@@ -52,51 +110,53 @@ export const TIER_ECONOMY: Record<SeriesTier, TierEconomyConfig> = {
   },
   [SeriesTier.APSC]: {
     tier: SeriesTier.APSC,
-    chairmanBudgets: [9_000_000, 12_500_000, 16_000_000],
+    revenueMult: 1.4,
+    chairmanBudgets: [6_300_000, 8_400_000, 10_500_000],
     chassisModuleCosts: {
-      ECONOMY: 1_625_000, // x4 = €6.5M
-      BALANCED: 2_350_000, // x4 = €9.4M
-      HIGHTECH: 3_250_000, // x4 = €13.0M
+      ECONOMY: 840_000, // x4 = €3.36M
+      BALANCED: 1_190_000, // x4 = €4.76M
+      HIGHTECH: 1_610_000, // x4 = €6.44M
     },
-    partDesignMult: 2.1,
-    hqScaleMult: 2.1,
-    tourBoxPerLevel: 160_000,
-    raceTravelPerRace: 260_000,
-    pitCrewWagesPerRace: 125_000,
-    tvRightsPerRace: 260_000,
-    gpPrizeTop: 620_000,
-    gpPrizeFloor: 190_000,
-    seasonPrizeTop: 5_500_000,
-    seasonPrizeFloor: 2_300_000,
-    driverSalaryBase: 95_000,
-    driverSalaryStep: 17_000,
-    staffSalaryChiefMult: 12_000,
-    staffSalaryRaceMult: 8_800,
-    reserveSalary: 75_000,
+    partDesignMult: 1.0,
+    hqScaleMult: 1.0,
+    tourBoxPerLevel: 170_000,
+    raceTravelPerRace: 290_000,
+    pitCrewWagesPerRace: 135_000,
+    tvRightsPerRace: 250_000,
+    gpPrizeTop: 475_000,
+    gpPrizeFloor: 170_000,
+    seasonPrizeTop: 7_000_000,
+    seasonPrizeFloor: 3_100_000,
+    driverSalaryBase: 55_000,
+    driverSalaryStep: 11_000,
+    staffSalaryChiefMult: 9_000,
+    staffSalaryRaceMult: 6_800,
+    reserveSalary: 45_000,
   },
   [SeriesTier.WMC]: {
     tier: SeriesTier.WMC,
-    chairmanBudgets: [18_000_000, 25_000_000, 32_000_000],
+    revenueMult: 1.95,
+    chairmanBudgets: [8_800_000, 11_700_000, 14_600_000],
     chassisModuleCosts: {
-      ECONOMY: 3_250_000, // x4 = €13.0M
-      BALANCED: 4_750_000, // x4 = €19.0M
-      HIGHTECH: 6_500_000, // x4 = €26.0M
+      ECONOMY: 1_170_000, // x4 = €4.68M
+      BALANCED: 1_660_000, // x4 = €6.64M
+      HIGHTECH: 2_240_000, // x4 = €8.96M
     },
-    partDesignMult: 4.5,
-    hqScaleMult: 4.4,
-    tourBoxPerLevel: 340_000,
-    raceTravelPerRace: 580_000,
-    pitCrewWagesPerRace: 280_000,
-    tvRightsPerRace: 620_000,
-    gpPrizeTop: 1_450_000,
-    gpPrizeFloor: 450_000,
-    seasonPrizeTop: 12_000_000,
-    seasonPrizeFloor: 5_000_000,
-    driverSalaryBase: 220_000,
-    driverSalaryStep: 28_000,
-    staffSalaryChiefMult: 19_500,
-    staffSalaryRaceMult: 14_500,
-    reserveSalary: 160_000,
+    partDesignMult: 1.0,
+    hqScaleMult: 1.0,
+    tourBoxPerLevel: 235_000,
+    raceTravelPerRace: 340_000,
+    pitCrewWagesPerRace: 165_000,
+    tvRightsPerRace: 350_000,
+    gpPrizeTop: 665_000,
+    gpPrizeFloor: 235_000,
+    seasonPrizeTop: 9_750_000,
+    seasonPrizeFloor: 4_300_000,
+    driverSalaryBase: 68_000,
+    driverSalaryStep: 13_000,
+    staffSalaryChiefMult: 10_500,
+    staffSalaryRaceMult: 8_000,
+    reserveSalary: 55_000,
   },
 };
 
@@ -127,14 +187,10 @@ export function createEmptyLedger(): FinancialLedger {
 }
 
 export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
-  // Fixed Slots 1-3 (6-12 GP): ~75% of fixed expenses across 3 slots
-  // Bonus Slots 4-6 (3-5 GP): €0 if missed, very high payout if target position met
-  const fixedScale =
-    tier === SeriesTier.WMC ? 1_000_000 : tier === SeriesTier.APSC ? 430_000 : 200_000;
-  const bonusScale =
-    tier === SeriesTier.WMC ? 1_000_000 : tier === SeriesTier.APSC ? 440_000 : 210_000;
-
-  const round5k = (v: number) => Math.round(v / 5000) * 5000;
+  // ERS baseline fixed sponsor slots: €170k - €320k/GP per slot (~€1.15M-€1.55M/GP total revenue at full regime)
+  // APSC: +40% (1.40x), WMC: +95% (1.95x)
+  const mult = getTierEconomyScale(tier).revenueMult;
+  const round5k = (v: number) => Math.round((v * mult) / 5000) * 5000;
   const prefix = tier.toLowerCase();
 
   return [
@@ -144,7 +200,7 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       name: 'Borealis Cloud',
       tierStars: 1,
       kind: 'FIXED',
-      fixedPerRace: round5k(fixedScale * 0.55), // ERS 110k | APSC 235k | WMC 550k
+      fixedPerRace: round5k(170_000), // ERS 170k | APSC 240k | WMC 330k
       upfrontBonus: 0,
       bonusAmount: 0,
       targetPosition: null,
@@ -157,8 +213,8 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       name: 'Officine Nord',
       tierStars: 1,
       kind: 'FIXED',
-      fixedPerRace: round5k(fixedScale * 0.62), // ERS 125k | APSC 265k | WMC 620k
-      upfrontBonus: round5k(fixedScale * 0.6),
+      fixedPerRace: round5k(185_000), // ERS 185k | APSC 260k | WMC 360k
+      upfrontBonus: round5k(120_000),
       bonusAmount: 0,
       targetPosition: null,
       racesDuration: 6,
@@ -170,8 +226,8 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       name: 'Krono Lubricanti',
       tierStars: 2,
       kind: 'FIXED',
-      fixedPerRace: round5k(fixedScale * 0.72), // ERS 145k | APSC 310k | WMC 720k
-      upfrontBonus: round5k(fixedScale * 0.8),
+      fixedPerRace: round5k(205_000), // ERS 205k | APSC 285k | WMC 400k
+      upfrontBonus: round5k(160_000),
       bonusAmount: 0,
       targetPosition: null,
       racesDuration: 10,
@@ -183,7 +239,7 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       name: 'Veloce Airlines',
       tierStars: 2,
       kind: 'FIXED',
-      fixedPerRace: round5k(fixedScale * 0.8), // ERS 160k | APSC 345k | WMC 800k
+      fixedPerRace: round5k(225_000), // ERS 225k | APSC 315k | WMC 440k
       upfrontBonus: 0,
       bonusAmount: 0,
       targetPosition: null,
@@ -196,8 +252,8 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       name: 'Alps Telecom',
       tierStars: 3,
       kind: 'FIXED',
-      fixedPerRace: round5k(fixedScale * 0.9), // ERS 180k | APSC 385k | WMC 900k
-      upfrontBonus: round5k(fixedScale * 1.2),
+      fixedPerRace: round5k(245_000), // ERS 245k | APSC 345k | WMC 480k
+      upfrontBonus: round5k(240_000),
       bonusAmount: 0,
       targetPosition: null,
       racesDuration: 10,
@@ -209,8 +265,8 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       name: 'Helios Energy',
       tierStars: 3,
       kind: 'FIXED',
-      fixedPerRace: round5k(fixedScale * 0.96), // ERS 190k | APSC 415k | WMC 960k
-      upfrontBonus: round5k(fixedScale * 1.4),
+      fixedPerRace: round5k(265_000), // ERS 265k | APSC 370k | WMC 515k
+      upfrontBonus: round5k(280_000),
       bonusAmount: 0,
       targetPosition: null,
       racesDuration: 12,
@@ -222,8 +278,8 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       name: 'Nexus Cloud Enterprise',
       tierStars: 4,
       kind: 'FIXED',
-      fixedPerRace: round5k(fixedScale * 1.05), // ERS 210k | APSC 450k | WMC 1.05M
-      upfrontBonus: round5k(fixedScale * 1.8),
+      fixedPerRace: round5k(290_000), // ERS 290k | APSC 405k | WMC 565k
+      upfrontBonus: round5k(360_000),
       bonusAmount: 0,
       targetPosition: null,
       racesDuration: 10,
@@ -235,8 +291,8 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       name: 'Apex Finanza Globale',
       tierStars: 5,
       kind: 'FIXED',
-      fixedPerRace: round5k(fixedScale * 1.12), // ERS 225k | APSC 480k | WMC 1.12M
-      upfrontBonus: round5k(fixedScale * 2.4),
+      fixedPerRace: round5k(320_000), // ERS 320k | APSC 450k | WMC 625k
+      upfrontBonus: round5k(480_000),
       bonusAmount: 0,
       targetPosition: null,
       racesDuration: 12,
@@ -251,8 +307,8 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       tierStars: 1,
       kind: 'BONUS',
       fixedPerRace: 0,
-      upfrontBonus: 150_000,
-      bonusAmount: round5k(bonusScale * 1.85), // ERS 390k | APSC 815k | WMC 1.85M
+      upfrontBonus: round5k(100_000),
+      bonusAmount: round5k(280_000), // ERS 280k | APSC 390k | WMC 545k
       targetPosition: 12,
       objectiveType: 'RACE_POS',
       objectiveLabel: '12° o meglio in Gara',
@@ -266,8 +322,8 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       tierStars: 1,
       kind: 'BONUS',
       fixedPerRace: 0,
-      upfrontBonus: 180_000,
-      bonusAmount: round5k(bonusScale * 2.1), // ERS 440k | APSC 925k | WMC 2.10M
+      upfrontBonus: round5k(120_000),
+      bonusAmount: round5k(320_000), // ERS 320k | APSC 450k | WMC 625k
       targetPosition: 10,
       objectiveType: 'RACE_POS',
       objectiveLabel: '10° o meglio in Gara',
@@ -281,8 +337,8 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       tierStars: 2,
       kind: 'BONUS',
       fixedPerRace: 0,
-      upfrontBonus: 220_000,
-      bonusAmount: round5k(bonusScale * 2.6), // ERS 545k | APSC 1.14M | WMC 2.60M
+      upfrontBonus: round5k(150_000),
+      bonusAmount: round5k(380_000), // ERS 380k | APSC 530k | WMC 740k
       targetPosition: 8,
       objectiveType: 'QUALI_POS',
       objectiveLabel: 'Qualifica Top 8',
@@ -296,8 +352,8 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       tierStars: 2,
       kind: 'BONUS',
       fixedPerRace: 0,
-      upfrontBonus: 250_000,
-      bonusAmount: round5k(bonusScale * 3.0), // ERS 630k | APSC 1.32M | WMC 3.00M
+      upfrontBonus: round5k(180_000),
+      bonusAmount: round5k(440_000), // ERS 440k | APSC 615k | WMC 860k
       targetPosition: 10,
       objectiveType: 'BOTH_POINTS',
       objectiveLabel: 'Entrambe le auto a punti',
@@ -312,7 +368,7 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       kind: 'BONUS',
       fixedPerRace: 0,
       upfrontBonus: 0,
-      bonusAmount: round5k(bonusScale * 3.5), // ERS 735k | APSC 1.54M | WMC 3.50M
+      bonusAmount: round5k(520_000), // ERS 520k | APSC 730k | WMC 1.02M
       targetPosition: 5,
       objectiveType: 'RACE_POS',
       objectiveLabel: '5° o meglio in Gara',
@@ -326,8 +382,8 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       tierStars: 3,
       kind: 'BONUS',
       fixedPerRace: 0,
-      upfrontBonus: 320_000,
-      bonusAmount: round5k(bonusScale * 3.9), // ERS 820k | APSC 1.72M | WMC 3.90M
+      upfrontBonus: round5k(220_000),
+      bonusAmount: round5k(580_000), // ERS 580k | APSC 810k | WMC 1.13M
       targetPosition: 4,
       objectiveType: 'QUALI_POS',
       objectiveLabel: 'Qualifica Top 4',
@@ -341,8 +397,8 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       tierStars: 4,
       kind: 'BONUS',
       fixedPerRace: 0,
-      upfrontBonus: 450_000,
-      bonusAmount: round5k(bonusScale * 4.5), // ERS 945k | APSC 1.98M | WMC 4.50M
+      upfrontBonus: round5k(300_000),
+      bonusAmount: round5k(660_000), // ERS 660k | APSC 925k | WMC 1.29M
       targetPosition: 3,
       objectiveType: 'RACE_POS',
       objectiveLabel: 'Podio Top 3',
@@ -357,7 +413,7 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
       kind: 'BONUS',
       fixedPerRace: 0,
       upfrontBonus: 0,
-      bonusAmount: round5k(bonusScale * 5.2), // ERS 1.09M | APSC 2.29M | WMC 5.20M
+      bonusAmount: round5k(750_000), // ERS 750k | APSC 1.05M | WMC 1.46M
       targetPosition: 1,
       objectiveType: 'RACE_POS',
       objectiveLabel: 'Vittoria (1° Posto)',
@@ -367,3 +423,4 @@ export function createSponsorPoolForTier(tier: SeriesTier): SponsorOffer[] {
     },
   ];
 }
+

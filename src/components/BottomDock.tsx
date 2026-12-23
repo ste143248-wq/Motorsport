@@ -70,6 +70,9 @@ export default function BottomDock({
   );
   const raceReady = isRaceWeekReady(career);
   const needsSeasonBudget = career.seasonBudgetClaimed === false;
+  const injuredDriversCount = career.drivers.filter(
+    (d) => d.teamId === career.playerTeamId && (d.injuredRacesLeft ?? 0) > 0
+  ).length;
 
   return (
     <nav className="relative z-30 h-12 w-full bg-zinc-950/95 border-t border-white/10 flex items-stretch justify-between shrink-0 select-none">
@@ -85,6 +88,8 @@ export default function BottomDock({
             item.id === NavSection.INBOX && (pendingActionCount > 0 || unreadCount > 0);
           const showSponsorBadge = item.id === NavSection.SPONSORS && freeSponsorSlots > 0;
           const showGmaBadge = item.id === NavSection.GMA && hasOpenGmaVote;
+          const showDriversInjuryBadge =
+            item.id === NavSection.DRIVERS && injuredDriversCount > 0;
 
           return (
             <button
@@ -123,6 +128,14 @@ export default function BottomDock({
                   className="ml-0.5 min-w-[16px] h-4 px-1 rounded-full bg-orange-500 text-zinc-950 text-[10px] font-mono-tabular font-extrabold leading-none flex items-center justify-center shadow-sm"
                 >
                   1
+                </span>
+              )}
+              {showDriversInjuryBadge && (
+                <span
+                  title={`${injuredDriversCount} pilota infortunato`}
+                  className="ml-0.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-mono-tabular font-extrabold leading-none flex items-center justify-center ring-2 ring-rose-400/50 animate-pulse"
+                >
+                  !
                 </span>
               )}
             </button>

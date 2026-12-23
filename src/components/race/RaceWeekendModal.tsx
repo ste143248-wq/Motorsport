@@ -38,10 +38,10 @@ import {
   createRaceWeekendSetup,
   formatLapTime,
   generateSetupFeedback,
+  getActiveRaceLineup,
   getBuildingLevel,
   getCurrentCircuit,
   getPartLabel,
-  getPlayerDrivers,
   getPlayerTeam,
   isGmaRuleActive,
   POINTS_TABLE,
@@ -53,6 +53,7 @@ import {
   estimateFuelTelemetry,
   estimateTireLifeTelemetry,
   RaceSimulationContext,
+  SafetyCarType,
 } from '../../utils/raceSimulation';
 import { getTireCompoundColor } from '../../utils/liveryTexture';
 import { getGlbTrackForCircuit } from '../../data/glbTracks';
@@ -249,7 +250,9 @@ export default function RaceWeekendModal({
 }: RaceWeekendModalProps) {
   const playerTeam = getPlayerTeam(career);
   const circuit = getCurrentCircuit(career);
-  const { starter1, starter2 } = getPlayerDrivers(career);
+  const lineup = getActiveRaceLineup(career);
+  const starter1 = lineup.slot1Driver;
+  const starter2 = lineup.slot2Driver;
   const simBonus = (getBuildingLevel(career, 'simulatore') - 1) * 2;
   const refuelingAllowed = isGmaRuleActive(career, 'REFUELING_ALLOWED');
 
@@ -304,12 +307,16 @@ export default function RaceWeekendModal({
 
   const safetyCarProgressRef = useRef<number>(0.15);
   const simCtxRef = useRef<RaceSimulationContext>({
+    scType: 'NONE',
     scLapsRemaining: 0,
     scEventsCount: 0,
     crashesCount: 0,
     raceTimeSec: 0,
     sessionCheckeredFlag: false,
     playerKnowledge: [weekend.driver1Knowledge, weekend.driver2Knowledge],
+    lastEventMessage: null,
+    lastEventType: null,
+    lastEventAtRaceSec: -999,
   });
   useEffect(() => {
     simCtxRef.current.playerKnowledge = [weekend.driver1Knowledge, weekend.driver2Knowledge];
@@ -323,7 +330,13 @@ export default function RaceWeekendModal({
   const [sessionChoice, setSessionChoice] = useState<'PRACTICE' | 'QUALIFYING' | null>('PRACTICE');
   const [setupModalSlot, setSetupModalSlot] = useState<1 | 2 | null>(null);
   const [currentWeather, setCurrentWeather] = useState<WeatherCondition>(weekend.forecast[0]);
+  const [safetyCarType, setSafetyCarType] = useState<SafetyCarType>('NONE');
   const [safetyCarLaps, setSafetyCarLaps] = useState(0);
+  const [liveEventBanner, setLiveEventBanner] = useState<{
+    message: string;
+    type: RaceSimulationContext['lastEventType'];
+    atRaceSec: number;
+  } | null>(null);
   const [leaderLap, setLeaderLap] = useState(1);
   const [raceTimeSec, setRaceTimeSec] = useState(0);
   const [finalResults, setFinalResults] = useState<RaceCarTelemetry[]>([]);
@@ -922,15 +935,21 @@ export default function RaceWeekendModal({
     const startWeather = weekendForRace.forecast[0];
     carsRef.current = createInitialRaceCars(career, weekendForRace, qualiCompoundRef.current);
     simCtxRef.current = {
+      scType: 'NONE',
       scLapsRemaining: 0,
       scEventsCount: 0,
       crashesCount: 0,
       raceTimeSec: 0,
       sessionCheckeredFlag: false,
       playerKnowledge: [weekendForRace.driver1Knowledge, weekendForRace.driver2Knowledge],
+      lastEventMessage: null,
+      lastEventType: null,
+      lastEventAtRaceSec: -999,
     };
     setCurrentWeather(startWeather);
+    setSafetyCarType('NONE');
     setSafetyCarLaps(0);
+    setLiveEventBanner(null);
     setLeaderLap(1);
     setRaceTimeSec(0);
     setSessionElapsedSec(0);
@@ -953,7 +972,15 @@ export default function RaceWeekendModal({
 
     if (phaseRef.current === 'RACE_3D') {
       setCurrentWeather(snap.activeWeather);
+      setSafetyCarType(snap.scType ?? 'NONE');
       setSafetyCarLaps(snap.scLapsRemaining);
+      if (snap.lastEventMessage && snap.lastEventAtRaceSec != null) {
+        setLiveEventBanner({
+          message: snap.lastEventMessage,
+          type: snap.lastEventType ?? null,
+          atRaceSec: snap.lastEventAtRaceSec,
+        });
+      }
       setLeaderLap(snap.leaderLap);
       setRaceTimeSec(snap.raceTimeSec);
 
@@ -1218,12 +1245,16 @@ export default function RaceWeekendModal({
                   <button
                     onClick={() => updatePlayerCar(slot, (c) => ({ ...c, repairInPit: !c.repairInPit }))}
                     className={`flex-1 py-1.5 px-2 rounded-lg font-semibold border cursor-pointer ${
-                      car.repairInPit
+                      car.repairInPit || car.hasCriticalPart || car.frontWingDamaged
                         ? 'bg-amber-600/30 border-amber-500 text-amber-200'
                         : 'bg-zinc-900 border-white/10 text-zinc-400'
                     }`}
                   >
-                    {car.repairInPit ? 'Riparazioni: SÌ' : 'Riparazioni: NO'}
+                    {car.hasCriticalPart || car.frontWingDamaged
+                      ? 'Riparazione Auto (+3.5–4.5s)'
+                      : car.repairInPit
+                        ? 'Riparazioni: SÌ (+3.5–4.5s)'
+                        : 'Riparazioni: NO'}
                   </button>
 
                   {refuelingAllowed ? (
@@ -1263,7 +1294,16 @@ export default function RaceWeekendModal({
                 <button
                   disabled={car.retired || car.inPitLane}
                   onClick={() =>
-                    updatePlayerCar(slot, (c) => ({ ...c, pitRequested: !c.pitRequested }))
+                    updatePlayerCar(slot, (c) => {
+                      const nextReq = !c.pitRequested;
+                      const autoRepair =
+                        nextReq && (Boolean(c.frontWingDamaged) || Boolean(c.hasCriticalPart));
+                      return {
+                        ...c,
+                        pitRequested: nextReq,
+                        repairInPit: autoRepair ? true : c.repairInPit,
+                      };
+                    })
                   }
                   className={`w-full py-2 rounded-lg text-xs font-black tracking-wide cursor-pointer disabled:opacity-45 flex items-center justify-center gap-1.5 ${
                     car.retired
@@ -1274,12 +1314,14 @@ export default function RaceWeekendModal({
                   }`}
                 >
                   {car.retired ? (
-                    'RITIRATO'
+                    car.retireReason ?? 'RITIRATO'
                   ) : car.pitRequested ? (
                     <>
                       <CheckCircle2 className="w-4 h-4" />
                       RIENTRO CONFERMATO (ANNULLA)
                     </>
+                  ) : car.hasCriticalPart || car.frontWingDamaged ? (
+                    'CHIAMA AI BOX E RIPARA (+3.5–4.5s)'
                   ) : (
                     'CHIAMA AI BOX'
                   )}
@@ -1289,6 +1331,12 @@ export default function RaceWeekendModal({
 
             {openPanel === 'CONDITION' && (
               <div className="space-y-2 text-[10px]">
+                {(car.frontWingDamaged || car.hasCriticalPart) && !car.retired && (
+                  <div className="rounded-lg bg-rose-950/90 border border-rose-500/70 px-2 py-1.5 text-rose-200 font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                    <span>{car.criticalPartWarning ?? '⚠️ Componente critico: rientra ai box per riparare'}</span>
+                  </div>
+                )}
                 <div className="grid grid-cols-3 gap-1.5 font-mono-tabular">
                   <div className="bg-zinc-900 rounded-lg px-2 py-1.5 text-center border border-white/5">
                     <div className="text-zinc-400">Gomme</div>
@@ -1307,8 +1355,15 @@ export default function RaceWeekendModal({
                 <div className="space-y-1">
                   {PART_LIST.map((pt) => {
                     const val = Math.round(car.partHealth?.[pt] ?? car.carCondition);
+                    const isWingAlert = pt === PartType.ALETTONE_ANT && car.frontWingDamaged;
                     const barColor =
-                      val < 40 ? 'bg-rose-500' : val < 65 ? 'bg-amber-400' : 'bg-emerald-400';
+                      val < 25 || isWingAlert
+                        ? 'bg-rose-500 animate-pulse'
+                        : val < 40
+                          ? 'bg-rose-500'
+                          : val < 65
+                            ? 'bg-amber-400'
+                            : 'bg-emerald-400';
                     return (
                       <div key={pt} className="flex items-center gap-2">
                         <span className="w-24 text-zinc-300 truncate">{getPartLabel(pt)}</span>
@@ -1317,7 +1372,11 @@ export default function RaceWeekendModal({
                         </div>
                         <span
                           className={`w-8 text-right font-mono-tabular font-bold ${
-                            val < 40 ? 'text-rose-400' : 'text-zinc-200'
+                            val < 25 || isWingAlert
+                              ? 'text-rose-400'
+                              : val < 40
+                                ? 'text-amber-300'
+                                : 'text-zinc-200'
                           }`}
                         >
                           {val}%
@@ -1548,6 +1607,40 @@ export default function RaceWeekendModal({
                 </div>
               </div>
 
+              {/* Reserve replacement / Critical component / Wing Damage / DNF Banner */}
+              {(slot === 1 ? lineup.slot1ReplacedFor : lineup.slot2ReplacedFor) && (
+                <div className="rounded-md px-2 py-0.5 text-[9px] font-bold bg-amber-950/75 border border-amber-500/50 text-amber-200 truncate">
+                  Riserva in pista (sost. {(slot === 1 ? lineup.slot1ReplacedFor : lineup.slot2ReplacedFor)?.shortName})
+                </div>
+              )}
+
+              {phase === 'RACE_3D' && car.retired && (
+                <div className="rounded-md px-2 py-1 text-[9.5px] font-black bg-rose-950/90 border border-rose-500/80 text-rose-200 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3 h-3 text-rose-400 shrink-0" />
+                  <span className="truncate">{car.retireReason ?? 'DNF — Ritirato'}</span>
+                </div>
+              )}
+
+              {phase === 'RACE_3D' && !car.retired && car.criticalPartWarning && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updatePlayerCar(slot, (c) => ({
+                      ...c,
+                      pitRequested: true,
+                      repairInPit: true,
+                    }))
+                  }
+                  title="Clicca per richiamare subito ai box e riparare (+3.5–4.5s)"
+                  className="w-full rounded-md px-2 py-1 text-[9.5px] font-bold bg-rose-950/95 hover:bg-rose-900 border border-rose-500 text-rose-100 flex items-center justify-between gap-1 cursor-pointer animate-pulse"
+                >
+                  <span className="truncate">{car.criticalPartWarning}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[8px] font-black shrink-0">
+                    {car.pitRequested ? 'BOX OK' : 'BOX'}
+                  </span>
+                </button>
+              )}
+
               {/* Pit Stop Live Countdown / Error Alert / Completed Duration Banner */}
               {phase === 'RACE_3D' &&
                 ((car.inPitLane && car.pitPhase === 'STOPPED') ||
@@ -1680,8 +1773,8 @@ export default function RaceWeekendModal({
                   className={`flex-1 min-w-0 px-1.5 py-1 rounded-md text-[10px] font-bold cursor-pointer border whitespace-nowrap ${
                     openPanel === 'CONDITION'
                       ? 'bg-sky-600 border-sky-400 text-white'
-                      : car.carCondition < 40
-                        ? 'bg-rose-950/60 border-rose-500/70 text-rose-300'
+                      : car.hasCriticalPart || car.frontWingDamaged || car.carCondition < 40
+                        ? 'bg-rose-950/75 border-rose-500/80 text-rose-300 animate-pulse'
                         : 'bg-zinc-900 border-white/10 text-zinc-200 hover:bg-zinc-800'
                   }`}
                 >
@@ -1723,7 +1816,7 @@ export default function RaceWeekendModal({
           activeFollowSlot={activeFollowSlot}
           sessionMode={sessionMode}
           weather={currentWeather}
-          safetyCarActive={phase === 'RACE_3D' && safetyCarLaps > 0}
+          safetyCarActive={phase === 'RACE_3D' && safetyCarLaps > 0 && safetyCarType === 'SC'}
           safetyCarProgressRef={safetyCarProgressRef}
           onHudSync={handleHudSync}
           glbTrack={glbTrack}
@@ -1880,13 +1973,41 @@ export default function RaceWeekendModal({
           </div>
 
           {phase === 'RACE_3D' && safetyCarLaps > 0 && (
-            <div className="px-1.5 py-0.5 rounded bg-amber-500 text-zinc-950 font-black text-[9px] flex items-center gap-0.5 shrink-0">
+            <div className="px-1.5 py-0.5 rounded bg-amber-400 text-zinc-950 font-black text-[9px] flex items-center gap-0.5 shrink-0 animate-pulse">
               <AlertTriangle className="w-2.5 h-2.5" />
-              SC {safetyCarLaps}
+              {safetyCarType === 'VSC' ? 'VSC' : 'SC'} {safetyCarLaps}G
             </div>
           )}
         </div>
       </div>
+
+      {/* PROMINENT TOP SAFETY CAR / VSC YELLOW BANNER & INCIDENT TICKER (RACE ONLY) */}
+      {phase === 'RACE_3D' &&
+        startLights.started &&
+        (safetyCarLaps > 0 ||
+          (liveEventBanner && raceTimeSec - liveEventBanner.atRaceSec < 10)) && (
+          <div className="absolute top-12 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5 pointer-events-none max-w-[92vw]">
+            {safetyCarLaps > 0 && (
+              <div className="bg-amber-400 text-zinc-950 border-2 border-amber-200 rounded-xl px-4 py-1.5 shadow-[0_0_24px_rgba(251,191,36,0.6)] flex items-center gap-2.5">
+                <AlertTriangle className="w-4 h-4 shrink-0 animate-pulse" />
+                <span className="font-display font-black text-xs sm:text-sm tracking-wider uppercase whitespace-nowrap">
+                  {safetyCarType === 'VSC'
+                    ? `VIRTUAL SAFETY CAR DEPLOYED · ${safetyCarLaps} GIR${safetyCarLaps === 1 ? 'O' : 'I'}`
+                    : `SAFETY CAR IN PISTA · ${safetyCarLaps} GIR${safetyCarLaps === 1 ? 'O' : 'I'}`}
+                </span>
+                <span className="text-[10px] font-bold bg-zinc-950 text-amber-300 px-1.5 py-0.5 rounded uppercase">
+                  {safetyCarType === 'VSC' ? 'Ritmo -26%' : 'Gruppo Compatto'}
+                </span>
+              </div>
+            )}
+            {liveEventBanner && raceTimeSec - liveEventBanner.atRaceSec < 10 && (
+              <div className="bg-[#0c0f14]/94 border border-amber-400/60 text-amber-100 rounded-lg px-3 py-1 text-[11px] font-bold shadow-lg flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="truncate">{liveEventBanner.message}</span>
+              </div>
+            )}
+          </div>
+        )}
 
       {/* TOP-CENTER SESSION TIMER, STAGE INDICATOR, CONTROLS & QUALITY BAR */}
       <div className="absolute top-2.5 left-[194px] right-[194px] z-30 flex flex-wrap items-center justify-center gap-1.5 pointer-events-auto">
@@ -2527,7 +2648,9 @@ export default function RaceWeekendModal({
                               className="w-1 h-2.5 rounded-xs shrink-0"
                               style={{ backgroundColor: tm?.livery.primaryColor ?? '#fff' }}
                             />
-                            <span className="truncate">{drv?.shortName ?? drv?.name}</span>
+                            <span className="truncate">
+                              {drv?.shortName ?? drv?.name ?? liveCar?.shortName ?? liveCar?.driverName}
+                            </span>
                           </div>
                           <div className="flex items-center gap-1 shrink-0 font-mono-tabular">
                             {row.elimTag ? (

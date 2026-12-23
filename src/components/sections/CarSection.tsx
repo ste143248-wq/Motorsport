@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BarChart3,
   CarFront,
   Check,
   Hammer,
@@ -13,7 +14,11 @@ import {
   Wrench,
 } from 'lucide-react';
 import FullscreenSectionShell from '../FullscreenSectionShell';
-import { getTierEconomyScale } from '../../data/economyConfig';
+import {
+  CATEGORY_PERF_RANGES,
+  getTierEconomyScale,
+  PART_GRADE_TARGETS,
+} from '../../data/economyConfig';
 import {
   CarPart,
   CareerState,
@@ -40,7 +45,7 @@ import {
 } from '../../utils/careerEngine';
 import CarShowroom3D from '../three/CarShowroom3D';
 
-export type CarSubTab = 'DESIGN' | 'FIT' | 'FACTORY' | 'SHOWROOM';
+export type CarSubTab = 'DESIGN' | 'FIT' | 'FACTORY' | 'GRID_COMPARE' | 'SHOWROOM';
 
 export interface StartDesignPayload {
   type: PartType;
@@ -404,6 +409,10 @@ const PART_DESIGN_SPECS: Record<PartType, PartDesignSpec> = {
   },
 };
 
+// Per-slot multipliers inside each grade tier so average cost/gain matches exact PART_GRADE_TARGETS
+const SLOT_PERF_MULT = [0.86, 1.0, 1.15, 1.0] as const;
+const SLOT_COST_MULT = [0.95, 1.0, 1.05, 1.0] as const;
+
 function buildTierElements(
   partType: PartType,
   chiefLastName: string,
@@ -412,28 +421,31 @@ function buildTierElements(
   tierCostMult: number
 ): Record<1 | 2 | 3 | 4 | 5, DesignElementOption[]> {
   const spec = PART_DESIGN_SPECS[partType];
-  const skillBoost = Math.max(0, Math.round((chiefDesign - 8) * 0.8));
-  const relBoost = Math.max(0, Math.round((chiefReliability - 8) * 0.5));
+  const skillBoost = Math.max(0, Math.round((chiefDesign - 10) * 0.5));
+  const relBoost = Math.max(0, Math.round((chiefReliability - 10) * 0.5));
 
-  const mapTier = (tier: 1 | 2 | 3 | 4 | 5): DesignElementOption[] =>
-    spec.tiers[tier].map((item, idx) => {
+  const mapTier = (tier: 1 | 2 | 3 | 4 | 5): DesignElementOption[] => {
+    const target = PART_GRADE_TARGETS[tier];
+    return spec.tiers[tier].map((item, idx) => {
       const isEng = Boolean(item.isEngineer);
-      const engPerfScale = tier === 1 ? 0.5 : tier === 2 ? 0.7 : tier === 5 ? 1.15 : 1;
-      const engRelScale = tier === 1 ? 1 : 0.5;
-      const roundedCost = Math.round((spec.baseCost * tierCostMult * item.costMult) / 5000) * 5000;
+      const basePerf = Math.max(1, Math.round(target.avgPerfGain * SLOT_PERF_MULT[idx]));
+      const engBonus = isEng ? Math.max(0, Math.round(skillBoost * (tier >= 4 ? 1 : 0.5))) : 0;
+      const roundedCost =
+        Math.round((target.cost * tierCostMult * SLOT_COST_MULT[idx]) / 5000) * 5000;
       return {
         id: isEng ? `t${tier}_eng` : `t${tier}_${idx}`,
         tier,
         label: isEng ? `${chiefLastName}: ${item.label}` : item.label,
         isEngineer: isEng,
-        perfBonus: isEng ? item.perfBonus + Math.round(skillBoost * engPerfScale) : item.perfBonus,
-        maxPerfBonus: item.maxPerfBonus,
-        relDelta: isEng ? item.relDelta + Math.round(relBoost * engRelScale) : item.relDelta,
-        daysDelta: item.daysDelta,
+        perfBonus: basePerf + engBonus,
+        maxPerfBonus: target.maxPerfBonus,
+        relDelta: isEng ? item.relDelta + relBoost : item.relDelta,
+        daysDelta: idx === 2 ? 1 : 0,
         riskPoints: item.riskPoints,
         cost: roundedCost,
       };
     });
+  };
 
   return {
     1: mapTier(1),
@@ -626,7 +638,7 @@ export default function CarSection({
   const [designPartType, setDesignPartType] = useState<PartType>(PartType.MOTORE);
   const [designScreenOpen, setDesignScreenOpen] = useState<boolean>(false);
   const [selectedSlots, setSelectedSlots] = useState<Partial<Record<1 | 2 | 3 | 4 | 5, string>>>({
-    1: 't1_0',
+    1: 't1_1',
   });
   const [fitTypeFilter, setFitTypeFilter] = useState<PartType>(PartType.MOTORE);
 
@@ -635,7 +647,6 @@ export default function CarSection({
   const windTunnelLv = getBuildingLevel(career, 'galleriaVento');
   const telemetryLv = getBuildingLevel(career, 'centroTelemetria');
   const testTrackLv = getBuildingLevel(career, 'pistaTest');
-  const simulatorLv = getBuildingLevel(career, 'simulatore');
   const maxMechs = getMaxMechanicSlots(career);
   const usedMechs = getUsedMechanicSlots(career.parts);
 
@@ -658,12 +669,12 @@ export default function CarSection({
   // Determine which HQ building matches any component category
   const getPartBuildingInfo = (pt: PartType) => {
     if (pt === PartType.ALETTONE_ANT || pt === PartType.ALETTONE_POST) {
-      return { name: 'Galleria del Vento', lv: windTunnelLv, bonus: (windTunnelLv - 1) * 10 };
+      return { name: 'Galleria del Vento', lv: windTunnelLv, bonus: (windTunnelLv - 1) * 4 };
     }
     if (pt === PartType.MOTORE || pt === PartType.CAMBIO) {
-      return { name: 'Centro Telemetria', lv: telemetryLv, bonus: (telemetryLv - 1) * 10 };
+      return { name: 'Centro Telemetria', lv: telemetryLv, bonus: (telemetryLv - 1) * 4 };
     }
-    return { name: 'Pista Test', lv: testTrackLv, bonus: (testTrackLv - 1) * 9 };
+    return { name: 'Pista Test', lv: testTrackLv, bonus: (testTrackLv - 1) * 4 };
   };
 
   const partBuildingInfo = useMemo(
@@ -708,16 +719,16 @@ export default function CarSection({
     let hqReason = '';
     if (tier === 3) {
       hqUnlocked = designCenterLv >= 2 || bInfo.lv >= 2;
-      hqShort = `Centro Design Lv.2 / ${bInfo.name} Lv.2`;
+      hqShort = `Centro Design Lv.2 o ${bInfo.name} Lv.2`;
       hqReason = `Richiede Centro Design Lv.2 o ${bInfo.name} Lv.2`;
     } else if (tier === 4) {
-      hqUnlocked = designCenterLv >= 3 && factoryLv >= 2;
-      hqShort = 'Centro Design Lv.3 e Fabbrica Lv.2';
-      hqReason = 'Richiede Centro Design Lv.3 e Fabbrica Lv.2';
+      hqUnlocked = designCenterLv >= 3 || bInfo.lv >= 3;
+      hqShort = `Centro Design Lv.3 o ${bInfo.name} Lv.3`;
+      hqReason = `Richiede Centro Design Lv.3 o ${bInfo.name} Lv.3`;
     } else {
-      hqUnlocked = designCenterLv >= 4 || (simulatorLv >= 3 && chiefSkill >= 14);
-      hqShort = 'Centro Design Lv.4 / Simulatore Lv.3 + Ing. Capo 14';
-      hqReason = 'Richiede Centro Design Lv.4 o Simulatore Lv.3 + Ing. Capo 14';
+      hqUnlocked = designCenterLv >= 4 || bInfo.lv >= 4;
+      hqShort = `Centro Design Lv.4 o ${bInfo.name} Lv.4`;
+      hqReason = `Richiede Centro Design Lv.4 o ${bInfo.name} Lv.4`;
     }
 
     if (!hasPrevBuilt && !hqUnlocked) {
@@ -745,8 +756,8 @@ export default function CarSection({
 
   const getHqMaxTierForPart = (pt: PartType): 1 | 2 | 3 | 4 | 5 => {
     const bInfo = getPartBuildingInfo(pt);
-    if (designCenterLv >= 4 || (simulatorLv >= 3 && chiefSkill >= 14)) return 5;
-    if (designCenterLv >= 3 && factoryLv >= 2) return 4;
+    if (designCenterLv >= 4 || bInfo.lv >= 4) return 5;
+    if (designCenterLv >= 3 || bInfo.lv >= 3) return 4;
     if (designCenterLv >= 2 || bInfo.lv >= 2) return 3;
     return 2;
   };
@@ -775,13 +786,12 @@ export default function CarSection({
     windTunnelLv,
     telemetryLv,
     testTrackLv,
-    simulatorLv,
     chiefSkill,
   ]);
 
   const bestExistingForDesign = Math.max(
     ...career.parts.filter((p) => p.type === designPartType).map((p) => p.performance),
-    350
+    260
   );
 
   const designAggregates = useMemo(() => {
@@ -792,16 +802,18 @@ export default function CarSection({
     const riskPoints = chosenElements.reduce((s, el) => s + el.riskPoints, 0);
     const rawCost = chosenElements.reduce((s, el) => s + el.cost, 0);
 
+    const highestTier = chosenElements.reduce<1 | 2 | 3 | 4 | 5>(
+      (mx, el) => (el.tier > mx ? el.tier : mx),
+      1
+    );
+    const gradeDays = PART_GRADE_TARGETS[highestTier].days;
+
     const perfGain = elemPerf + (chosenElements.length > 0 ? partBuildingInfo.bonus : 0);
     const totalCost = Math.round(rawCost * gmaCostDiscount);
     const totalDays =
       chosenElements.length === 0
         ? 0
-        : Math.max(2, currentPartSpec.baseDays + elemDays - (designCenterLv - 1) - chiefDaysBonus);
-    const highestTier = chosenElements.reduce<1 | 2 | 3 | 4 | 5>(
-      (mx, el) => (el.tier > mx ? el.tier : mx),
-      1
-    );
+        : Math.max(5, gradeDays + elemDays - Math.max(0, designCenterLv - 1) - chiefDaysBonus);
     const attainedGrade = TIER_BANDS.find((b) => b.tier === highestTier)?.grade ?? 'NORMALE';
     const projReliability = Math.max(30, Math.min(94, Math.round(64 + relDelta)));
 
@@ -816,36 +828,129 @@ export default function CarSection({
       highestTier,
       attainedGrade,
     };
-  }, [chosenElements, partBuildingInfo.bonus, gmaCostDiscount, currentPartSpec.baseDays, designCenterLv, chiefDaysBonus]);
+  }, [chosenElements, partBuildingInfo.bonus, gmaCostDiscount, designCenterLv, chiefDaysBonus]);
 
   const partTypes = Object.values(PartType);
   const tierTeams = career.teams.filter((t) => t.tier === team.tier);
 
   const getPartBenchmark = (pt: PartType) => {
-    const playerBest = Math.max(
-      ...career.parts.filter((p) => p.type === pt).map((p) => p.performance),
-      350
+    const partsOfType = career.parts.filter((p) => p.type === pt);
+    const minCatPt = CATEGORY_PERF_RANGES[team.tier].minPt;
+    const playerBest =
+      partsOfType.length > 0
+        ? Math.max(...partsOfType.map((p) => p.performance))
+        : minCatPt;
+    const allEntries = tierTeams.map((t) => ({
+      teamId: t.id,
+      shortCode: t.shortCode,
+      teamName: t.name,
+      isPlayer: t.id === team.id,
+      score: t.id === team.id ? playerBest : Math.round((t.carBaseStats[pt] ?? 40) * 10),
+    }));
+    allEntries.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.isPlayer ? -1 : b.isPlayer ? 1 : 0;
+    });
+    const rank = Math.max(1, allEntries.findIndex((e) => e.isPlayer) + 1);
+    const totalTeams = allEntries.length;
+    const leader = allEntries[0];
+    const second = allEntries[1];
+    const tierMax = leader?.score ?? playerBest;
+    const tierMin = allEntries[allEntries.length - 1]?.score ?? minCatPt;
+    const tierAvg = Math.round(
+      allEntries.reduce((s, v) => s + v.score, 0) / Math.max(1, allEntries.length)
     );
-    const aiVals = tierTeams.map((t) =>
-      t.id === team.id ? playerBest : Math.round((t.carBaseStats[pt] ?? 65) * 10)
-    );
-    const tierMax = Math.max(...aiVals, playerBest);
-    const tierAvg = Math.round(aiVals.reduce((s, v) => s + v, 0) / Math.max(1, aiVals.length));
-    return { playerBest, tierAvg, tierMax };
+    const gapToLeader = playerBest - tierMax; // <= 0 unless leader
+    const leadOverSecond = rank === 1 && second ? playerBest - second.score : 0;
+
+    return {
+      playerBest,
+      tierAvg,
+      tierMax,
+      tierMin,
+      rank,
+      totalTeams,
+      leaderName: leader?.shortCode ?? '---',
+      leaderFullName: leader?.teamName ?? '',
+      gapToLeader,
+      leadOverSecond,
+    };
   };
+
+  const getRankBadgeStyle = (rank: number) => {
+    if (rank === 1) {
+      return {
+        hex: '#f59e0b',
+        badge: 'bg-amber-500/20 text-amber-300 border-amber-400/70',
+        border: 'border-amber-500/55 hover:border-amber-400',
+        bar: 'bg-amber-500',
+      };
+    }
+    if (rank <= 3) {
+      return {
+        hex: '#10b981',
+        badge: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/70',
+        border: 'border-emerald-500/45 hover:border-emerald-400',
+        bar: 'bg-emerald-500',
+      };
+    }
+    if (rank <= 7) {
+      return {
+        hex: '#38bdf8',
+        badge: 'bg-sky-500/20 text-sky-200 border-sky-400/65',
+        border: 'border-sky-400/35 hover:border-sky-300',
+        bar: 'bg-sky-400',
+      };
+    }
+    return {
+      hex: '#ef4444',
+      badge: 'bg-rose-500/20 text-rose-300 border-rose-500/70',
+      border: 'border-rose-500/45 hover:border-rose-400',
+      bar: 'bg-rose-500',
+    };
+  };
+
+  const gridCompareData = useMemo(() => {
+    const byPart = {} as Record<PartType, ReturnType<typeof getPartBenchmark>>;
+    partTypes.forEach((pt) => {
+      byPart[pt] = getPartBenchmark(pt);
+    });
+    const overallScores = tierTeams
+      .map((t) => {
+        const avgPt =
+          t.id === team.id
+            ? Math.round(
+                partTypes.reduce((sum, pt) => sum + byPart[pt].playerBest, 0) / partTypes.length
+              )
+            : Math.round(
+                (partTypes.reduce((sum, pt) => sum + (t.carBaseStats[pt] ?? 40), 0) /
+                  partTypes.length) *
+                  10
+              );
+        return { teamId: t.id, isPlayer: t.id === team.id, avgPt };
+      })
+      .sort((a, b) => (b.avgPt !== a.avgPt ? b.avgPt - a.avgPt : a.isPlayer ? -1 : 1));
+    const overallRank = Math.max(1, overallScores.findIndex((s) => s.isPlayer) + 1);
+    const playerOverallPt = overallScores.find((s) => s.isPlayer)?.avgPt ?? 260;
+    const leaderOverallPt = overallScores[0]?.avgPt ?? playerOverallPt;
+    return {
+      byPart,
+      overallRank,
+      totalTeams: overallScores.length,
+      playerOverallPt,
+      leaderOverallPt,
+    };
+  }, [career.parts, career.teams, team.id, team.tier]);
 
   const handleOpenPartDesign = (pt: PartType) => {
     setDesignPartType(pt);
-    setSelectedSlots({ 1: 't1_0' });
+    setSelectedSlots({ 1: 't1_1' });
     setDesignScreenOpen(true);
   };
 
   const handleToggleElement = (tier: 1 | 2 | 3 | 4 | 5, elementId: string) => {
     if (!getTierUnlockStatusForPart(designPartType, tier).unlocked) return;
-    setSelectedSlots((prev) => ({
-      ...prev,
-      [tier]: prev[tier] === elementId ? undefined : elementId,
-    }));
+    setSelectedSlots((prev) => (prev[tier] === elementId ? {} : { [tier]: elementId }));
   };
 
   const factoryPriority = career.factoryReliabilityPriority ?? 50;
@@ -881,6 +986,7 @@ export default function CarSection({
             { id: 'DESIGN' as const, label: 'Progetta', icon: Sparkles },
             { id: 'FIT' as const, label: 'Monta', icon: Settings2 },
             { id: 'FACTORY' as const, label: 'Migliora', icon: Hammer },
+            { id: 'GRID_COMPARE' as const, label: 'Confronto Griglia', icon: BarChart3 },
             { id: 'SHOWROOM' as const, label: 'Livrea 3D', icon: Palette },
           ].map((tab) => {
             const Icon = tab.icon;
@@ -1030,15 +1136,15 @@ export default function CarSection({
                           {getPartLabel(pt)}
                         </div>
                         <div className="text-[11px] text-zinc-400 font-mono-tabular">
-                          Migliore: <span className="text-emerald-400 font-semibold">{bestPart?.performance ?? 350}</span>{' '}
-                          <span className="text-zinc-500">/ Max {bestPart?.maxPerformance ?? 390}</span>
+                          Migliore: <span className="text-emerald-400 font-semibold">{bestPart?.performance ?? 260}</span>{' '}
+                          <span className="text-zinc-500">/ Max {bestPart?.maxPerformance ?? 290}</span>
                         </div>
                         <div className="text-[10px] text-orange-300/90 font-medium truncate">
                           Focus: {spec.statBonusLabel} · Base{' '}
                           {formatMoney(
-                            Math.round((spec.baseCost * tierDesignMult * gmaCostDiscount) / 5000) * 5000
+                            Math.round((PART_GRADE_TARGETS[1].cost * tierDesignMult * gmaCostDiscount) / 5000) * 5000
                           )}{' '}
-                          / {spec.baseDays}g
+                          / {PART_GRADE_TARGETS[1].days}g
                         </div>
                       </div>
                     </div>
@@ -1100,7 +1206,7 @@ export default function CarSection({
                     key={pt}
                     onClick={() => {
                       setDesignPartType(pt);
-                      setSelectedSlots({ 1: 't1_0' });
+                      setSelectedSlots({ 1: 't1_1' });
                     }}
                     className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                       designPartType === pt
@@ -1176,7 +1282,9 @@ export default function CarSection({
                               <span className={el.relDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                                 {el.relDelta >= 0 ? `+${el.relDelta}%` : `${el.relDelta}%`}
                               </span>
-                              <span className="text-zinc-400">+{el.daysDelta}g</span>
+                              <span className="text-zinc-400">
+                                {PART_GRADE_TARGETS[band.tier].days + el.daysDelta}g
+                              </span>
                             </div>
 
                             <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-white/10 text-[10px] font-mono-tabular leading-tight">
@@ -1264,7 +1372,7 @@ export default function CarSection({
                     </span>{' '}
                     <span className="text-emerald-400">(+{designAggregates.perfGain})</span>{' '}
                     <span className="text-zinc-500 text-[10px]">
-                      Max +{Math.max(25, 35 + designAggregates.maxPerfBonus)}
+                      Max +{Math.max(12, designAggregates.maxPerfBonus)}
                     </span>
                   </div>
                 </div>
@@ -1895,6 +2003,347 @@ export default function CarSection({
                   'Nessuna coda attiva'
                 )}
               </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3B: CONFRONTO GRIGLIA (Schema Vettura Motorsport Manager con Ranking 1°-10° per Componente) */}
+      {activeTab === 'GRID_COMPARE' && (
+        <div className="flex-1 min-h-0 p-2.5 flex flex-col gap-2 overflow-hidden">
+          {/* Compact Top Summary & Legend Strip */}
+          <div className="bg-zinc-950/90 border border-white/10 rounded-xl px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2.5 text-xs">
+              <span className="font-bold text-white">
+                Ranking Componenti · Griglia {team.tier}
+              </span>
+              <span className="text-zinc-500">·</span>
+              <span
+                className={`px-2 py-0.5 rounded border text-[11px] font-mono-tabular font-bold ${
+                  getRankBadgeStyle(gridCompareData.overallRank).badge
+                }`}
+              >
+                Vettura {gridCompareData.overallRank}° / {gridCompareData.totalTeams}
+              </span>
+              <span className="text-[11px] font-mono-tabular text-zinc-300">
+                Media: <strong className="text-white">{gridCompareData.playerOverallPt} pt</strong>
+                {gridCompareData.overallRank > 1 && (
+                  <span className="text-zinc-400">
+                    {' '}
+                    ({gridCompareData.playerOverallPt - gridCompareData.leaderOverallPt} pt dal 1°)
+                  </span>
+                )}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2.5 text-[10px] font-semibold">
+              <span className="flex items-center gap-1 text-amber-300">
+                <span className="w-2 h-2 rounded-full bg-amber-500" />
+                1°
+              </span>
+              <span className="flex items-center gap-1 text-emerald-300">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                2°–3°
+              </span>
+              <span className="flex items-center gap-1 text-sky-300">
+                <span className="w-2 h-2 rounded-full bg-sky-400" />
+                4°–7°
+              </span>
+              <span className="flex items-center gap-1 text-rose-300">
+                <span className="w-2 h-2 rounded-full bg-rose-500" />
+                8°–10°
+              </span>
+            </div>
+          </div>
+
+          {/* 3-Column Motorsport Manager Car Schematic (Left 3 Cards | Center Car + Leader Lines | Right 3 Cards) */}
+          <div className="flex-1 min-h-0 grid grid-cols-12 gap-2 overflow-hidden">
+            {/* LEFT COLUMN: Front Wing (Nose), Brakes (Front Axle), Suspension (Mid-Body) */}
+            <div className="col-span-4 h-full min-h-0 grid grid-rows-3 gap-2">
+              {(
+                [
+                  { pt: PartType.ALETTONE_ANT, zone: 'Punta Anteriore' },
+                  { pt: PartType.FRENI, zone: 'Asse Anteriore' },
+                  { pt: PartType.SOSPENSIONI, zone: 'Corpo Centrale' },
+                ] as const
+              ).map(({ pt, zone }) => {
+                const info = gridCompareData.byPart[pt];
+                const style = getRankBadgeStyle(info.rank);
+                const range = CATEGORY_PERF_RANGES[team.tier];
+                const barFloor = Math.min(range.minPt, info.tierMin) - 10;
+                const barCeil = Math.max(range.maxPt, info.tierMax) + 5;
+                const span = Math.max(1, barCeil - barFloor);
+                const playerPct = Math.max(6, Math.min(100, Math.round(((info.playerBest - barFloor) / span) * 100)));
+                const leaderPct = Math.max(8, Math.min(100, Math.round(((info.tierMax - barFloor) / span) * 100)));
+
+                return (
+                  <button
+                    key={pt}
+                    onClick={() => {
+                      onChangeTab('DESIGN');
+                      handleOpenPartDesign(pt);
+                    }}
+                    className={`bg-zinc-950/90 border rounded-xl p-2.5 text-left transition-colors flex flex-col justify-between gap-1 cursor-pointer group ${style.border}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs sm:text-sm font-bold text-white group-hover:text-orange-300 transition-colors truncate leading-tight">
+                          {getPartLabel(pt)}
+                        </div>
+                        <div className="text-[10px] text-zinc-400 truncate">{zone}</div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-md border font-mono-tabular text-xs font-extrabold shrink-0 ${style.badge}`}
+                      >
+                        {info.rank}° / {info.totalTeams}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-baseline justify-between gap-1 font-mono-tabular">
+                        <span className="text-sm font-extrabold text-white">
+                          {info.playerBest} pt
+                        </span>
+                        <span className="text-[10px] text-zinc-300 truncate">
+                          {info.rank === 1
+                            ? `+${info.leadOverSecond} pt sul 2°`
+                            : `${info.gapToLeader} pt dal 1° (${info.leaderName})`}
+                        </span>
+                      </div>
+
+                      <div className="relative w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${style.bar}`}
+                          style={{ width: `${playerPct}%` }}
+                        />
+                        <div
+                          title={`Leader ${info.leaderName}: ${info.tierMax} pt`}
+                          className="absolute top-0 bottom-0 w-0.5 bg-amber-300"
+                          style={{ left: `${leaderPct}%` }}
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between text-[9px] font-mono-tabular text-zinc-500">
+                        <span>Media: {info.tierAvg} pt</span>
+                        <span>Top: {info.tierMax} pt</span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* CENTER COLUMN: Top-Down Team-Colored F1 Schematic + Dynamic Color-Coded Connector Lines */}
+            <div className="col-span-4 h-full min-h-0 bg-zinc-950/70 border border-white/10 rounded-xl relative flex items-center justify-center overflow-hidden">
+              <div className="text-[9px] uppercase tracking-widest text-zinc-500 font-bold absolute top-2 left-1/2 -translate-x-1/2 whitespace-nowrap">
+                {team.name}
+              </div>
+
+              <svg viewBox="0 0 300 420" className="w-full h-full max-h-full">
+                <defs>
+                  <radialGradient id="gridCompareGlow" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stopColor={team.livery.primaryColor} stopOpacity="0.22" />
+                    <stop offset="100%" stopColor="#09090b" stopOpacity="0" />
+                  </radialGradient>
+                </defs>
+                <ellipse cx="150" cy="212" rx="92" ry="165" fill="url(#gridCompareGlow)" />
+
+                {/* 6 Color-Coded Leader Lines from Car Anatomy to the 6 Surrounding Cards */}
+                {(() => {
+                  const cFrontWing = getRankBadgeStyle(gridCompareData.byPart[PartType.ALETTONE_ANT].rank).hex;
+                  const cBrakes = getRankBadgeStyle(gridCompareData.byPart[PartType.FRENI].rank).hex;
+                  const cSusp = getRankBadgeStyle(gridCompareData.byPart[PartType.SOSPENSIONI].rank).hex;
+                  const cEngine = getRankBadgeStyle(gridCompareData.byPart[PartType.MOTORE].rank).hex;
+                  const cGearbox = getRankBadgeStyle(gridCompareData.byPart[PartType.CAMBIO].rank).hex;
+                  const cRearWing = getRankBadgeStyle(gridCompareData.byPart[PartType.ALETTONE_POST].rank).hex;
+
+                  const lines = [
+                    // Left column anchors (row centers ~70, 210, 350)
+                    { pts: '124,48 56,48 2,70', cx: 124, cy: 48, color: cFrontWing },
+                    { pts: '110,124 54,124 2,210', cx: 110, cy: 124, color: cBrakes },
+                    { pts: '118,196 58,196 2,350', cx: 118, cy: 196, color: cSusp },
+                    // Right column anchors (row centers ~70, 210, 350)
+                    { pts: '172,224 238,224 298,70', cx: 172, cy: 224, color: cEngine },
+                    { pts: '170,302 246,302 298,210', cx: 170, cy: 302, color: cGearbox },
+                    { pts: '182,374 252,374 298,350', cx: 182, cy: 374, color: cRearWing },
+                  ];
+
+                  return lines.map((l, idx) => (
+                    <g key={idx}>
+                      <polyline
+                        points={l.pts}
+                        fill="none"
+                        stroke={l.color}
+                        strokeWidth="2"
+                        strokeOpacity="0.85"
+                        strokeLinejoin="round"
+                      />
+                      <circle cx={l.cx} cy={l.cy} r="4.5" fill={l.color} stroke="#09090b" strokeWidth="1.5" />
+                    </g>
+                  ));
+                })()}
+
+                {/* Detailed Top-Down F1 Chassis Silhouette in Player Livery */}
+                {/* Front Wing */}
+                <path
+                  d="M96 34 L204 34 L198 56 L102 56 Z"
+                  fill={team.livery.secondaryColor}
+                  stroke="#ffffff40"
+                  strokeWidth="1.2"
+                />
+                <path d="M104 43 L196 43" stroke={team.livery.accentColor} strokeWidth="2" />
+
+                {/* Nose Cone */}
+                <path
+                  d="M140 30 L160 30 L166 116 L134 116 Z"
+                  fill={team.livery.primaryColor}
+                  stroke="#ffffff35"
+                  strokeWidth="1.2"
+                />
+
+                {/* Front Suspension Wishbones */}
+                <line x1="112" y1="118" x2="136" y2="112" stroke="#a1a1aa" strokeWidth="2.4" />
+                <line x1="112" y1="130" x2="135" y2="136" stroke="#71717a" strokeWidth="2" />
+                <line x1="188" y1="118" x2="164" y2="112" stroke="#a1a1aa" strokeWidth="2.4" />
+                <line x1="188" y1="130" x2="165" y2="136" stroke="#71717a" strokeWidth="2" />
+
+                {/* Front Tires + Brake Ducts */}
+                <rect x="94" y="102" width="20" height="44" rx="5" fill="#18181b" stroke="#52525b" strokeWidth="1.5" />
+                <rect x="186" y="102" width="20" height="44" rx="5" fill="#18181b" stroke="#52525b" strokeWidth="1.5" />
+
+                {/* Floor / Sidepods / Monocoque */}
+                <path
+                  d="M132 116 L168 116 L186 176 L182 288 L164 334 L136 334 L118 288 L114 176 Z"
+                  fill={team.livery.primaryColor}
+                  stroke="#ffffff45"
+                  strokeWidth="1.3"
+                />
+                {/* Floor Plank Edges */}
+                <path d="M116 184 L110 296 L124 316" fill="none" stroke="#3f3f46" strokeWidth="3" />
+                <path d="M184 184 L190 296 L176 316" fill="none" stroke="#3f3f46" strokeWidth="3" />
+
+                {/* Cockpit & Driver Helmet */}
+                <ellipse cx="150" cy="176" rx="11" ry="20" fill="#09090b" stroke="#3f3f46" strokeWidth="1.2" />
+                <circle cx="150" cy="180" r="8" fill={team.livery.accentColor} />
+                {/* Halo */}
+                <path
+                  d="M138 172 Q150 156 162 172"
+                  fill="none"
+                  stroke="#e4e4e7"
+                  strokeWidth="2.5"
+                />
+                <line x1="150" y1="158" x2="150" y2="174" stroke="#e4e4e7" strokeWidth="2.5" />
+
+                {/* Engine Cover & Airbox Fin */}
+                <path
+                  d="M142 204 L158 204 L164 294 L136 294 Z"
+                  fill={team.livery.secondaryColor}
+                  stroke="#ffffff30"
+                  strokeWidth="1"
+                />
+                <line x1="150" y1="202" x2="150" y2="302" stroke={team.livery.accentColor} strokeWidth="2.5" />
+
+                {/* Rear Suspension & Gearbox Housing */}
+                <rect x="140" y="294" width="20" height="36" rx="4" fill="#27272a" stroke="#71717a" strokeWidth="1.2" />
+                <line x1="114" y1="308" x2="140" y2="304" stroke="#a1a1aa" strokeWidth="2.5" />
+                <line x1="186" y1="308" x2="160" y2="304" stroke="#a1a1aa" strokeWidth="2.5" />
+
+                {/* Rear Tires */}
+                <rect x="92" y="286" width="24" height="50" rx="6" fill="#18181b" stroke="#52525b" strokeWidth="1.5" />
+                <rect x="184" y="286" width="24" height="50" rx="6" fill="#18181b" stroke="#52525b" strokeWidth="1.5" />
+
+                {/* Rear Wing */}
+                <rect
+                  x="104"
+                  y="358"
+                  width="92"
+                  height="26"
+                  rx="3"
+                  fill={team.livery.secondaryColor}
+                  stroke="#ffffff45"
+                  strokeWidth="1.3"
+                />
+                <line x1="108" y1="368" x2="192" y2="368" stroke={team.livery.accentColor} strokeWidth="2.5" />
+              </svg>
+
+              <div className="text-[9px] text-zinc-400 absolute bottom-1.5 left-1/2 -translate-x-1/2 whitespace-nowrap">
+                Tocca un riquadro per progettare
+              </div>
+            </div>
+
+            {/* RIGHT COLUMN: Engine (Engine Cover), Gearbox (Rear Axle), Rear Wing (Tail) */}
+            <div className="col-span-4 h-full min-h-0 grid grid-rows-3 gap-2">
+              {(
+                [
+                  { pt: PartType.MOTORE, zone: 'Cofano Motore' },
+                  { pt: PartType.CAMBIO, zone: 'Retrotreno' },
+                  { pt: PartType.ALETTONE_POST, zone: 'Coda / Ala Post.' },
+                ] as const
+              ).map(({ pt, zone }) => {
+                const info = gridCompareData.byPart[pt];
+                const style = getRankBadgeStyle(info.rank);
+                const range = CATEGORY_PERF_RANGES[team.tier];
+                const barFloor = Math.min(range.minPt, info.tierMin) - 10;
+                const barCeil = Math.max(range.maxPt, info.tierMax) + 5;
+                const span = Math.max(1, barCeil - barFloor);
+                const playerPct = Math.max(6, Math.min(100, Math.round(((info.playerBest - barFloor) / span) * 100)));
+                const leaderPct = Math.max(8, Math.min(100, Math.round(((info.tierMax - barFloor) / span) * 100)));
+
+                return (
+                  <button
+                    key={pt}
+                    onClick={() => {
+                      onChangeTab('DESIGN');
+                      handleOpenPartDesign(pt);
+                    }}
+                    className={`bg-zinc-950/90 border rounded-xl p-2.5 text-left transition-colors flex flex-col justify-between gap-1 cursor-pointer group ${style.border}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs sm:text-sm font-bold text-white group-hover:text-orange-300 transition-colors truncate leading-tight">
+                          {getPartLabel(pt)}
+                        </div>
+                        <div className="text-[10px] text-zinc-400 truncate">{zone}</div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-md border font-mono-tabular text-xs font-extrabold shrink-0 ${style.badge}`}
+                      >
+                        {info.rank}° / {info.totalTeams}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-baseline justify-between gap-1 font-mono-tabular">
+                        <span className="text-sm font-extrabold text-white">
+                          {info.playerBest} pt
+                        </span>
+                        <span className="text-[10px] text-zinc-300 truncate">
+                          {info.rank === 1
+                            ? `+${info.leadOverSecond} pt sul 2°`
+                            : `${info.gapToLeader} pt dal 1° (${info.leaderName})`}
+                        </span>
+                      </div>
+
+                      <div className="relative w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${style.bar}`}
+                          style={{ width: `${playerPct}%` }}
+                        />
+                        <div
+                          title={`Leader ${info.leaderName}: ${info.tierMax} pt`}
+                          className="absolute top-0 bottom-0 w-0.5 bg-amber-300"
+                          style={{ left: `${leaderPct}%` }}
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between text-[9px] font-mono-tabular text-zinc-500">
+                        <span>Media: {info.tierAvg} pt</span>
+                        <span>Top: {info.tierMax} pt</span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>

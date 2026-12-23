@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { ArrowUpDown, Award, Check, FileSignature, Trophy, Users } from 'lucide-react';
+import { AlertTriangle, ArrowUpDown, Award, Check, FileSignature, Trophy, Users } from 'lucide-react';
 import { CareerState, Driver } from '../../types/game';
 import {
   formatMoney,
+  getActiveRaceLineup,
   getDriverOverall,
   getDriverPotentialStars,
   getDriverStars,
@@ -44,6 +45,7 @@ export default function DriversSection({
 }: DriversSectionProps) {
   const team = getPlayerTeam(career);
   const { starter1, starter2, reserve } = getPlayerDrivers(career);
+  const lineup = getActiveRaceLineup(career);
   const teamDrivers = [starter1, starter2, ...(reserve ? [reserve] : [])].filter(Boolean) as Driver[];
   const [selectedId, setSelectedId] = useState<string>(starter1?.id ?? '');
 
@@ -150,6 +152,43 @@ export default function DriversSection({
                     </div>
                   </div>
 
+                  {/* Injury Status / Reserve Active Replacement Alert */}
+                  {(d.injuredRacesLeft ?? 0) > 0 && (
+                    <div className="rounded-xl bg-rose-950/90 border border-rose-500/80 px-2.5 py-2 text-[10.5px] text-rose-100 space-y-0.5">
+                      <div className="flex items-center justify-between gap-1 font-black text-rose-300">
+                        <span className="flex items-center gap-1">
+                          <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                          Infortunato: {d.injuredRacesLeft} GP restant{d.injuredRacesLeft === 1 ? 'e' : 'i'}
+                        </span>
+                      </div>
+                      {d.injuryReason && (
+                        <div className="text-[10px] text-rose-200/90">{d.injuryReason}</div>
+                      )}
+                      {d.role !== 'RESERVE' && (
+                        <div className="text-[10px] font-semibold text-amber-300">
+                          Guida:{' '}
+                          {d.role === 'STARTER_1'
+                            ? lineup.slot1Driver.name
+                            : lineup.slot2Driver.name}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {d.role === 'RESERVE' &&
+                    (d.injuredRacesLeft ?? 0) <= 0 &&
+                    (lineup.slot1Driver.id === d.id || lineup.slot2Driver.id === d.id) && (
+                      <div className="rounded-xl bg-amber-950/85 border border-amber-500/70 px-2.5 py-1.5 text-[10.5px] font-bold text-amber-200 flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        <span>
+                          Sostituto attivo in pista per{' '}
+                          {lineup.slot1Driver.id === d.id
+                            ? lineup.slot1ReplacedFor?.name
+                            : lineup.slot2ReplacedFor?.name}
+                        </span>
+                      </div>
+                    )}
+
                   {/* 5.0★ Half-Star Rating + Potential */}
                   <div className="flex items-center justify-between bg-zinc-950/70 rounded-lg px-2 py-1 border border-white/5">
                     <StarRating
@@ -236,11 +275,17 @@ export default function DriversSection({
                 <div className="flex items-center gap-1.5 pt-2 border-t border-white/10">
                   {d.role !== 'RESERVE' && reserve && (
                     <button
+                      disabled={(reserve.injuredRacesLeft ?? 0) > 0}
+                      title={
+                        (reserve.injuredRacesLeft ?? 0) > 0
+                          ? 'Terzo Pilota infortunato'
+                          : 'Scambia con il Terzo Pilota'
+                      }
                       onClick={(e) => {
                         e.stopPropagation();
                         onSwapWithReserve(d.role === 'STARTER_1' ? 1 : 2);
                       }}
-                      className="flex-1 py-1.5 px-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+                      className="flex-1 py-1.5 px-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-45 disabled:cursor-not-allowed text-zinc-200 text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer"
                     >
                       <ArrowUpDown className="w-3 h-3" />
                       Scambia Riserva

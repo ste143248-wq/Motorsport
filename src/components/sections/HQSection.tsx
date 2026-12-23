@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Clock,
 } from 'lucide-react';
+import { getHqUpgradeDaysForLevel, getHqUpkeepStepAdd } from '../../data/economyConfig';
 import { CareerState, HQBuildingId } from '../../types/game';
 import { formatMoney, getPlayerTeam } from '../../utils/careerEngine';
 import FullscreenSectionShell from '../FullscreenSectionShell';
@@ -33,31 +34,31 @@ const BUILDING_LEVEL_BONUSES: Record<HQBuildingId, [string, string, string, stri
   ],
   galleriaVento: [
     'Calibrazione base Alettoni Ant. e Post. (+0 Prest.)',
-    '+10 Prestazione su Alettoni · sblocca Ottimo aero',
-    '+20 Prestazione su Alettoni · efficienza flussi',
-    '+30 Prestazione su Alettoni · test CFD avanzati',
-    '+40 Prestazione su Alettoni · galleria 24/7',
+    '+4 Prestazione su Alettoni · sblocca Ottimo aero',
+    '+8 Prestazione su Alettoni · sblocca Epico aero',
+    '+12 Prestazione su Alettoni · sblocca Leggendario aero',
+    '+16 Prestazione su Alettoni · galleria 24/7',
   ],
   pistaTest: [
     'Verifiche base Freni e Sospensioni (+0 Prest.)',
-    '+9 Prestazione su Freni/Sospensioni · forma piloti',
-    '+18 Prestazione su Freni/Sospensioni · sblocca Ottimo',
-    '+27 Prestazione su Freni/Sospensioni · grip elevato',
-    '+36 Prestazione su Freni/Sospensioni · telemetria pista',
+    '+4 Prestazione su Freni/Sospensioni · sblocca Ottimo',
+    '+8 Prestazione su Freni/Sospensioni · sblocca Epico',
+    '+12 Prestazione su Freni/Sospensioni · sblocca Leggendario',
+    '+16 Prestazione su Freni/Sospensioni · telemetria pista',
   ],
   simulatore: [
     'Feeling iniziale assetto base in Prove Libere',
     '+6% Feeling iniziale assetto · +1 Feedback piloti',
-    '+12% Feeling iniziale · contribuisce a Leggendario',
+    '+12% Feeling iniziale · +1 Feedback piloti',
     '+18% Feeling iniziale · +2 Feedback piloti',
     '+24% Feeling iniziale · assetto quasi perfetto',
   ],
   centroTelemetria: [
     'Analisi base Motore e Cambio (+0 Prest.)',
-    '+10 Prestazione su Motore/Cambio · sblocca Ottimo',
-    '+20 Prestazione su Motore/Cambio · analisi gomme',
-    '+30 Prestazione su Motore/Cambio · mappature gara',
-    '+40 Prestazione su Motore/Cambio · telemetria live',
+    '+4 Prestazione su Motore/Cambio · sblocca Ottimo',
+    '+8 Prestazione su Motore/Cambio · sblocca Epico',
+    '+12 Prestazione su Motore/Cambio · sblocca Leggendario',
+    '+16 Prestazione su Motore/Cambio · telemetria live',
   ],
   centroMedico: [
     'Assistenza sanitaria standard per i piloti',
@@ -90,13 +91,21 @@ export default function HQSection({ career, onUpgradeBuilding, onClose }: HQSect
     : null;
 
   const totalUpkeep = career.buildings.reduce((s, b) => s + b.upkeepPerRace, 0);
+  const activeConstruction = career.buildings.find((b) => b.upgradingDaysLeft > 0) ?? null;
+  const isOtherBuildingUnderConstruction =
+    Boolean(activeConstruction && selected && activeConstruction.id !== selected.id);
 
   const nextCost =
     selected && selected.level < selected.maxLevel
       ? selected.upgradeCosts[selected.level - 1]
       : null;
 
-  const totalUpgradeDays = selected ? 10 + selected.level * 4 : 0;
+  const nextUpkeepAdd =
+    selected && selected.level < selected.maxLevel
+      ? getHqUpkeepStepAdd(selected.level + 1)
+      : 0;
+
+  const totalUpgradeDays = selected ? getHqUpgradeDaysForLevel(selected.level) : 0;
   const upgradeProgressPct =
     selected && selected.upgradingDaysLeft > 0
       ? Math.max(
@@ -131,6 +140,12 @@ export default function HQSection({ career, onUpgradeBuilding, onClose }: HQSect
       }
       headerRightExtra={
         <span className="text-[11px] font-mono-tabular text-zinc-300 whitespace-nowrap">
+          {activeConstruction ? (
+            <>
+              <strong className="text-amber-300">Cantiere: {activeConstruction.name} (-{activeConstruction.upgradingDaysLeft}g)</strong>
+              <span className="text-zinc-600 mx-2">·</span>
+            </>
+          ) : null}
           Manutenzione Totale:{' '}
           <strong className="text-rose-400">{formatMoney(totalUpkeep)}/GP</strong>
         </span>
@@ -334,6 +349,14 @@ export default function HQSection({ career, onUpgradeBuilding, onClose }: HQSect
                       <span className="text-amber-300 font-bold">{formatMoney(nextCost)}</span>
                     </div>
                     <div className="flex items-center justify-between border-b border-white/5 pb-2">
+                      <span className="text-zinc-400 font-sans text-xs">
+                        Manutenzione extra Lv.{selected.level + 1}
+                      </span>
+                      <span className="text-rose-300 font-bold">
+                        +{formatMoney(nextUpkeepAdd)}/GP
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between border-b border-white/5 pb-2">
                       <span className="text-zinc-400 font-sans text-xs">Tempo cantiere</span>
                       <span className="text-white font-bold">{totalUpgradeDays} giorni</span>
                     </div>
@@ -375,6 +398,19 @@ export default function HQSection({ career, onUpgradeBuilding, onClose }: HQSect
                       style={{ width: `${upgradeProgressPct}%` }}
                     />
                   </div>
+                </div>
+              ) : isOtherBuildingUnderConstruction && activeConstruction ? (
+                <div className="space-y-2">
+                  <button
+                    disabled
+                    className="w-full py-4 px-5 rounded-xl bg-zinc-800 text-amber-300 border border-amber-500/35 font-display text-xl font-bold tracking-wide uppercase flex items-center justify-center gap-2 cursor-not-allowed"
+                  >
+                    <Clock className="w-5 h-5" />
+                    Cantiere Occupato
+                  </button>
+                  <p className="text-[11px] text-center text-zinc-400">
+                    Lavori in corso su <strong className="text-zinc-200">{activeConstruction.name}</strong> ({activeConstruction.upgradingDaysLeft}g rimanenti). Un solo cantiere attivo alla volta.
+                  </p>
                 </div>
               ) : (
                 <button

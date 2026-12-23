@@ -17,6 +17,7 @@ import PitCrewSection from './components/sections/PitCrewSection';
 import ScoutingSection from './components/sections/ScoutingSection';
 import StaffSection from './components/sections/StaffSection';
 import TeamSection from './components/sections/TeamSection';
+import { getHqUpgradeDaysForLevel } from './data/economyConfig';
 import {
   CareerState,
   ChassisProfile,
@@ -236,7 +237,7 @@ export default function App() {
         60
       );
       const targetPerformance = bestExisting + payload.perfGain;
-      const targetMaxPerformance = targetPerformance + Math.max(25, 35 + payload.maxPerfBonus);
+      const targetMaxPerformance = targetPerformance + Math.max(12, payload.maxPerfBonus);
       const targetReliability = Math.max(30, Math.min(94, Math.round(64 + payload.relDelta)));
       const illegalRisk = payload.riskPoints > 0 ? Math.min(95, payload.riskPoints * 18) : 0;
 
@@ -546,6 +547,8 @@ export default function App() {
   const handleUpgradeBuilding = (id: HQBuildingId) => {
     setCareer((prev) => {
       if (!prev) return prev;
+      // Single active construction site at a time
+      if (prev.buildings.some((x) => x.upgradingDaysLeft > 0)) return prev;
       const b = prev.buildings.find((x) => x.id === id);
       if (!b || b.level >= b.maxLevel || b.upgradingDaysLeft > 0) return prev;
       const cost = b.upgradeCosts[b.level - 1];
@@ -566,7 +569,7 @@ export default function App() {
           },
         },
         buildings: prev.buildings.map((x) =>
-          x.id === id ? { ...x, upgradingDaysLeft: 10 + x.level * 4 } : x
+          x.id === id ? { ...x, upgradingDaysLeft: getHqUpgradeDaysForLevel(x.level) } : x
         ),
       };
     });
