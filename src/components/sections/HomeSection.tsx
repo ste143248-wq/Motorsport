@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowRight,
   Building2,
@@ -11,7 +13,9 @@ import {
   Trophy,
   Wrench,
 } from 'lucide-react';
+import { getGlbTrackForCircuit } from '../../data/glbTracks';
 import { CareerState, NavSection } from '../../types/game';
+import TrackPitEditorModal from '../editor/TrackPitEditorModal';
 import {
   calculatePitStopMetrics,
   formatMoney,
@@ -29,21 +33,26 @@ interface HomeSectionProps {
   career: CareerState;
   onNavigate: (section: NavSection) => void;
   onOpenCarTab: (tab: CarSubTab) => void;
-  onOpenPitEditor?: () => void;
 }
 
 export default function HomeSection({
   career,
   onNavigate,
   onOpenCarTab,
-  onOpenPitEditor,
 }: HomeSectionProps) {
+  const [isPitEditorOpen, setIsPitEditorOpen] = useState(false);
   const team = getPlayerTeam(career);
   const { starter1, starter2 } = getPlayerDrivers(career);
   const circuit = getCurrentCircuit(career);
   const daysLeft = Math.max(0, getNextRaceDay(career) - career.day);
   const raceReady = isRaceWeekReady(career);
   const pitMetrics = calculatePitStopMetrics(career);
+  const currentGlbTrackKey = getGlbTrackForCircuit(
+    circuit,
+    career.currentRoundIndex,
+    career.season,
+    team.tier
+  ).key;
 
   const tierTeams = [...career.teams]
     .filter((t) => t.tier === team.tier)
@@ -80,16 +89,13 @@ export default function HomeSection({
             <Wrench className="w-3.5 h-3.5 text-sky-400" />
             Pit Crew ({pitMetrics.estStopTime}s)
           </button>
-          {onOpenPitEditor && (
-            <button
-              onClick={onOpenPitEditor}
-              title="Apri Editor Visuale 3D Corsia Box"
-              className="px-3 py-1.5 rounded-lg bg-zinc-900/90 hover:bg-zinc-800 border border-amber-500/30 text-xs font-medium text-amber-300 hover:text-amber-200 flex items-center gap-1.5 cursor-pointer"
-            >
-              <Wrench className="w-3.5 h-3.5" />
-              Editor Box
-            </button>
-          )}
+          <button
+            onClick={() => setIsPitEditorOpen(true)}
+            title="Apri Editor Visuale 3D Corsia Box"
+            className="px-3.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 border border-orange-400/70 text-xs font-bold text-white flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+          >
+            🛠️ Editor Box 3D
+          </button>
         </div>
       </div>
 
@@ -376,6 +382,17 @@ export default function HomeSection({
           </div>
         </div>
       </div>
+
+      {isPitEditorOpen &&
+        createPortal(
+          <div className="fixed inset-0 z-50">
+            <TrackPitEditorModal
+              initialTrackKey={currentGlbTrackKey}
+              onClose={() => setIsPitEditorOpen(false)}
+            />
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
