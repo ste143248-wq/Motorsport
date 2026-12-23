@@ -3181,9 +3181,9 @@ export default function RaceWeekendModal({
         </div>
       )}
 
-      {/* PRE-RACE GRID STRATEGY BRIEFING (Motorsport Manager style before 5 red lights) */}
+      {/* PRE-RACE GRID STRATEGY BRIEFING (Mobile Landscape 3-Column Zero-Scroll Layout) */}
       {phase === 'RACE_3D' && raceBriefingOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/92 backdrop-blur-md flex items-center justify-center p-3 lg:p-5 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-[#0a0e15] flex flex-col p-1.5 overflow-hidden">
           {(() => {
             const startWeather = weekend.forecast[0];
             const startWaterPct = weatherWaterPct(startWeather);
@@ -3218,15 +3218,15 @@ export default function RaceWeekendModal({
 
               return (
                 <div
-                  className={`rounded-2xl bg-[#0e131b] border p-4 flex flex-col gap-3.5 ${
+                  className={`col-span-5 rounded-xl bg-[#0e131b] border p-1.5 flex flex-col justify-between gap-1.5 min-h-0 overflow-y-auto panel-scroll ${
                     slot === 1 ? 'border-orange-500/40' : 'border-sky-500/40'
                   }`}
                 >
                   {/* Driver Header */}
-                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/10">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex items-center justify-between gap-1.5 pb-1 border-b border-white/10 shrink-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <span
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-black tracking-wider ${
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-black tracking-wider ${
                           slot === 1
                             ? 'bg-orange-500 text-zinc-950'
                             : 'bg-sky-500 text-zinc-950'
@@ -3235,33 +3235,35 @@ export default function RaceWeekendModal({
                         P{slot} · {driver.shortName}
                       </span>
                       <div className="min-w-0">
-                        <div className="text-sm font-bold text-white truncate">{driver.name}</div>
-                        <div className="text-[11px] text-zinc-400">
-                          Griglia <span className="text-white font-bold">P{gridPos}</span> · Assetto{' '}
+                        <div className="text-[10.5px] font-bold text-white truncate leading-tight">
+                          {driver.name}
+                        </div>
+                        <div className="text-[9px] text-zinc-400 leading-none mt-0.5">
+                          Gr. <span className="text-white font-bold">P{gridPos}</span> · Ass.{' '}
                           <span className="text-emerald-400 font-bold">{knowledgePct}%</span>
                         </div>
                       </div>
                     </div>
-                    <div
-                      className="w-2.5 h-8 rounded-sm shrink-0"
+                    <span
+                      className="w-1.5 h-5 rounded-xs shrink-0"
                       style={{ backgroundColor: playerTeam.livery.primaryColor }}
                     />
                   </div>
 
                   {/* 1. Mescola Gomme di Partenza */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px]">
+                  <div className="space-y-1 shrink-0">
+                    <div className="flex items-center justify-between text-[9px]">
                       <span className="font-bold uppercase tracking-wider text-zinc-300">
                         Mescola Gomme di Partenza
                       </span>
                       {compMismatch && (
-                        <span className="text-[10px] font-semibold text-amber-400 flex items-center gap-1">
-                          <AlertTriangle className="w-3 h-3" />
-                          Meteo sfavorevole
+                        <span className="text-[8.5px] font-semibold text-amber-400 flex items-center gap-0.5">
+                          <AlertTriangle className="w-2.5 h-2.5" />
+                          Meteo
                         </span>
                       )}
                     </div>
-                    <div className="grid grid-cols-5 gap-1.5">
+                    <div className="grid grid-cols-5 gap-1">
                       {(
                         [
                           TireCompound.SOFT,
@@ -3280,31 +3282,31 @@ export default function RaceWeekendModal({
                             key={comp}
                             type="button"
                             onClick={() => setStrat((prev) => ({ ...prev, compound: comp }))}
-                            className={`rounded-xl border px-1.5 py-2 flex flex-col items-center gap-1 transition-all cursor-pointer ${
+                            className={`rounded-lg border px-1 py-1 flex flex-col items-center gap-0.5 transition-all cursor-pointer ${
                               selected
-                                ? 'bg-white/12 border-rose-500 ring-1 ring-rose-500 text-white'
+                                ? 'bg-white/15 border-rose-500 ring-1 ring-rose-500 text-white'
                                 : depleted
                                   ? 'bg-zinc-900/50 border-white/5 text-zinc-500 hover:border-white/20'
                                   : 'bg-zinc-900/90 border-white/10 text-zinc-200 hover:border-white/30'
                             }`}
                           >
                             <span
-                              className="w-4 h-4 rounded-full text-[9px] font-black flex items-center justify-center text-zinc-950"
+                              className="w-3.5 h-3.5 rounded-full text-[8px] font-black flex items-center justify-center text-zinc-950"
                               style={{ backgroundColor: getTireCompoundColor(comp) }}
                             >
                               {compoundShort(comp)}
                             </span>
-                            <span className="text-[10px] font-bold leading-none">
+                            <span className="text-[9px] font-bold leading-none">
                               {compoundLabel(comp)}
                             </span>
                             <span
-                              className={`text-[9px] font-mono-tabular ${
+                              className={`text-[8px] font-mono-tabular leading-none ${
                                 remSets > 0 ? 'text-emerald-400' : 'text-amber-400'
                               }`}
                             >
-                              {remSets > 0 ? `${remSets} treni` : 'Usato'}
+                              {remSets > 0 ? `${remSets}t` : 'Usato'}
                             </span>
-                            <span className="text-[8.5px] font-mono-tabular text-zinc-400">
+                            <span className="text-[7.5px] font-mono-tabular text-zinc-400 leading-none">
                               ~{est.min}-{est.max}g
                             </span>
                           </button>
@@ -3314,24 +3316,22 @@ export default function RaceWeekendModal({
                   </div>
 
                   {/* 2. Carburante Imbarcato alla Partenza (10 - 18 giri) */}
-                  <div className="rounded-xl bg-zinc-900/80 border border-white/10 p-3 space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-zinc-200 flex items-center gap-1.5">
-                        <Fuel className="w-3.5 h-3.5 text-amber-400" />
-                        Carburante alla Partenza
+                  <div className="rounded-lg bg-zinc-900/80 border border-white/10 p-1.5 space-y-1 shrink-0">
+                    <div className="flex items-center justify-between text-[9px]">
+                      <span className="font-bold text-zinc-200 flex items-center gap-1">
+                        <Fuel className="w-3 h-3 text-amber-400" />
+                        Carburante Partenza
                       </span>
-                      <div className="flex items-center gap-2 font-mono-tabular">
-                        <span className="text-sm font-black text-white">{strat.fuelLaps} giri</span>
+                      <div className="flex items-center gap-1.5 font-mono-tabular text-[9px]">
+                        <span className="font-bold text-white">{strat.fuelLaps} giri</span>
                         <span
-                          className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${
+                          className={`px-1 py-0 rounded font-bold ${
                             fuelDelta < -0.05
                               ? 'bg-emerald-950/90 text-emerald-300 border border-emerald-500/40'
                               : 'bg-zinc-800 text-zinc-300 border border-white/10'
                           }`}
                         >
-                          {fuelDelta === 0
-                            ? '0.00s/giro'
-                            : `${fuelDelta.toFixed(2)}s/giro`}
+                          {fuelDelta === 0 ? '0.00s' : `${fuelDelta.toFixed(2)}s`}
                         </span>
                       </div>
                     </div>
@@ -3348,17 +3348,17 @@ export default function RaceWeekendModal({
                           fuelLaps: Number(e.target.value),
                         }))
                       }
-                      className="w-full accent-amber-400 h-2 cursor-pointer"
+                      className="w-full accent-amber-400 h-1.5 cursor-pointer"
                     />
 
-                    <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center justify-between gap-1">
                       <div className="flex items-center gap-1">
                         {[10, 12, 14, 16, 18].map((val) => (
                           <button
                             key={val}
                             type="button"
                             onClick={() => setStrat((prev) => ({ ...prev, fuelLaps: val }))}
-                            className={`px-2 py-0.5 rounded text-[10px] font-mono-tabular font-bold border cursor-pointer ${
+                            className={`px-1.5 py-0.5 rounded text-[8.5px] font-mono-tabular font-bold border cursor-pointer ${
                               strat.fuelLaps === val
                                 ? 'bg-amber-500 border-amber-300 text-zinc-950'
                                 : 'bg-zinc-950 border-white/10 text-zinc-300 hover:bg-zinc-800'
@@ -3368,21 +3368,21 @@ export default function RaceWeekendModal({
                           </button>
                         ))}
                       </div>
-                      <span className="text-[10px] text-zinc-400 truncate">
+                      <span className="text-[8px] text-zinc-400 truncate">
                         {!refuelingAllowed && strat.fuelLaps < circuit.laps
-                          ? `⚠️ Gara ${circuit.laps}g (no riforn.)`
+                          ? '⚠️ No riforn.'
                           : refuelingAllowed
-                            ? 'Riforn. box attivo'
+                            ? 'Box attivo'
                             : `Copre ${circuit.laps}g`}
                       </span>
                     </div>
                   </div>
 
                   {/* 3. Stile di Guida & Mappatura Motore di Partenza */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div className="space-y-1">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                        Stile di Guida al Via
+                  <div className="grid grid-cols-2 gap-1.5 shrink-0">
+                    <div className="space-y-0.5">
+                      <div className="text-[8.5px] font-bold uppercase tracking-wider text-zinc-400">
+                        Stile Guida al Via
                       </div>
                       <div className="grid grid-cols-2 gap-1">
                         {(
@@ -3397,7 +3397,7 @@ export default function RaceWeekendModal({
                             key={pm.id}
                             type="button"
                             onClick={() => setStrat((prev) => ({ ...prev, paceMode: pm.id }))}
-                            className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                            className={`py-1 px-1 rounded text-[9px] font-bold border cursor-pointer ${
                               strat.paceMode === pm.id
                                 ? pm.active
                                 : 'bg-zinc-900 border-white/10 text-zinc-300 hover:bg-zinc-800'
@@ -3409,24 +3409,24 @@ export default function RaceWeekendModal({
                       </div>
                     </div>
 
-                    <div className="space-y-1">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1">
-                        <Gauge className="w-3 h-3 text-zinc-400" />
+                    <div className="space-y-0.5">
+                      <div className="text-[8.5px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-0.5">
+                        <Gauge className="w-2.5 h-2.5 text-zinc-400" />
                         Mappatura Motore
                       </div>
-                      <div className="grid grid-cols-3 sm:grid-cols-1 gap-1">
+                      <div className="grid grid-cols-3 gap-1">
                         {(
                           [
-                            { id: 'SORPASSO', label: 'Sorpasso', active: 'bg-rose-600 border-rose-400 text-white' },
-                            { id: 'NORMALE', label: 'Normale', active: 'bg-emerald-600 border-emerald-400 text-white' },
-                            { id: 'RISPARMIO', label: 'Risparmio', active: 'bg-sky-600 border-sky-400 text-white' },
+                            { id: 'SORPASSO', label: 'Sorp.', active: 'bg-rose-600 border-rose-400 text-white' },
+                            { id: 'NORMALE', label: 'Norm.', active: 'bg-emerald-600 border-emerald-400 text-white' },
+                            { id: 'RISPARMIO', label: 'Rispar.', active: 'bg-sky-600 border-sky-400 text-white' },
                           ] as const
                         ).map((em) => (
                           <button
                             key={em.id}
                             type="button"
                             onClick={() => setStrat((prev) => ({ ...prev, engineMode: em.id }))}
-                            className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                            className={`py-1 px-0.5 rounded text-[9px] font-bold border text-center cursor-pointer ${
                               strat.engineMode === em.id
                                 ? em.active
                                 : 'bg-zinc-900 border-white/10 text-zinc-300 hover:bg-zinc-800'
@@ -3443,39 +3443,40 @@ export default function RaceWeekendModal({
             };
 
             return (
-              <div className="w-full max-w-6xl rounded-3xl bg-[#0a0e15] border border-white/15 shadow-2xl p-4 lg:p-6 flex flex-col gap-4 my-auto">
-                {/* Header */}
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
-                  <div>
-                    <div className="text-[11px] font-bold uppercase tracking-[0.2em] text-rose-400">
-                      Briefing Griglia · Strategia Pre-Gara
-                    </div>
-                    <h2 className="font-display text-2xl lg:text-3xl font-black text-white leading-tight">
-                      Gran Premio {circuit.name}
-                    </h2>
-                    <div className="text-xs text-zinc-400 mt-0.5 flex flex-wrap items-center gap-2">
-                      <span>{circuit.country}</span>
-                      <span>·</span>
-                      <span className="text-zinc-200 font-semibold">{circuit.laps} Giri</span>
-                      <span>·</span>
-                      <span>{circuit.lengthKm} km/giro</span>
-                      <span>·</span>
-                      <span className="text-amber-300 font-semibold">
-                        {refuelingAllowed ? 'Rifornimento Box Consentito' : 'Rifornimento Vietato'}
-                      </span>
-                    </div>
+              <div className="w-full h-full flex flex-col justify-between gap-1.5 overflow-hidden">
+                {/* Header Top Bar (h-8 px-2.5 py-0.5 text-[10px]) */}
+                <header className="h-8 max-h-[32px] px-2.5 py-0.5 bg-zinc-950/95 border border-white/15 rounded-xl flex items-center justify-between gap-2 shrink-0 select-none">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-rose-400 shrink-0">
+                      Briefing Griglia
+                    </span>
+                    <span className="text-zinc-600">·</span>
+                    <h1 className="font-display text-xs font-bold text-white truncate">
+                      GP {circuit.name} ({circuit.laps}g)
+                    </h1>
                   </div>
-                  <button
-                    type="button"
-                    onClick={onAbortToHQ}
-                    className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-xs font-semibold text-zinc-300 cursor-pointer"
-                  >
-                    Torna in Sede
-                  </button>
-                </div>
 
-                {/* Main 3-Column Strategy Grid: Pilota 1 | Meteo & Grip | Pilota 2 */}
-                <div className="grid grid-cols-1 lg:grid-cols-[1fr_270px_1fr] gap-3.5 items-stretch">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={onAbortToHQ}
+                      className="px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-[9px] font-semibold text-zinc-300 cursor-pointer"
+                    >
+                      Sede
+                    </button>
+                    <button
+                      type="button"
+                      onClick={confirmPreRaceStrategy}
+                      className="px-3 py-1 rounded bg-gradient-to-r from-emerald-600 to-amber-600 hover:from-emerald-500 hover:to-amber-500 text-zinc-950 font-display font-black text-[10px] tracking-wide cursor-pointer flex items-center gap-1 shadow-sm"
+                    >
+                      <Flag className="w-3 h-3" />
+                      🏁 VAI IN GRIGLIA
+                    </button>
+                  </div>
+                </header>
+
+                {/* Main 3-Column Strategy Grid (grid-cols-12 fixed, zero scroll) */}
+                <div className="flex-1 min-h-0 grid grid-cols-12 gap-1.5 overflow-hidden">
                   {renderDriverBriefingCard(
                     1,
                     starter1,
@@ -3485,42 +3486,34 @@ export default function RaceWeekendModal({
                     weekend.driver1Knowledge
                   )}
 
-                  {/* Center Weather Forecast & Asphalt Grip Panel */}
-                  <div className="rounded-2xl bg-[#0e131b] border border-white/10 p-3.5 flex flex-col justify-between gap-3">
-                    <div className="space-y-3">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
-                        <Droplets className="w-3.5 h-3.5" />
-                        Meteo & Grip Asfalto
+                  {/* Center Weather & Asphalt Grip Panel (col-span-2) */}
+                  <div className="col-span-2 rounded-xl bg-[#0e131b] border border-white/10 p-1.5 flex flex-col justify-between gap-1.5 min-h-0 overflow-y-auto panel-scroll">
+                    <div className="space-y-1.5">
+                      <div className="text-[9px] font-bold uppercase tracking-wider text-sky-400 flex items-center gap-1">
+                        <Droplets className="w-3 h-3" />
+                        Meteo & Grip
                       </div>
 
                       {/* Start Grip & Water */}
-                      <div className="rounded-xl bg-zinc-900/90 border border-white/10 p-2.5 space-y-2">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-zinc-300 font-semibold flex items-center gap-1.5">
+                      <div className="rounded-lg bg-zinc-900/90 border border-white/10 p-1.5 space-y-1">
+                        <div className="flex items-center justify-between text-[9px]">
+                          <span className="text-zinc-300 font-semibold truncate">
                             {startWeather === WeatherCondition.LIGHT_RAIN ||
                             startWeather === WeatherCondition.HEAVY_RAIN ? (
-                              <CloudRain className="w-4 h-4 text-sky-400" />
-                            ) : startWeather === WeatherCondition.NIGHT_DRY ? (
-                              <Moon className="w-4 h-4 text-indigo-300" />
+                              <CloudRain className="w-3 h-3 text-sky-400 inline mr-1" />
                             ) : (
-                              <Sun className="w-4 h-4 text-amber-400" />
+                              <Sun className="w-3 h-3 text-amber-400 inline mr-1" />
                             )}
-                            Via: {weatherLabel(startWeather)}
-                          </span>
-                          <span
-                            className="px-1.5 py-0.5 rounded text-[10px] font-black text-zinc-950"
-                            style={{ backgroundColor: getTireCompoundColor(recComp) }}
-                          >
-                            Cons. {compoundLabel(recComp)}
+                            {weatherLabel(startWeather)}
                           </span>
                         </div>
 
-                        <div className="space-y-1">
-                          <div className="flex justify-between text-[10px] font-mono-tabular">
-                            <span className="text-zinc-400">Grip Asfalto</span>
+                        <div className="space-y-0.5">
+                          <div className="flex justify-between text-[8px] font-mono-tabular">
+                            <span className="text-zinc-400">Grip</span>
                             <span className="text-emerald-400 font-bold">{startGripPct}%</span>
                           </div>
-                          <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                          <div className="h-1 rounded-full bg-zinc-800 overflow-hidden">
                             <div
                               className="h-full bg-emerald-500"
                               style={{ width: `${startGripPct}%` }}
@@ -3528,12 +3521,12 @@ export default function RaceWeekendModal({
                           </div>
                         </div>
 
-                        <div className="space-y-1">
-                          <div className="flex justify-between text-[10px] font-mono-tabular">
-                            <span className="text-zinc-400">Acqua in Pista</span>
+                        <div className="space-y-0.5">
+                          <div className="flex justify-between text-[8px] font-mono-tabular">
+                            <span className="text-zinc-400">Acqua</span>
                             <span className="text-sky-400 font-bold">{startWaterPct}%</span>
                           </div>
-                          <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                          <div className="h-1 rounded-full bg-zinc-800 overflow-hidden">
                             <div
                               className="h-full bg-sky-500"
                               style={{ width: `${startWaterPct}%` }}
@@ -3543,39 +3536,29 @@ export default function RaceWeekendModal({
                       </div>
 
                       {/* 4-Phase Forecast */}
-                      <div className="space-y-1.5">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                          Previsioni Gara
+                      <div className="space-y-1">
+                        <div className="text-[8.5px] font-bold uppercase tracking-wider text-zinc-400">
+                          Previsioni
                         </div>
-                        <div className="grid grid-cols-2 gap-1.5">
+                        <div className="space-y-1">
                           {weekend.forecast.map((w, idx) => {
                             const lapMark =
                               idx === 0
-                                ? 'Via (G1)'
+                                ? 'G1'
                                 : idx === 3
-                                  ? `Finale (G${circuit.laps})`
-                                  : `Giro ${Math.max(2, Math.round((circuit.laps * idx) / 3))}`;
+                                  ? `G${circuit.laps}`
+                                  : `G${Math.max(2, Math.round((circuit.laps * idx) / 3))}`;
                             return (
                               <div
                                 key={idx}
-                                className="rounded-lg bg-zinc-900/75 border border-white/10 px-2 py-1.5 flex items-center gap-1.5 text-[10px]"
+                                className="rounded bg-zinc-900/75 border border-white/10 px-1.5 py-1 flex items-center justify-between gap-1 text-[8.5px]"
                               >
-                                {w === WeatherCondition.LIGHT_RAIN ||
-                                w === WeatherCondition.HEAVY_RAIN ? (
-                                  <CloudRain className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                                ) : w === WeatherCondition.NIGHT_DRY ? (
-                                  <Moon className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
-                                ) : (
-                                  <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                                )}
-                                <div className="min-w-0">
-                                  <div className="text-[9px] text-zinc-400 leading-none">
-                                    {lapMark}
-                                  </div>
-                                  <div className="font-semibold text-zinc-100 truncate">
-                                    {weatherLabel(w)}
-                                  </div>
-                                </div>
+                                <span className="font-mono-tabular text-zinc-400 shrink-0">
+                                  {lapMark}
+                                </span>
+                                <span className="font-semibold text-zinc-100 truncate">
+                                  {weatherLabel(w)}
+                                </span>
                               </div>
                             );
                           })}
@@ -3584,32 +3567,34 @@ export default function RaceWeekendModal({
                     </div>
 
                     {/* Circuit Key Stats */}
-                    <div className="rounded-xl bg-zinc-900/70 border border-white/10 p-2.5 grid grid-cols-2 gap-y-1.5 gap-x-2 text-[10px]">
+                    <div className="rounded-lg bg-zinc-900/70 border border-white/10 p-1.5 grid grid-cols-2 gap-1 text-[8px] font-mono-tabular">
                       <div className="flex justify-between">
-                        <span className="text-zinc-400">Usura Gomme</span>
-                        <span className="font-mono-tabular font-bold text-zinc-200">
-                          {circuit.keyStats.usuraGomme}/5
-                        </span>
+                        <span className="text-zinc-400">Usura</span>
+                        <span className="font-bold text-zinc-200">{circuit.keyStats.usuraGomme}/5</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-zinc-400">Motore</span>
-                        <span className="font-mono-tabular font-bold text-zinc-200">
-                          {circuit.keyStats.motore}/5
-                        </span>
+                        <span className="text-zinc-400">Mot</span>
+                        <span className="font-bold text-zinc-200">{circuit.keyStats.motore}/5</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-zinc-400">Aerodinamica</span>
-                        <span className="font-mono-tabular font-bold text-zinc-200">
-                          {circuit.keyStats.aerodinamica}/5
-                        </span>
+                        <span className="text-zinc-400">Aero</span>
+                        <span className="font-bold text-zinc-200">{circuit.keyStats.aerodinamica}/5</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-zinc-400">Freni</span>
-                        <span className="font-mono-tabular font-bold text-zinc-200">
-                          {circuit.keyStats.freni}/5
-                        </span>
+                        <span className="font-bold text-zinc-200">{circuit.keyStats.freni}/5</span>
                       </div>
                     </div>
+
+                    {/* Central Green/Orange Action Button */}
+                    <button
+                      type="button"
+                      onClick={confirmPreRaceStrategy}
+                      className="w-full py-1.5 px-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-display font-black text-[10px] tracking-wide cursor-pointer flex items-center justify-center gap-1 shadow-sm shrink-0"
+                    >
+                      <Flag className="w-3 h-3" />
+                      🏁 AVVIA GARA
+                    </button>
                   </div>
 
                   {renderDriverBriefingCard(
@@ -3620,18 +3605,6 @@ export default function RaceWeekendModal({
                     setPreRaceStrat2,
                     weekend.driver2Knowledge
                   )}
-                </div>
-
-                {/* Central Confirm Button */}
-                <div className="flex justify-center pt-1">
-                  <button
-                    type="button"
-                    onClick={confirmPreRaceStrategy}
-                    className="w-full sm:w-auto px-10 py-3.5 rounded-2xl bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white font-display font-black text-base tracking-wide cursor-pointer flex items-center justify-center gap-2.5 shadow-[0_0_28px_rgba(225,29,72,0.45)] transition-all"
-                  >
-                    <Flag className="w-5 h-5" />
-                    🏁 CONFERMA STRATEGIA & VAI IN GRIGLIA
-                  </button>
                 </div>
               </div>
             );
