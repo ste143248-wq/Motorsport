@@ -1899,6 +1899,7 @@ function RaceCircuit3D({
     >();
     const prevCarPosMap = new Map<string, THREE.Vector3>();
     const smoothedLateralVelMap = new Map<string, number>();
+    const curveExitCooldownMap = new Map<string, number>();
     const visualLagMap = new Map<string, number>();
     const pitLimiterActiveSet = new Set<string>();
     const initializedQuatSet = new Set<string>();
@@ -2977,6 +2978,34 @@ function RaceCircuit3D({
       const curSession = sessionModeRef.current;
       const totalTrackLength = Math.max(500, activeCurve.getLength());
 
+      // Shared local curvature brake factor (0.35x tight hairpin apex -> quadratic return to 1.0x straight)
+      const evalCornerBrakeFactorAtU = (rawProgress: number, brakeDelayRatio = 1.0): number => {
+        const uNow = ((rawProgress % 1) + 1) % 1;
+        const uNear = (uNow + 0.004 * brakeDelayRatio) % 1;
+        const uMid = (uNow + 0.0085 * brakeDelayRatio) % 1;
+        const uFar = (uNow + 0.013 * brakeDelayRatio) % 1;
+        activeCurve.getTangentAt(uNow, _prevTan);
+        activeCurve.getTangentAt(uNear, _tanMid);
+        activeCurve.getTangentAt(uMid, _tanFar);
+        activeCurve.getTangentAt(uFar, _tanEntry);
+
+        const curAngle = getHorizontalTurnAngle(_prevTan, _tanMid);
+        const nearAngle = getHorizontalTurnAngle(_tanMid, _tanFar);
+        const entryAngle = getHorizontalTurnAngle(_tanFar, _tanEntry);
+
+        // Normalize by brakeDelayRatio so late brakers keep identical true apex speed while braking ~25% later
+        const maxAngle = Math.max(curAngle, nearAngle * 0.94, entryAngle * 0.80);
+        const severity = THREE.MathUtils.clamp(maxAngle / (0.30 * brakeDelayRatio), 0, 1);
+        const openness = 1 - severity;
+        return 0.35 + 0.65 * openness * openness;
+      };
+      const getSafeLateralForFactor = (cf: number): number =>
+        cf >= 0.85
+          ? Math.min(2.45, trackHalfWidth * 0.46)
+          : Math.min(1.45, trackHalfWidth * 0.34);
+      const getSafeLateralAtU = (u: number): number =>
+        getSafeLateralForFactor(evalCornerBrakeFactorAtU(u, 1.0));
+
       // Block timer, lights, and simulation completely until the real .glb circuit is 100% ready!
       if (isCircuitReady && speed > 0 && !finishedEmitted) {
         if (curSession === 'RACE' && !raceStarted) {
@@ -3020,25 +3049,7 @@ function RaceCircuit3D({
               }
             }
 
-            const uNow = ((rawProgress % 1) + 1) % 1;
-            const uNear = (uNow + 0.004 * brakeDelayRatio) % 1;
-            const uMid = (uNow + 0.0085 * brakeDelayRatio) % 1;
-            const uFar = (uNow + 0.013 * brakeDelayRatio) % 1;
-            activeCurve.getTangentAt(uNow, _prevTan);
-            activeCurve.getTangentAt(uNear, _tanMid);
-            activeCurve.getTangentAt(uMid, _tanFar);
-            activeCurve.getTangentAt(uFar, _tanEntry);
-
-            const curAngle = getHorizontalTurnAngle(_prevTan, _tanMid);
-            const nearAngle = getHorizontalTurnAngle(_tanMid, _tanFar);
-            const entryAngle = getHorizontalTurnAngle(_tanFar, _tanEntry);
-
-            // Normalize by brakeDelayRatio so late brakers keep identical true apex speed while braking ~25% later;
-            // quadratic ramp returns smoothly from 0.35x hairpin apex speed back to 1.0x on straight exits
-            const maxAngle = Math.max(curAngle, nearAngle * 0.94, entryAngle * 0.80);
-            const severity = THREE.MathUtils.clamp(maxAngle / (0.30 * brakeDelayRatio), 0, 1);
-            const openness = 1 - severity;
-            return 0.35 + 0.65 * openness * openness;
+            return evalCornerBrakeFactorAtU(rawProgress, brakeDelayRatio);
           };
 
           // Exact 9.5s pit-lane transit at x1 (5.6s ENTERING over 0.115 + 3.9s EXITING over 0.08), scaled automatically by raceSpeed via stepDt
@@ -3148,9 +3159,8 @@ function RaceCircuit3D({
       const isPreStartGrid =
         curSession === 'RACE' && (!raceStarted || simCtxRef.current.raceTimeSec <= 0.05);
       const gridUPitch = 8.5 / totalTrackLength;
-      const maxSafeLateral = Math.min(3.4, trackHalfWidth * 0.52);
-      const gridLatMag = Math.min(2.4, trackHalfWidth * 0.34, maxSafeLateral);
-      const overtakeLaneMag = Math.min(2.4, maxSafeLateral);
+      const maxSafeLateral = Math.min(2.45, trackHalfWidth * 0.46);
+      const gridLatMag = Math.min(1.25, trackHalfWidth * 0.34, maxSafeLateral);
       const overtakeTriggerMeters = 9.5;
       const activeMinLongGap = carLength * 1.12;
       const accordionRangeMeters = activeMinLongGap * 4.2;
@@ -3158,8 +3168,6 @@ function RaceCircuit3D({
 
       const sepAlpha = 1 - Math.exp(-8.0 * frameDelta);
       const accordionAlpha = 1 - Math.exp(-4.5 * frameDelta);
-      const recoverAlpha = 1 - Math.exp(-0.55 * frameDelta);
-      const maxRecoverStep = 2.5 * frameDelta;
       const visualUMap = new Map<string, number>();
       const avoidLatMap = new Map<string, number>();
       const wheelToWheelSet = new Set<string>();
@@ -3227,10 +3235,30 @@ function RaceCircuit3D({
             const curLat = entry.car.smoothLateral ?? baseLat;
             const mySpeedMs = entry.car.currentSpeed || entry.car.speedKmh / 3.6;
 
+            const localCf = evalCornerBrakeFactorAtU(entry.effU, 1.0);
+            const isThreeWideStraight = localCf >= 0.85;
+            const carSafeLat = getSafeLateralForFactor(localCf);
+            const laneMag = isThreeWideStraight
+              ? Math.min(2.2, carSafeLat)
+              : Math.min(1.25, carSafeLat);
+
+            // Track 2.0s post-corner exit cooldown (frozen while paused)
+            if (speed > 0) {
+              if (localCf < 0.92) {
+                curveExitCooldownMap.set(entry.car.driverId, 2.0);
+              } else {
+                const prevCooldown = curveExitCooldownMap.get(entry.car.driverId) ?? 0;
+                if (prevCooldown > 0) {
+                  curveExitCooldownMap.set(entry.car.driverId, Math.max(0, prevCooldown - frameDelta));
+                }
+              }
+            }
+
             let closestAheadDist = Infinity;
             let closestAheadCar: (typeof activeEntries)[number] | null = null;
             let hasSideBySideOverlap = false;
             let aheadLeftBlocked = false;
+            let aheadCenterBlocked = false;
             let aheadRightBlocked = false;
             const nearbyCars: Array<{
               driverId: string;
@@ -3260,8 +3288,14 @@ function RaceCircuit3D({
                   closestAheadCar = other;
                 }
                 if (signedMeters > 0 && signedMeters <= 8.5) {
-                  if (otherLat <= -0.95) aheadLeftBlocked = true;
-                  if (otherLat >= 0.95) aheadRightBlocked = true;
+                  if (isThreeWideStraight) {
+                    if (otherLat <= -1.1) aheadLeftBlocked = true;
+                    else if (otherLat >= 1.1) aheadRightBlocked = true;
+                    else aheadCenterBlocked = true;
+                  } else {
+                    if (otherLat <= -0.55) aheadLeftBlocked = true;
+                    if (otherLat >= 0.55) aheadRightBlocked = true;
+                  }
                 }
                 if (Math.abs(signedMeters) < 5.5 && Math.abs(otherLat - curLat) >= 1.65) {
                   hasSideBySideOverlap = true;
@@ -3269,8 +3303,10 @@ function RaceCircuit3D({
               }
             }
 
-            // Two cars already side-by-side ahead: do NOT zig-zag; hold slipstream cleanly behind
-            const bothAheadLanesBlocked = aheadLeftBlocked && aheadRightBlocked;
+            // Straight: allow up to 3-wide (-2.2 / 0 / +2.2); Corner: max 2-wide (-1.25 / +1.25), 3rd queues cleanly
+            const bothAheadLanesBlocked = isThreeWideStraight
+              ? aheadLeftBlocked && aheadCenterBlocked && aheadRightBlocked
+              : aheadLeftBlocked && aheadRightBlocked;
 
             let isAttemptingOvertake = false;
             if (!bothAheadLanesBlocked && closestAheadCar && closestAheadDist <= overtakeTriggerMeters) {
@@ -3311,11 +3347,11 @@ function RaceCircuit3D({
             let finalLat = baseLat;
 
             if (prevState && prevState.overtakeSide !== 0 && (stillClearingOvertake || (isSideLocked && !bothAheadLanesBlocked))) {
-              // Hold the committed overtake lane while side-by-side or until cleared by > 6.2m (zero cut-in / zig-zag)
+              // Hold the committed overtake lane clamped to current safe lateral (narrower in corners, wider on straights)
               finalLat = THREE.MathUtils.clamp(
-                prevState.overtakeSide * overtakeLaneMag,
-                -maxSafeLateral,
-                maxSafeLateral
+                prevState.overtakeSide * laneMag,
+                -carSafeLat,
+                carSafeLat
               );
               if (isAttemptingOvertake && !prevState.overtakingTargetId && closestAheadCar) {
                 prevState.overtakingTargetId = closestAheadCar.car.driverId;
@@ -3329,32 +3365,34 @@ function RaceCircuit3D({
                 }
               }
             } else if (bothAheadLanesBlocked && !hasSideBySideOverlap) {
-              // 3rd car behind 2 side-by-side cars: stay calmly in single-file slipstream behind them
-              finalLat = THREE.MathUtils.clamp(baseLat, -maxSafeLateral, maxSafeLateral);
+              // Queue calmly behind one of the cars ahead (no grass-cutting 3-wide in corners)
+              finalLat = THREE.MathUtils.clamp(baseLat, -carSafeLat, carSafeLat);
               overtakeLaneMap.set(entry.car.driverId, {
                 overtakeSide: 0,
                 overtakeLockTimer: 0,
                 overtakingTargetId: null,
               });
             } else if (isAttemptingOvertake) {
-              const overtakeCandidates: ReadonlyArray<-1 | 1> = [-1, 1];
-              let bestSide: -1 | 1 = curLat < 0 ? -1 : 1;
+              const overtakeCandidates: ReadonlyArray<-1 | 0 | 1> = isThreeWideStraight
+                ? [-1, 1, 0]
+                : [-1, 1];
+              let bestSide: -1 | 0 | 1 = curLat < 0 ? -1 : 1;
               let bestScore = Infinity;
 
               for (let lIdx = 0; lIdx < overtakeCandidates.length; lIdx++) {
                 const sideId = overtakeCandidates[lIdx];
-                const candLat = sideId * overtakeLaneMag;
+                const candLat = sideId * laneMag;
                 let score = 0;
 
                 for (let nIdx = 0; nIdx < nearbyCars.length; nIdx++) {
                   const near = nearbyCars[nIdx];
                   const latSep = Math.abs(near.lat - candLat);
-                  if (latSep < 2.4) {
+                  if (latSep < 1.9) {
                     const proxWeight = Math.max(
                       0.25,
                       (overtakeTriggerMeters - Math.abs(near.signedMeters)) / overtakeTriggerMeters
                     );
-                    score += (2.4 - latSep) * 140 * proxWeight;
+                    score += (1.9 - latSep) * 140 * proxWeight;
                   }
                 }
 
@@ -3366,15 +3404,12 @@ function RaceCircuit3D({
                 }
               }
 
+              const chosenLat = bestSide * laneMag;
               const laneClear = nearbyCars.every(
-                (n) => Math.abs(n.lat - bestSide * overtakeLaneMag) >= 2.1 || Math.abs(n.signedMeters) >= 5.5
+                (n) => Math.abs(n.lat - chosenLat) >= 1.85 || Math.abs(n.signedMeters) >= 5.5
               );
               if (laneClear) {
-                finalLat = THREE.MathUtils.clamp(
-                  bestSide * overtakeLaneMag,
-                  -maxSafeLateral,
-                  maxSafeLateral
-                );
+                finalLat = THREE.MathUtils.clamp(chosenLat, -carSafeLat, carSafeLat);
                 // Commit side for at least 3.0 seconds and track overtaken car until cleared by > 6.2m
                 overtakeLaneMap.set(entry.car.driverId, {
                   overtakeSide: bestSide,
@@ -3388,14 +3423,14 @@ function RaceCircuit3D({
                   overtakeLockTimer: 0,
                   overtakingTargetId: null,
                 });
-                finalLat = THREE.MathUtils.clamp(baseLat, -maxSafeLateral, maxSafeLateral);
+                finalLat = THREE.MathUtils.clamp(baseLat, -carSafeLat, carSafeLat);
               }
             } else {
               // Lock expired, cleared > 6.2m past overtaken car, and not overtaking: glide smoothly back to single-file
               if (prevState && prevState.overtakeLockTimer <= 0 && !stillClearingOvertake) {
                 overtakeLaneMap.delete(entry.car.driverId);
               }
-              finalLat = THREE.MathUtils.clamp(baseLat, -maxSafeLateral, maxSafeLateral);
+              finalLat = THREE.MathUtils.clamp(baseLat, -carSafeLat, carSafeLat);
             }
             assignedLatMap.set(entry.car.driverId, finalLat);
           }
@@ -3411,8 +3446,14 @@ function RaceCircuit3D({
               const distAlong = dU * totalTrackLength;
               if (Math.abs(distAlong) >= 8.5) continue;
 
-              // Side-by-side cars (< 5.5m along): enforce at least 2.4m lateral separation (±1.25m from midpoint)
+              // Side-by-side cars (< 5.5m along): separate safely inside the local road width
               if (Math.abs(distAlong) < 5.5) {
+                const pairSafeLat = Math.min(
+                  getSafeLateralAtU(entryA.effU),
+                  getSafeLateralAtU(entryB.effU)
+                );
+                const minSideSep = Math.min(2.15, pairSafeLat * 1.9);
+                const halfSep = Math.min(1.25, pairSafeLat);
                 const latA = assignedLatMap.get(entryA.car.driverId) ?? (entryA.car.smoothLateral ?? 0);
                 const latB = assignedLatMap.get(entryB.car.driverId) ?? (entryB.car.smoothLateral ?? 0);
                 const latSep = Math.abs(latA - latB);
@@ -3420,7 +3461,7 @@ function RaceCircuit3D({
                   wheelToWheelSet.add(entryA.car.driverId);
                   wheelToWheelSet.add(entryB.car.driverId);
                 }
-                if (latSep < 2.4) {
+                if (latSep < minSideSep) {
                   const midLat = (latA + latB) * 0.5;
                   const stateA = overtakeLaneMap.get(entryA.car.driverId);
                   const stateB = overtakeLaneMap.get(entryB.car.driverId);
@@ -3428,7 +3469,7 @@ function RaceCircuit3D({
                   if (Math.abs(latA - latB) > 0.08) {
                     signA = latA < latB ? -1 : 1;
                   } else if (stateA?.overtakeSide && !stateB?.overtakeSide) {
-                    signA = stateA.overtakeSide;
+                    signA = stateA.overtakeSide === -1 ? -1 : 1;
                   } else if (stateB?.overtakeSide && !stateA?.overtakeSide) {
                     signA = stateB.overtakeSide === -1 ? 1 : -1;
                   } else {
@@ -3436,14 +3477,13 @@ function RaceCircuit3D({
                   }
                   const signB: -1 | 1 = signA === -1 ? 1 : -1;
 
-                  let sepLatA = THREE.MathUtils.clamp(midLat + signA * 1.25, -maxSafeLateral, maxSafeLateral);
-                  let sepLatB = THREE.MathUtils.clamp(midLat + signB * 1.25, -maxSafeLateral, maxSafeLateral);
-                  // Keep minimum 2.4m separation even if one car hits the safe asphalt boundary
-                  if (Math.abs(sepLatA - sepLatB) < 2.4) {
-                    if (Math.abs(sepLatA) >= maxSafeLateral - 0.01) {
-                      sepLatB = THREE.MathUtils.clamp(sepLatA + signB * 2.5, -maxSafeLateral, maxSafeLateral);
-                    } else if (Math.abs(sepLatB) >= maxSafeLateral - 0.01) {
-                      sepLatA = THREE.MathUtils.clamp(sepLatB + signA * 2.5, -maxSafeLateral, maxSafeLateral);
+                  let sepLatA = THREE.MathUtils.clamp(midLat + signA * halfSep, -pairSafeLat, pairSafeLat);
+                  let sepLatB = THREE.MathUtils.clamp(midLat + signB * halfSep, -pairSafeLat, pairSafeLat);
+                  if (Math.abs(sepLatA - sepLatB) < minSideSep) {
+                    if (Math.abs(sepLatA) >= pairSafeLat - 0.01) {
+                      sepLatB = THREE.MathUtils.clamp(sepLatA + signB * minSideSep, -pairSafeLat, pairSafeLat);
+                    } else if (Math.abs(sepLatB) >= pairSafeLat - 0.01) {
+                      sepLatA = THREE.MathUtils.clamp(sepLatB + signA * minSideSep, -pairSafeLat, pairSafeLat);
                     }
                   }
 
@@ -3538,16 +3578,23 @@ function RaceCircuit3D({
             desiredLag = THREE.MathUtils.clamp(desiredLag, -18.0, Math.max(4.8, carLength * 1.2));
 
             const isRecoveringLag = desiredLag > entry.lagMeters;
-            const blendAlpha = isRecoveringLag
-              ? recoverAlpha
-              : usedAccordion
-                ? accordionAlpha
-                : sepAlpha;
-            let nextLag = THREE.MathUtils.lerp(entry.lagMeters, desiredLag, blendAlpha);
+            let nextLag: number;
             if (isRecoveringLag) {
-              nextLag =
-                entry.lagMeters +
-                THREE.MathUtils.clamp(nextLag - entry.lagMeters, -maxRecoverStep, maxRecoverStep);
+              const localCfLag = evalCornerBrakeFactorAtU(entry.effU, 1.0);
+              const exitCooldown = curveExitCooldownMap.get(entry.car.driverId) ?? 0;
+              if (localCfLag < 0.92 || exitCooldown > 0) {
+                // Inside corner or within 2.0s after exit: zero extra lag-recovery boost
+                nextLag = entry.lagMeters;
+              } else {
+                // Full straight only: imperceptible micro-alignment <= +1.5% of current car speed
+                const curSpeedMs = Math.max(2.0, entry.car.currentSpeed || entry.car.speedKmh / 3.6);
+                const maxMicroStep = curSpeedMs * 0.015 * frameDelta;
+                nextLag =
+                  entry.lagMeters + Math.min(maxMicroStep, desiredLag - entry.lagMeters);
+              }
+            } else {
+              const blendAlpha = usedAccordion ? accordionAlpha : sepAlpha;
+              nextLag = THREE.MathUtils.lerp(entry.lagMeters, desiredLag, blendAlpha);
             }
             const cleanLag = Math.abs(nextLag) < 0.005 && desiredLag === 0 ? 0 : nextLag;
             visualLagMap.set(entry.car.driverId, cleanLag);
@@ -3558,15 +3605,29 @@ function RaceCircuit3D({
         } else if (count === 1) {
           const only = activeEntries[0];
           const isRecoveringOnly = 0 > only.lagMeters;
-          let nextLag = THREE.MathUtils.lerp(
-            only.lagMeters,
-            0,
-            isRecoveringOnly ? recoverAlpha : sepAlpha
-          );
+          let nextLag: number;
           if (isRecoveringOnly) {
-            nextLag =
-              only.lagMeters +
-              THREE.MathUtils.clamp(nextLag - only.lagMeters, -maxRecoverStep, maxRecoverStep);
+            const localCfOnly = evalCornerBrakeFactorAtU(only.effU, 1.0);
+            if (speed > 0) {
+              if (localCfOnly < 0.92) {
+                curveExitCooldownMap.set(only.car.driverId, 2.0);
+              } else {
+                const prevCd = curveExitCooldownMap.get(only.car.driverId) ?? 0;
+                if (prevCd > 0) {
+                  curveExitCooldownMap.set(only.car.driverId, Math.max(0, prevCd - frameDelta));
+                }
+              }
+            }
+            const exitCdOnly = curveExitCooldownMap.get(only.car.driverId) ?? 0;
+            if (localCfOnly < 0.92 || exitCdOnly > 0) {
+              nextLag = only.lagMeters;
+            } else {
+              const curSpeedMsOnly = Math.max(2.0, only.car.currentSpeed || only.car.speedKmh / 3.6);
+              const maxMicroOnly = curSpeedMsOnly * 0.015 * frameDelta;
+              nextLag = only.lagMeters + Math.min(maxMicroOnly, -only.lagMeters);
+            }
+          } else {
+            nextLag = THREE.MathUtils.lerp(only.lagMeters, 0, sepAlpha);
           }
           const cleanLag = Math.abs(nextLag) < 0.005 ? 0 : nextLag;
           visualLagMap.set(only.car.driverId, cleanLag);
@@ -4305,10 +4366,11 @@ function RaceCircuit3D({
             // Alone / single-file: hold strictly dead-center (zero autonomous weaving or apex drift)
             targetLateral = 0;
           }
-          targetLateral = THREE.MathUtils.clamp(targetLateral, -maxSafeLateral, maxSafeLateral);
+          const carSafeLatNow = getSafeLateralAtU(u);
+          targetLateral = THREE.MathUtils.clamp(targetLateral, -carSafeLatNow, carSafeLatNow);
 
           const prevLat = car.smoothLateral ?? targetLateral;
-          const mergingFromPit = avoidTargetLat === undefined && Math.abs(prevLat) > maxSafeLateral + 0.2;
+          const mergingFromPit = avoidTargetLat === undefined && Math.abs(prevLat) > carSafeLatNow + 0.2;
           const maxLateralSpeed = 2.8; // m/s gentle, progressive lane-change curve
           const latDiff = targetLateral - prevLat;
           const inDeadZone = !mergingFromPit && Math.abs(latDiff) < 0.08;
@@ -4339,7 +4401,7 @@ function RaceCircuit3D({
           }
           car.smoothLateral = mergingFromPit
             ? nextLat
-            : THREE.MathUtils.clamp(nextLat, -maxSafeLateral, maxSafeLateral);
+            : THREE.MathUtils.clamp(nextLat, -carSafeLatNow, carSafeLatNow);
 
           _carPos.copy(_pt).addScaledVector(_side, car.smoothLateral);
 
@@ -4415,14 +4477,27 @@ function RaceCircuit3D({
                 if (dLong < -minLongitudinalGap * 0.5 || dLong > checkRangeLong) continue;
 
                 const dLat = Math.abs(carA.lateral - carB.lateral);
+                // Cascading braking clamp: any car behind in the same < 1.80m band stays strictly behind carA
+                if (dLat < 1.80) {
+                  if (dLong < minLongitudinalGap) {
+                    let newS = carA.s - minLongitudinalGap;
+                    if (newS < 0) newS += totalTrackLength;
+                    carB.s = newS % totalTrackLength;
+                    carB.u = carB.s / totalTrackLength;
+                    carB.wasConstrained = true;
+                  }
+                  continue;
+                }
+
                 if (dLat >= minLateralGap) continue;
 
-                // Side-by-side cars: shift carB laterally by exact minLateralGap toward the freer asphalt side
+                // Side-by-side cars: shift carB laterally by exact minLateralGap inside current local road width
+                const backSafeLat = getSafeLateralAtU(carB.u);
                 if (dLong < sideBySideRangeLong && dLat >= minLateralGap * 0.35) {
                   const candPlus = carA.lateral + minLateralGap;
                   const candMinus = carA.lateral - minLateralGap;
-                  const plusValid = candPlus <= maxSafeLateral;
-                  const minusValid = candMinus >= -maxSafeLateral;
+                  const plusValid = candPlus <= backSafeLat;
+                  const minusValid = candMinus >= -backSafeLat;
 
                   if (plusValid || minusValid) {
                     let chosenLat: number;
@@ -4432,8 +4507,8 @@ function RaceCircuit3D({
                       } else if (carB.lateral < carA.lateral - 0.15) {
                         chosenLat = candMinus;
                       } else {
-                        const freePlus = maxSafeLateral - candPlus;
-                        const freeMinus = maxSafeLateral + candMinus;
+                        const freePlus = backSafeLat - candPlus;
+                        const freeMinus = backSafeLat + candMinus;
                         chosenLat = freePlus >= freeMinus ? candPlus : candMinus;
                       }
                     } else {
@@ -4445,7 +4520,7 @@ function RaceCircuit3D({
                   }
                 }
 
-                // Same lane (or no lateral room inside ±maxSafeLateral): hard longitudinal clamp behind carA
+                // Fallback when no lateral room inside ±backSafeLat: hard longitudinal clamp behind carA
                 if (dLong < minLongitudinalGap) {
                   let newS = carA.s - minLongitudinalGap;
                   if (newS < 0) newS += totalTrackLength;
@@ -4469,10 +4544,11 @@ function RaceCircuit3D({
             visualLagMap.set(entry.car.driverId, THREE.MathUtils.clamp(dU * totalTrackLength, -80, 0));
             visualUMap.set(entry.car.driverId, entry.u);
 
+            const entrySafeLat = getSafeLateralAtU(entry.u);
             entry.car.smoothLateral = THREE.MathUtils.clamp(
               entry.lateral,
-              -maxSafeLateral,
-              maxSafeLateral
+              -entrySafeLat,
+              entrySafeLat
             );
             const uAhead = (entry.u + 0.005) % 1;
             activeCurve.getPointAt(entry.u, entry.basePt);
