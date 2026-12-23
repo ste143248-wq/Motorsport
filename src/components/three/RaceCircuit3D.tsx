@@ -2746,13 +2746,17 @@ function RaceCircuit3D({
       const isPreStartGrid =
         curSession === 'RACE' && (!raceStarted || simCtxRef.current.raceTimeSec <= 0.05);
       const gridUPitch = 8.5 / totalTrackLength;
-      const gridLatMag = Math.min(2.4, trackHalfWidth * 0.34);
+      const maxSafeLateral = Math.min(3.4, trackHalfWidth * 0.52);
+      const gridLatMag = Math.min(2.4, trackHalfWidth * 0.34, maxSafeLateral);
+      const overtakeLaneMag = Math.min(2.4, maxSafeLateral);
+      const overtakeTriggerMeters = 9.5;
+      const accordionRangeMeters = 18.0;
+      const minSameLaneMeters = 5.6;
 
       const sepAlpha = 1 - Math.exp(-8.0 * frameDelta);
+      const accordionAlpha = 1 - Math.exp(-5.0 * frameDelta);
       const visualUMap = new Map<string, number>();
       const avoidLatMap = new Map<string, number>();
-      const avoidLatMag = Math.min(3.1, Math.max(1.4, trackHalfWidth - 1.4));
-      const candidateLanes: ReadonlyArray<-1 | 0 | 1> = [-1, 0, 1];
 
       if (!isPreStartGrid) {
         const activeEntries = cars
@@ -2785,14 +2789,19 @@ function RaceCircuit3D({
             const i = (leaderIdx - k + count) % count;
             const entry = activeEntries[i];
             const gridSlot = gridSlotMap.get(entry.car.driverId) ?? 0;
-            const baseLat =
-              curSession === 'RACE' && entry.car.lap === 1 && entry.car.trackProgress < 0.045
-                ? (gridSlot % 2 === 0 ? -1 : 1) * gridLatMag
-                : 0;
+            const isGridLaunch =
+              curSession === 'RACE' && entry.car.lap === 1 && entry.car.trackProgress < 0.045;
+            const baseLat = isGridLaunch
+              ? (gridSlot % 2 === 0 ? -1 : 1) * gridLatMag
+              : 0;
             const curLat = entry.car.smoothLateral ?? baseLat;
+            const mySpeedMs = entry.car.currentSpeed || entry.car.speedKmh / 3.6;
 
-            // Gather ALL nearby cars within 6.5m longitudinally (front & side-by-side pack)
-            const nearbyCars: Array<{ signedMeters: number; lat: number }> = [];
+            // Gather cars within overtake detection window (9.5m ahead, 5.2m behind for overlap safety)
+            let closestAheadDist = Infinity;
+            let closestAheadCar: (typeof activeEntries)[number] | null = null;
+            let hasSideBySideOverlap = false;
+            const nearbyCars: Array<{ signedMeters: number; lat: number; speedMs: number }> = [];
             for (let j = 0; j < count; j++) {
               if (j === i) continue;
               const other = activeEntries[j];
@@ -2800,45 +2809,67 @@ function RaceCircuit3D({
               if (dU > 0.5) dU -= 1;
               if (dU < -0.5) dU += 1;
               const signedMeters = dU * totalTrackLength;
-              if (Math.abs(signedMeters) <= 6.5) {
+              if (signedMeters >= -5.2 && signedMeters <= overtakeTriggerMeters) {
                 const otherLat =
                   assignedLatMap.get(other.car.driverId) ?? (other.car.smoothLateral ?? 0);
-                nearbyCars.push({ signedMeters, lat: otherLat });
+                const otherSpeedMs = other.car.currentSpeed || other.car.speedKmh / 3.6;
+                nearbyCars.push({ signedMeters, lat: otherLat, speedMs: otherSpeedMs });
+                if (signedMeters > 0 && signedMeters < closestAheadDist) {
+                  closestAheadDist = signedMeters;
+                  closestAheadCar = other;
+                }
+                if (Math.abs(signedMeters) <= 5.2 && Math.abs(otherLat - curLat) >= 1.65) {
+                  hasSideBySideOverlap = true;
+                }
               }
             }
 
+            // Pull out onto ±2.4m side-by-side lane ONLY when actively overtaking (<= 9.5m & faster pace)
             let finalLat = baseLat;
-            const hasNearbyBlocker = nearbyCars.some(
-              (n) => n.signedMeters >= -5.2 && n.signedMeters <= 6.5
-            );
+            let isAttemptingOvertake = false;
+            if (closestAheadCar && closestAheadDist <= overtakeTriggerMeters) {
+              const aheadSpeedMs = closestAheadCar.car.currentSpeed || closestAheadCar.car.speedKmh / 3.6;
+              const fasterThanAhead =
+                mySpeedMs > aheadSpeedMs + 0.3 ||
+                entry.car.speedKmh > closestAheadCar.car.speedKmh + 1.1 ||
+                Boolean(entry.car.ersBoostActive);
+              if (fasterThanAhead) {
+                isAttemptingOvertake = true;
+              }
+            }
 
-            if (hasNearbyBlocker) {
-              const prevLaneState = overtakeLaneMap.get(entry.car.driverId);
+            const prevLaneState = overtakeLaneMap.get(entry.car.driverId);
+            const holdOverlapLane =
+              hasSideBySideOverlap &&
+              Boolean(prevLaneState && prevLaneState.lane !== 0 && now <= prevLaneState.untilMs);
+
+            if (isAttemptingOvertake || holdOverlapLane) {
               const lockActive = Boolean(prevLaneState && now <= prevLaneState.untilMs);
-              let bestLane: -1 | 0 | 1 = 0;
+              const overtakeCandidates: ReadonlyArray<-1 | 1> = [-1, 1];
+              let bestLane: -1 | 0 | 1 = prevLaneState?.lane || 1;
               let bestScore = Infinity;
 
-              for (let lIdx = 0; lIdx < candidateLanes.length; lIdx++) {
-                const laneId = candidateLanes[lIdx];
-                const candLat = laneId * avoidLatMag;
+              for (let lIdx = 0; lIdx < overtakeCandidates.length; lIdx++) {
+                const laneId = overtakeCandidates[lIdx];
+                const candLat = laneId * overtakeLaneMag;
                 let score = 0;
 
                 for (let nIdx = 0; nIdx < nearbyCars.length; nIdx++) {
                   const near = nearbyCars[nIdx];
                   const latSep = Math.abs(near.lat - candLat);
-                  if (latSep < 2.15) {
-                    const proxWeight = Math.max(0.2, (6.5 - Math.abs(near.signedMeters)) / 6.5);
-                    score += (2.15 - latSep) * 120 * proxWeight;
-                    if (near.signedMeters >= -0.5) {
-                      score += 35;
-                    }
+                  if (latSep < 2.05) {
+                    const proxWeight = Math.max(
+                      0.25,
+                      (overtakeTriggerMeters - Math.abs(near.signedMeters)) / overtakeTriggerMeters
+                    );
+                    score += (2.05 - latSep) * 120 * proxWeight;
                   }
                 }
 
-                // Gentle hysteresis & smoothness tie-breakers (never override an occupied lane)
-                score += Math.abs(candLat - curLat) * 0.45 + Math.abs(laneId) * 0.12;
+                // Smoothness & anti-flicker hysteresis
+                score += Math.abs(candLat - curLat) * 0.45;
                 if (lockActive && prevLaneState?.lane === laneId) {
-                  score -= 0.35;
+                  score -= 0.8;
                 }
 
                 if (score < bestScore) {
@@ -2847,31 +2878,102 @@ function RaceCircuit3D({
                 }
               }
 
-              finalLat = bestLane * avoidLatMag;
-              overtakeLaneMap.set(entry.car.driverId, { lane: bestLane, untilMs: now + 900 });
-              avoidLatMap.set(entry.car.driverId, finalLat);
+              // Safety fallback: if both side lanes are tightly occupied, tuck cleanly in behind
+              const laneClear = nearbyCars.every(
+                (n) => Math.abs(n.lat - bestLane * overtakeLaneMag) >= 1.8 || Math.abs(n.signedMeters) > 5.0
+              );
+              if (laneClear) {
+                finalLat = THREE.MathUtils.clamp(
+                  bestLane * overtakeLaneMag,
+                  -maxSafeLateral,
+                  maxSafeLateral
+                );
+                overtakeLaneMap.set(entry.car.driverId, { lane: bestLane, untilMs: now + 950 });
+                avoidLatMap.set(entry.car.driverId, finalLat);
+              } else {
+                overtakeLaneMap.delete(entry.car.driverId);
+              }
+            } else {
+              // Not overtaking: release any side lane lock so car smoothly returns to single-file
+              if (prevLaneState && now > prevLaneState.untilMs) {
+                overtakeLaneMap.delete(entry.car.driverId);
+              }
+              finalLat = THREE.MathUtils.clamp(baseLat, -maxSafeLateral, maxSafeLateral);
             }
             assignedLatMap.set(entry.car.driverId, finalLat);
 
-            // Enforce minimum 5.4m longitudinal clearance against all cars ahead in the same lateral band (< 2.15m)
-            let desiredLag = 0;
+            // Accordion ("fisarmonica") visual spacing in braking zones & corner exits for nearby cars (gap < 18m)
+            let nearestGapSameBand = Infinity;
+            let nearestGapAnyBand = Infinity;
+            let minSafeAheadGap = Infinity;
             for (let aIdx = 0; aIdx < resolvedAhead.length; aIdx++) {
               const aheadEntry = resolvedAhead[aIdx];
               const aheadLat =
                 assignedLatMap.get(aheadEntry.car.driverId) ?? (aheadEntry.car.smoothLateral ?? 0);
-              if (Math.abs(aheadLat - finalLat) < 2.15) {
-                let rawDU = aheadEntry.effU - entry.rawU;
-                if (rawDU > 0.5) rawDU -= 1;
-                if (rawDU < -0.5) rawDU += 1;
-                const rawGapMeters = rawDU * totalTrackLength;
-                if (rawGapMeters > -2.5 && rawGapMeters < 5.4) {
-                  desiredLag = Math.min(desiredLag, rawGapMeters - 5.4);
+              let rawDU = aheadEntry.effU - entry.rawU;
+              if (rawDU > 0.5) rawDU -= 1;
+              if (rawDU < -0.5) rawDU += 1;
+              const rawGapMeters = rawDU * totalTrackLength;
+              if (rawGapMeters > -2.5 && rawGapMeters < nearestGapAnyBand) {
+                nearestGapAnyBand = rawGapMeters;
+              }
+              if (Math.abs(aheadLat - finalLat) < 2.0) {
+                if (rawGapMeters > -2.5 && rawGapMeters < nearestGapSameBand) {
+                  nearestGapSameBand = rawGapMeters;
+                }
+                if (rawGapMeters > -2.5 && rawGapMeters < minSafeAheadGap) {
+                  minSafeAheadGap = rawGapMeters;
                 }
               }
             }
-            desiredLag = THREE.MathUtils.clamp(desiredLag, -18.0, 0);
 
-            const nextLag = THREE.MathUtils.lerp(entry.lagMeters, desiredLag, sepAlpha);
+            let desiredLag = 0;
+            let usedAccordion = false;
+            const accordionGap = nearestGapSameBand < accordionRangeMeters ? nearestGapSameBand : nearestGapAnyBand;
+            if (!isGridLaunch && accordionGap > 0 && accordionGap < accordionRangeMeters) {
+              const uHere = entry.rawU;
+              activeCurve.getTangentAt(((uHere - 0.014) % 1 + 1) % 1, _tanEntry);
+              activeCurve.getTangentAt(uHere, _tanBehind);
+              activeCurve.getTangentAt((uHere + 0.012) % 1, _tanMid);
+              activeCurve.getTangentAt((uHere + 0.028) % 1, _tanFar);
+
+              const angleBehind = getHorizontalTurnAngle(_tanEntry, _tanBehind);
+              const angleNow = getHorizontalTurnAngle(_tanBehind, _tanMid);
+              const angleEntering = getHorizontalTurnAngle(_tanMid, _tanFar);
+
+              const brakingIntensity = THREE.MathUtils.clamp((angleEntering - angleNow * 0.25) / 0.34, 0, 1);
+              const exitIntensity = THREE.MathUtils.clamp((angleBehind - angleEntering * 0.7) / 0.30, 0, 1);
+
+              // Smooth bell envelope fading to 0 at 18m so zero sudden jumps
+              const prox = THREE.MathUtils.clamp(
+                (accordionRangeMeters - accordionGap) / (accordionRangeMeters - 5.6),
+                0,
+                1
+              );
+              const smoothProx = prox * prox * (3 - 2 * prox);
+
+              // Braking compresses gap down toward ~5.5-6.5m; corner exit stretches gap by 2.5-4.0m
+              const brakeCompress =
+                brakingIntensity > 0.05 && accordionGap > 5.8
+                  ? Math.min(accordionGap - minSameLaneMeters, brakingIntensity * 3.8 * smoothProx)
+                  : 0;
+              const exitStretch = -exitIntensity * 3.4 * smoothProx;
+
+              desiredLag = brakeCompress + exitStretch;
+              usedAccordion = true;
+            }
+
+            // Hard minimum 5.6m clearance against any car directly ahead in the same lateral band
+            if (minSafeAheadGap < minSameLaneMeters) {
+              desiredLag = Math.min(desiredLag, minSafeAheadGap - minSameLaneMeters);
+              usedAccordion = false;
+            } else if (minSafeAheadGap < accordionRangeMeters) {
+              desiredLag = Math.min(desiredLag, minSafeAheadGap - minSameLaneMeters);
+            }
+            desiredLag = THREE.MathUtils.clamp(desiredLag, -18.0, 4.2);
+
+            const blendAlpha = usedAccordion ? accordionAlpha : sepAlpha;
+            const nextLag = THREE.MathUtils.lerp(entry.lagMeters, desiredLag, blendAlpha);
             const cleanLag = Math.abs(nextLag) < 0.005 && desiredLag === 0 ? 0 : nextLag;
             visualLagMap.set(entry.car.driverId, cleanLag);
             entry.effU = ((entry.rawU + cleanLag / totalTrackLength) % 1 + 1) % 1;
@@ -3494,7 +3596,7 @@ function RaceCircuit3D({
           _tan.add(_nextTan).normalize();
           _side.crossVectors(_up, _tan).normalize();
 
-          // Staggered 2-file grid launch; dynamic outside->apex->outside racing line during sessions
+          // Strict single-file clean line (±1.1m micro cornering), ±2.4m side-by-side ONLY on overtake attempt, clamped inside asphalt
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
           const avoidTargetLat = avoidLatMap.get(car.driverId);
           let targetLateral = 0;
@@ -3503,26 +3605,31 @@ function RaceCircuit3D({
           } else if (avoidTargetLat !== undefined) {
             targetLateral = avoidTargetLat;
           } else {
-            // Smooth racing line toward the inside curb (±trackHalfWidth * 0.42) at mid-corner, widening on entry/exit
+            // Subtle ±1.1m micro-line inside corners; clean centerline (0) on straights
+            const maxMicroLine = Math.min(1.1, maxSafeLateral);
             const kNow = THREE.MathUtils.clamp(sampleSignedCurvature(activeCurve, u, 0.012) / 0.34, -1, 1);
             const kPrev = THREE.MathUtils.clamp(sampleSignedCurvature(activeCurve, u - 0.016, 0.012) / 0.34, -1, 1);
             const kNext = THREE.MathUtils.clamp(sampleSignedCurvature(activeCurve, u + 0.016, 0.012) / 0.34, -1, 1);
             const apexNorm = THREE.MathUtils.clamp(kNow * 1.15 - kPrev * 0.28 - kNext * 0.24, -1, 1);
-            targetLateral = apexNorm * (trackHalfWidth * 0.42);
+            targetLateral = apexNorm * maxMicroLine;
           }
+          targetLateral = THREE.MathUtils.clamp(targetLateral, -maxSafeLateral, maxSafeLateral);
 
           const prevLat = car.smoothLateral ?? targetLateral;
-          const mergingFromPit = avoidTargetLat === undefined && Math.abs(prevLat) > trackHalfWidth * 0.52;
+          const mergingFromPit = avoidTargetLat === undefined && Math.abs(prevLat) > maxSafeLateral + 0.2;
           const latRate = mergingFromPit
             ? 2.2 * Math.max(1, speed)
             : avoidTargetLat !== undefined
-              ? 8.0
+              ? 6.5
               : 3.6;
           const latAlpha = 1 - Math.exp(-latRate * frameDelta);
-          car.smoothLateral =
+          const nextLat =
             curSession === 'RACE' && !raceStarted
               ? targetLateral
               : THREE.MathUtils.lerp(prevLat, targetLateral, latAlpha);
+          car.smoothLateral = mergingFromPit
+            ? nextLat
+            : THREE.MathUtils.clamp(nextLat, -maxSafeLateral, maxSafeLateral);
 
           _carPos.copy(_pt).addScaledVector(_side, car.smoothLateral);
 
