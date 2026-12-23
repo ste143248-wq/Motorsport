@@ -3359,7 +3359,6 @@ function RaceCircuit3D({
           }
 
           const assignedLatMap = new Map<string, number>();
-          const resolvedAhead: typeof activeEntries = [];
 
           // Pass 1: Choose committed overtake side (locked >= 3.0s) or stay cleanly in single-file
           for (let k = 0; k < count; k++) {
@@ -3643,39 +3642,9 @@ function RaceCircuit3D({
             }
           }
 
-          // Pass 3: Cascading minimum trackProgress spacing (0.0085 normalized gap when |latBack - latFront| < 1.35m)
-          const MIN_U_GAP = 0.0085;
-          for (let k = 0; k < count; k++) {
-            const i = (leaderIdx - k + count) % count;
+          for (let i = 0; i < count; i++) {
             const entry = activeEntries[i];
-            let uBack = entry.rawU;
-            const latBack = entry.car.smoothLateral ?? assignedLatMap.get(entry.car.driverId) ?? 0;
-
-            for (let a = 0; a < resolvedAhead.length; a++) {
-              const front = resolvedAhead[a];
-              const latFront = front.car.smoothLateral ?? assignedLatMap.get(front.car.driverId) ?? 0;
-              if (Math.abs(latBack - latFront) >= 1.35) continue;
-
-              let deltaU = front.effU - uBack;
-              if (deltaU > 0.5) deltaU -= 1;
-              if (deltaU < -0.5) deltaU += 1;
-
-              if (deltaU >= -0.003 && deltaU < MIN_U_GAP) {
-                let clampedU = front.effU - MIN_U_GAP;
-                if (clampedU < 0) clampedU += 1;
-                uBack = clampedU % 1;
-              }
-            }
-
-            let corrU = uBack - entry.rawU;
-            if (corrU > 0.5) corrU -= 1;
-            if (corrU < -0.5) corrU += 1;
-            if (corrU < 0 && entry.car.trackProgress + corrU >= 0) {
-              entry.car.trackProgress += corrU;
-            }
-            entry.effU = uBack;
-            visualUMap.set(entry.car.driverId, uBack);
-            resolvedAhead.push(entry);
+            visualUMap.set(entry.car.driverId, entry.rawU);
           }
         } else if (count === 1) {
           const only = activeEntries[0];
