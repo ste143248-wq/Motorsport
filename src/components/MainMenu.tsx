@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, Database, Download, Maximize2, Play, Plus, Star, Trash2 } from 'lucide-react';
+import { ArrowLeft, Database, Download, Maximize2, Play, Plus, Star, Trash2, Wrench } from 'lucide-react';
 import {
   createInitialDrivers,
   createInitialTeams,
@@ -19,6 +19,7 @@ import {
   resetCustomDatabase,
   saveCustomDatabase,
 } from '../utils/careerEngine';
+import TrackPitEditorModal from './editor/TrackPitEditorModal';
 import PreSeasonSetupScreen from './PreSeasonSetupScreen';
 import EditorSection from './sections/EditorSection';
 
@@ -65,6 +66,7 @@ export default function MainMenu({
   const [step, setStep] = useState<MenuStep>('TITLE');
   const [selectedTier, setSelectedTier] = useState<SeriesTier>(SeriesTier.ERS);
   const [showIOSInstallHint, setShowIOSInstallHint] = useState(false);
+  const [pitEditorOpen, setPitEditorOpen] = useState(false);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const isNativeShell = isAndroidNativeWebView();
   const [customDb, setCustomDb] = useState<CustomDatabaseData>(
@@ -441,14 +443,27 @@ export default function MainMenu({
           </div>
         )}
 
-        {/* Discreet Corner Secondary Button: Database Editor ONLY in Main Menu */}
-        <button
-          onClick={() => setStep('EDITOR')}
-          className="absolute bottom-5 right-6 px-3.5 py-2 rounded-xl bg-zinc-950/85 hover:bg-zinc-900 border border-white/15 text-xs font-semibold tracking-wider uppercase text-zinc-300 hover:text-white flex items-center gap-2 transition-colors cursor-pointer"
-        >
-          <Database className="w-3.5 h-3.5 text-zinc-400" />
-          EDITOR DATABASE
-        </button>
+        {/* Discreet Corner Secondary Buttons: Track Pit Editor & Database Editor ONLY in Main Menu */}
+        <div className="absolute bottom-5 right-6 flex items-center gap-2">
+          <button
+            onClick={() => setPitEditorOpen(true)}
+            className="px-3.5 py-2 rounded-xl bg-zinc-950/85 hover:bg-zinc-900 border border-amber-500/35 text-xs font-semibold tracking-wider uppercase text-amber-300 hover:text-amber-200 flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            EDITOR BOX
+          </button>
+          <button
+            onClick={() => setStep('EDITOR')}
+            className="px-3.5 py-2 rounded-xl bg-zinc-950/85 hover:bg-zinc-900 border border-white/15 text-xs font-semibold tracking-wider uppercase text-zinc-300 hover:text-white flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <Database className="w-3.5 h-3.5 text-zinc-400" />
+            EDITOR DATABASE
+          </button>
+        </div>
+
+        {pitEditorOpen && (
+          <TrackPitEditorModal onClose={() => setPitEditorOpen(false)} />
+        )}
 
         {showIOSInstallHint && (
           <div className="fixed inset-0 z-50 bg-zinc-950/80 flex items-center justify-center p-4">

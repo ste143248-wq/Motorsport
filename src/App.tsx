@@ -5,7 +5,9 @@ import MainMenu from './components/MainMenu';
 import PreSeasonSetupScreen from './components/PreSeasonSetupScreen';
 import SeasonObjectiveModal from './components/SeasonObjectiveModal';
 import TopBar from './components/TopBar';
+import TrackPitEditorModal from './components/editor/TrackPitEditorModal';
 import RaceWeekendModal from './components/race/RaceWeekendModal';
+import { getGlbTrackForCircuit } from './data/glbTracks';
 import CarSection, { CarSubTab, StartDesignPayload } from './components/sections/CarSection';
 import ChampionshipSection from './components/sections/ChampionshipSection';
 import DriversSection from './components/sections/DriversSection';
@@ -39,6 +41,7 @@ import {
   confirmSeasonObjective,
   createNewCareer,
   deleteCareer,
+  getCurrentCircuit,
   getExpiredPersonnel,
   getMaxMechanicSlots,
   getPendingActionMails,
@@ -60,6 +63,7 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<NavSection>(NavSection.HOME);
   const [carSubTab, setCarSubTab] = useState<CarSubTab>('DESIGN');
   const [raceModalOpen, setRaceModalOpen] = useState(false);
+  const [pitEditorOpen, setPitEditorOpen] = useState(false);
   const [contractBlockNotice, setContractBlockNotice] = useState<string | null>(null);
   const [seasonObjectiveModalOpen, setSeasonObjectiveModalOpen] = useState(false);
 
@@ -784,6 +788,7 @@ export default function App() {
               career={career}
               onNavigate={setActiveSection}
               onOpenCarTab={openCarWithTab}
+              onOpenPitEditor={() => setPitEditorOpen(true)}
             />
           </main>
 
@@ -995,6 +1000,21 @@ export default function App() {
             setActiveSection(NavSection.HOME);
           }}
           onAbortToHQ={() => setRaceModalOpen(false)}
+        />
+      )}
+
+      {/* 3D Visual Pit Lane Editor Modal */}
+      {pitEditorOpen && (
+        <TrackPitEditorModal
+          initialTrackKey={
+            getGlbTrackForCircuit(
+              getCurrentCircuit(career),
+              career.currentRoundIndex,
+              career.season,
+              getPlayerTeam(career).tier
+            ).key
+          }
+          onClose={() => setPitEditorOpen(false)}
         />
       )}
     </div>

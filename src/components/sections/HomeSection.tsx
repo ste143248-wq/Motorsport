@@ -29,12 +29,14 @@ interface HomeSectionProps {
   career: CareerState;
   onNavigate: (section: NavSection) => void;
   onOpenCarTab: (tab: CarSubTab) => void;
+  onOpenPitEditor?: () => void;
 }
 
 export default function HomeSection({
   career,
   onNavigate,
   onOpenCarTab,
+  onOpenPitEditor,
 }: HomeSectionProps) {
   const team = getPlayerTeam(career);
   const { starter1, starter2 } = getPlayerDrivers(career);
@@ -78,6 +80,16 @@ export default function HomeSection({
             <Wrench className="w-3.5 h-3.5 text-sky-400" />
             Pit Crew ({pitMetrics.estStopTime}s)
           </button>
+          {onOpenPitEditor && (
+            <button
+              onClick={onOpenPitEditor}
+              title="Apri Editor Visuale 3D Corsia Box"
+              className="px-3 py-1.5 rounded-lg bg-zinc-900/90 hover:bg-zinc-800 border border-amber-500/30 text-xs font-medium text-amber-300 hover:text-amber-200 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              Editor Box
+            </button>
+          )}
         </div>
       </div>
 
