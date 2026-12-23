@@ -3374,11 +3374,13 @@ function RaceCircuit3D({
             : p1Car
           : null
       ) as RaceCarTelemetry | null;
-      const followedIsInPit = Boolean(followedSlotCar && followedSlotCar.inPitLane);
+      const isCarInPit = (c: RaceCarTelemetry | null | undefined): boolean =>
+        Boolean(c && (c.inPitLane || c.pitPhase !== 'NONE'));
+      const followedIsInPit = isCarInPit(followedSlotCar);
       const effectiveMode: BroadcastCameraMode =
         selectedMode === 'PIT_ZOOM' ||
         followedIsInPit ||
-        (curSession === 'RACE' && selectedMode !== 'OVERVIEW' && activePitPlayerCar)
+        (curSession === 'RACE' && selectedMode === 'MEDIA' && isCarInPit(activePitPlayerCar))
           ? 'PIT_ZOOM'
           : selectedMode;
       let followedObj: THREE.Object3D | null = null;
@@ -3417,7 +3419,7 @@ function RaceCircuit3D({
       };
 
       if (effectiveMode === 'PIT_ZOOM') {
-        targetFov = 42;
+        targetFov = 44;
         const pitCar = (
           followedIsInPit && followedSlotCar
             ? followedSlotCar
@@ -3428,7 +3430,7 @@ function RaceCircuit3D({
           followedDriverId = pitCar.driverId;
           followedObj = carHandles.get(followedDriverId)?.group ?? null;
         }
-        // Almost-perpendicular overhead angle so garage roofs and pit buildings never occlude the car
+        // Almost-perpendicular top-down 3D map view so garage roofs never occlude the car
         const focusPos = followedObj ? followedObj.position : pitBoxPosition;
         const basisTan =
           (followedDriverId ? carTangents.get(followedDriverId) : null) ?? pitBoxForward;
@@ -3438,11 +3440,11 @@ function RaceCircuit3D({
         const rx = -fz;
         const rz = fx;
         _desiredCamPos.set(
-          focusPos.x - fx * 2.5 + rx * 2.0,
-          focusPos.y + 18.0,
-          focusPos.z - fz * 2.5 + rz * 2.0
+          focusPos.x - fx * 1.5 + rx * 0.5,
+          focusPos.y + 22.0,
+          focusPos.z - fz * 1.5 + rz * 0.5
         );
-        _lookTarget.set(focusPos.x, focusPos.y + 0.4, focusPos.z);
+        _lookTarget.set(focusPos.x, focusPos.y, focusPos.z);
       } else if (effectiveMode === 'MEDIA') {
         targetFov = 42;
         const mediaTargetCar = activeFollowSlotRef.current === 2 ? p2Car : p1Car;
