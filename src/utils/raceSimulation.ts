@@ -13,9 +13,12 @@ import {
   getChassisProfile,
   getCurrentCircuit,
   getDriverOverall,
+  getMaxFuelLapsForRule,
   getPartLabel,
   getPlayerTeam,
   getTierRaceDrivers,
+  getTierRegulations,
+  isDryCompound,
   isGmaRuleActive,
 } from './careerEngine';
 
@@ -27,6 +30,7 @@ export interface RaceSimulationContext {
   scEventsCount: number;
   crashesCount: number;
   raceTimeSec: number;
+  raceHadRain?: boolean;
   sessionCheckeredFlag?: boolean;
   playerKnowledge?: [number, number];
   lastEventMessage?: string | null;
@@ -138,8 +142,12 @@ export function createInitialRaceCars(
       d,
     ])
   );
-  const refuelingAllowed = isGmaRuleActive(career, 'REFUELING_ALLOWED');
+  const tierRegs = getTierRegulations(career, playerTeam.tier);
+  const refuelingAllowed = tierRegs.fuelRule !== 'BANNED';
+  const maxFuelLaps = getMaxFuelLapsForRule(circuit.laps, tierRegs.fuelRule);
   const startWeather = weekend.forecast[0];
+  const isDryStart =
+    startWeather !== WeatherCondition.LIGHT_RAIN && startWeather !== WeatherCondition.HEAVY_RAIN;
   const startCompound =
     startWeather === WeatherCondition.HEAVY_RAIN
       ? TireCompound.WET
@@ -153,9 +161,11 @@ export function createInitialRaceCars(
 
   const partKeys = Object.values(PartType);
   const startFuel = refuelingAllowed
-    ? Math.min(circuit.laps + 1, Math.max(6, Math.ceil(circuit.laps * 0.64)))
-    : circuit.laps + 1.2;
-  const defaultPitFuel = refuelingAllowed ? Math.max(4, Math.ceil(circuit.laps * 0.48)) : 0;
+    ? Math.min(maxFuelLaps, Math.max(4, Math.ceil(maxFuelLaps * 0.9)))
+    : circuit.laps;
+  const defaultPitFuel = refuelingAllowed
+    ? Math.max(2, Math.min(maxFuelLaps, Math.ceil(circuit.laps - startFuel + 1)))
+    : 0;
 
   return gridDrivers.map((d, idx) => {
     const drv = d!;
@@ -163,15 +173,26 @@ export function createInitialRaceCars(
     const isP = tm.id === career.playerTeamId;
     const slot = isP ? (drv.id === slot1Id ? 1 : 2) : null;
     const pos = idx + 1;
-    const comp = isP
-      ? startCompound
-      : startWeather === WeatherCondition.HEAVY_RAIN
-        ? TireCompound.WET
-        : startWeather === WeatherCondition.LIGHT_RAIN
-          ? TireCompound.INTERMEDIATE
-          : idx % 3 === 0
-            ? TireCompound.MEDIUM
-            : TireCompound.SOFT;
+
+    const qualiTireRaw = weekend.qualifyingTireByDriver?.[drv.id];
+    const qualiDryLock =
+      tierRegs.tireRule === 'TOP10_QUALI_TIRE' && isDryStart && pos <= 10
+        ? qualiTireRaw && isDryCompound(qualiTireRaw)
+          ? qualiTireRaw
+          : TireCompound.SOFT
+        : null;
+
+    const comp = qualiDryLock
+      ? qualiDryLock
+      : isP
+        ? startCompound
+        : startWeather === WeatherCondition.HEAVY_RAIN
+          ? TireCompound.WET
+          : startWeather === WeatherCondition.LIGHT_RAIN
+            ? TireCompound.INTERMEDIATE
+            : idx % 3 === 0
+              ? TireCompound.MEDIUM
+              : TireCompound.SOFT;
 
     const partHealth = {} as Record<PartType, number>;
     if (isP && slot) {
@@ -232,6 +253,13 @@ export function createInitialRaceCars(
       criticalPartWarning:
         minPart < 25 ? '⚠️ Componente critico: rientra ai box per riparare' : null,
       incidentReason: null,
+      usedDryCompounds: isDryCompound(comp) ? [comp] : [],
+      ersCharge: tierRegs.ersAllowed ? 100 : 0,
+      ersBoostActive: false,
+      outOfFuelLimp: false,
+      penaltySec: 0,
+      penaltyReason: null,
+      qualifyingStartLockedCompound: qualiDryLock,
     };
   });
 }
@@ -395,8 +423,13 @@ export function stepRaceSimulationTick(
   const isWetTrack =
     activeWeather === WeatherCondition.LIGHT_RAIN ||
     activeWeather === WeatherCondition.HEAVY_RAIN;
+  if (isWetTrack && isRaceMode) {
+    simCtx.raceHadRain = true;
+  }
 
-  const refuelingAllowed = isGmaRuleActive(career, 'REFUELING_ALLOWED', playerTeam.tier);
+  const tierRegs = getTierRegulations(career, playerTeam.tier);
+  const refuelingAllowed = tierRegs.fuelRule !== 'BANNED';
+  const maxFuelLaps = getMaxFuelLapsForRule(circuit.laps, tierRegs.fuelRule);
   const tyreWarmupBan = isGmaRuleActive(career, 'TYRE_WARMUP_BAN', playerTeam.tier);
   const pitMetrics = calculatePitStopMetrics(career);
   const chassis = getChassisProfile(career);
@@ -463,9 +496,11 @@ export function stepRaceSimulationTick(
               ? `${errorReasons[Math.floor(Math.random() * errorReasons.length)]} (+${errorPenaltySec.toFixed(1)}s)`
               : null;
 
-            const litersAdded =
-              refuelingAllowed && car.nextFuelLaps > 0 ? car.nextFuelLaps * FUEL_LITERS_PER_LAP : 0;
-            const fuelAddSec = litersAdded * 0.06;
+            const allowedAddedLaps =
+              refuelingAllowed && car.nextFuelLaps > 0
+                ? Math.max(0, Math.min(car.nextFuelLaps, maxFuelLaps - car.fuelLaps))
+                : 0;
+            const fuelAddSec = Number((allowedAddedLaps * 0.06).toFixed(2));
 
             // Mechanics automatically repair critical (<25%) parts or damaged front wing (+3.5s .. +4.5s)
             const criticalPartsCount = car.partHealth
@@ -535,10 +570,18 @@ export function stepRaceSimulationTick(
         }
         if (isRaceMode && car.pitTimerSec <= 0) {
           car.compound = car.nextCompound;
+          if (isDryCompound(car.compound)) {
+            const used = new Set(car.usedDryCompounds ?? []);
+            used.add(car.compound);
+            car.usedDryCompounds = Array.from(used);
+          }
           car.tireWear = 100;
           car.tireTemp = tyreWarmupBan ? 58 : 74;
           if (refuelingAllowed && car.nextFuelLaps > 0) {
-            car.fuelLaps = Math.min(circuit.laps + 1.5, car.fuelLaps + car.nextFuelLaps);
+            car.fuelLaps = Math.min(maxFuelLaps, Number((car.fuelLaps + car.nextFuelLaps).toFixed(2)));
+            if (car.fuelLaps > 0.05) {
+              car.outOfFuelLimp = false;
+            }
           }
           const repairHeal = car.isPlayer ? 42 + (chassis.repairability - 3) * 5 : 42;
           if (car.repairInPit && car.partHealth) {
@@ -680,16 +723,39 @@ export function stepRaceSimulationTick(
       }
     }
 
+    // ERS hybrid boost & battery regeneration
+    let ersMult = 1.0;
+    if (!tierRegs.ersAllowed) {
+      car.ersBoostActive = false;
+      car.ersCharge = 0;
+    } else if (isRaceMode) {
+      const curCharge = car.ersCharge ?? 100;
+      if (car.ersBoostActive && curCharge > 0) {
+        ersMult = 1.0095;
+        car.ersCharge = Math.max(0, curCharge - dt * 11.5);
+        if (car.ersCharge <= 0) car.ersBoostActive = false;
+      } else {
+        car.ersBoostActive = false;
+        const regenRate =
+          car.engineMode === 'RISPARMIO' ? 6.2 : car.paceMode === 'CONSERVATIVO' ? 5.0 : 3.2;
+        car.ersCharge = Math.min(100, curCharge + dt * regenRate);
+      }
+    }
+
+    const limpMult = isRaceMode && car.outOfFuelLimp ? 0.38 : 1.0;
+
     const speedFactor =
       (0.9 + carPerf * 0.00095 + drvOvr * 0.0028) *
       compoundGrip *
       wetPenalty *
       paceMult *
       engMult *
+      ersMult *
       tireDegPenalty *
       coldTirePenalty *
       partPerfPenalty *
-      scCap;
+      scCap *
+      limpMult;
 
     const cornerMult = getCornerBrakeFactor
       ? Math.max(0.45, Math.min(1.12, getCornerBrakeFactor(car.trackProgress)))
@@ -747,20 +813,24 @@ export function stepRaceSimulationTick(
       car.fuelLaps - deltaProg * getEngineFuelMult(car.engineMode) * chassisFuelMult
     );
 
-    // Immediate Out-of-Fuel DNF (only during RACE)
-    if (isRaceMode && car.fuelLaps <= 0) {
-      car.retired = true;
-      car.retireReason = 'Ritirato (Senza Carburante)';
-      car.speedKmh = 0;
-      car.currentSpeed = 0;
-      return;
+    // Out-of-Fuel Limp-Home mode (visibly slows car down instead of silent disappearance)
+    if (isRaceMode && car.fuelLaps <= 0.01) {
+      car.fuelLaps = 0;
+      car.outOfFuelLimp = true;
+      if (!car.isPlayer && refuelingAllowed && !car.pitRequested && car.lap < circuit.laps) {
+        car.pitRequested = true;
+        car.nextFuelLaps = Math.max(2, Math.min(maxFuelLaps, circuit.laps - car.lap + 1));
+      }
+    } else if (car.fuelLaps > 0.05) {
+      car.outOfFuelLimp = false;
     }
     if (!isRaceMode) {
       car.fuelLaps = Math.max(4, car.fuelLaps);
       car.tireWear = Math.max(35, car.tireWear);
+      car.outOfFuelLimp = false;
     }
 
-    // AI Pit Request logic (tires, wet mismatch, or low fuel when refueling allowed)
+    // AI Pit Request logic (tires, wet mismatch, mandatory 2 dry compounds, or low fuel when refueling allowed)
     if (isRaceMode && !car.isPlayer && !car.pitRequested && car.lap < circuit.laps - 1) {
       const wrongWetTire =
         (activeWeather === WeatherCondition.HEAVY_RAIN && car.compound !== TireCompound.WET) ||
@@ -770,17 +840,35 @@ export function stepRaceSimulationTick(
         (!isWetTrack &&
           (car.compound === TireCompound.INTERMEDIATE || car.compound === TireCompound.WET));
       const lowFuelPit = refuelingAllowed && autoAiRefuel && car.fuelLaps < 2.2;
+      const aiUsedDry = new Set((car.usedDryCompounds ?? []).filter(isDryCompound));
+      const needsMandatoryDryStop =
+        tierRegs.tireRule === 'MANDATORY_TWO_DRY' &&
+        !isWetTrack &&
+        !(simCtx.raceHadRain ?? false) &&
+        aiUsedDry.size < 2 &&
+        car.lap >= Math.max(3, Math.floor(circuit.laps * 0.65));
 
-      if (car.tireWear < 28 || wrongWetTire || lowFuelPit) {
+      if (car.tireWear < 28 || wrongWetTire || lowFuelPit || needsMandatoryDryStop) {
         car.pitRequested = true;
-        car.nextCompound =
-          activeWeather === WeatherCondition.HEAVY_RAIN
-            ? TireCompound.WET
-            : activeWeather === WeatherCondition.LIGHT_RAIN
-              ? TireCompound.INTERMEDIATE
-              : TireCompound.MEDIUM;
+        if (activeWeather === WeatherCondition.HEAVY_RAIN) {
+          car.nextCompound = TireCompound.WET;
+        } else if (activeWeather === WeatherCondition.LIGHT_RAIN) {
+          car.nextCompound = TireCompound.INTERMEDIATE;
+        } else if (tierRegs.tireRule === 'MANDATORY_TWO_DRY') {
+          const unusedDry = [TireCompound.MEDIUM, TireCompound.HARD, TireCompound.SOFT].filter(
+            (c) => !aiUsedDry.has(c)
+          );
+          car.nextCompound = unusedDry[0] ?? TireCompound.MEDIUM;
+        } else {
+          car.nextCompound =
+            car.compound === TireCompound.MEDIUM ? TireCompound.SOFT : TireCompound.MEDIUM;
+        }
         if (refuelingAllowed) {
-          car.nextFuelLaps = Math.max(2, circuit.laps - car.lap + 1);
+          const room = Math.max(0, maxFuelLaps - car.fuelLaps);
+          car.nextFuelLaps = Math.max(
+            0,
+            Math.min(room, Math.max(2, circuit.laps - car.lap + 1))
+          );
         }
       }
     }
@@ -975,7 +1063,7 @@ export function stepRaceSimulationTick(
             car.speedKmh = 0;
             car.currentSpeed = 0;
             if (simCtx.scEventsCount < 2 && simCtx.scLapsRemaining === 0 && car.lap < circuit.laps) {
-              const useVsc = Math.random() < 0.48;
+              const useVsc = tierRegs.safetyRule === 'SC_ONLY' ? false : Math.random() < 0.48;
               simCtx.scType = useVsc ? 'VSC' : 'SC';
               simCtx.scLapsRemaining = useVsc
                 ? Math.random() < 0.55

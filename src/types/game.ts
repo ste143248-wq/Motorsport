@@ -296,6 +296,64 @@ export interface MailMessage {
   resolvedChoiceLabel?: string;
 }
 
+export type FuelRule = 'BANNED' | 'TANK_80' | 'TANK_50';
+export type PointsSystem = 'TOP10_STD' | 'TOP8_CLASSIC' | 'ALL_20';
+export type GridFormat = 'CLASSIC_QUALI' | 'REVERSE_TOP10' | 'REVERSE_FULL';
+export type TireRule = 'FREE' | 'MANDATORY_TWO_DRY' | 'TOP10_QUALI_TIRE';
+export type SafetyRule = 'VSC_AND_SC' | 'SC_ONLY';
+export type SpecPartType = PartType.FRENI | PartType.SOSPENSIONI | PartType.CAMBIO;
+
+export interface TierRegulations {
+  fuelRule: FuelRule;
+  pointsSystem: PointsSystem;
+  doublePointsFinale: boolean;
+  polePositionBonus: boolean;
+  fastestLapBonus: boolean;
+  gridFormat: GridFormat;
+  tireRule: TireRule;
+  specParts: SpecPartType[];
+  specPartValues?: Partial<Record<SpecPartType, number>>; // canonical rating 0-100 scale
+  safetyRule: SafetyRule;
+  ersAllowed: boolean;
+}
+
+export type RegulationPatchKey =
+  | 'FUEL_BANNED'
+  | 'FUEL_80'
+  | 'FUEL_50'
+  | 'POINTS_TOP10_STD'
+  | 'POINTS_TOP8_CLASSIC'
+  | 'POINTS_ALL_20'
+  | 'MOD_DOUBLE_FINALE_ON'
+  | 'MOD_DOUBLE_FINALE_OFF'
+  | 'MOD_POLE_BONUS_ON'
+  | 'MOD_POLE_BONUS_OFF'
+  | 'MOD_FASTEST_LAP_ON'
+  | 'MOD_FASTEST_LAP_OFF'
+  | 'GRID_CLASSIC'
+  | 'GRID_REVERSE_TOP10'
+  | 'GRID_REVERSE_FULL'
+  | 'TIRE_FREE'
+  | 'TIRE_TWO_DRY'
+  | 'TIRE_TOP10_QUALI'
+  | 'SPEC_FRENI_ON'
+  | 'SPEC_FRENI_OFF'
+  | 'SPEC_SOSPENSIONI_ON'
+  | 'SPEC_SOSPENSIONI_OFF'
+  | 'SPEC_CAMBIO_ON'
+  | 'SPEC_CAMBIO_OFF'
+  | 'SAFETY_VSC_SC'
+  | 'SAFETY_SC_ONLY'
+  | 'ERS_ALLOWED'
+  | 'ERS_BANNED';
+
+export interface GmaAiVoteEntry {
+  teamId: string;
+  shortCode: string;
+  teamName: string;
+  leaning: 'FOR' | 'AGAINST';
+}
+
 export interface GMARule {
   id: string;
   title: string;
@@ -306,7 +364,18 @@ export interface GMARule {
   votesAgainst: number;
   playerVoted: 'FOR' | 'AGAINST' | 'ABSTAIN' | null;
   targetSeries: SeriesTier | 'ALL';
-  ruleKey?: 'FASTEST_LAP' | 'REVERSE_GRID_TOP_8' | 'DESIGN_COST_CAP' | 'REFUELING_ALLOWED' | 'DOUBLE_POINTS_FINALE' | 'TYRE_WARMUP_BAN';
+  ruleKey?:
+    | 'FASTEST_LAP'
+    | 'REVERSE_GRID_TOP_8'
+    | 'DESIGN_COST_CAP'
+    | 'REFUELING_ALLOWED'
+    | 'DOUBLE_POINTS_FINALE'
+    | 'TYRE_WARMUP_BAN';
+  regulationAction?: RegulationPatchKey;
+  aiVotes?: GmaAiVoteEntry[];
+  proposedByPlayer?: boolean;
+  effectiveTiming?: 'IMMEDIATE' | 'NEXT_SEASON';
+  scheduledRound?: number;
 }
 
 export interface CarSetup {
@@ -330,6 +399,8 @@ export interface RaceWeekendSetupState {
   driver2FeedbackText: string;
   gridOrder: string[]; // array of driver IDs (20 drivers)
   qualifyingTimes: Record<string, number>;
+  qualifyingTireByDriver?: Record<string, TireCompound>;
+  poleDriverId?: string | null;
   slot1DriverId?: string;
   slot2DriverId?: string;
   practiceReserveDriverId?: string | null;
@@ -386,6 +457,13 @@ export interface RaceCarTelemetry {
   stintLapsDone?: number;
   targetRunLaps?: number;
   finishedFlagLap?: boolean;
+  usedDryCompounds?: TireCompound[];
+  ersCharge?: number; // 0-100%
+  ersBoostActive?: boolean;
+  outOfFuelLimp?: boolean;
+  penaltySec?: number;
+  penaltyReason?: string | null;
+  qualifyingStartLockedCompound?: TireCompound | null;
 }
 
 export interface ChassisProfile {
@@ -448,6 +526,7 @@ export interface CareerState {
   availableSponsors: SponsorOffer[];
   inbox: MailMessage[];
   gmaRules: GMARule[];
+  regulationsByTier?: Record<SeriesTier, TierRegulations>;
   calendars: Record<SeriesTier, string[]>; // circuit IDs
   circuits: Circuit[];
   activeRaceWeekend: RaceWeekendSetupState | null;

@@ -8,8 +8,10 @@ import {
 } from '../data/economyConfig';
 import {
   createCentroScoutingBuilding,
+  createDefaultTierRegulations,
   createExtraScoutDrivers,
   createInitialPitCrewRoster,
+  createInitialRegulationsByTier,
   createNewCareer,
   generateSeasonalRookieDrivers,
   pickDriverRaceNumber,
@@ -24,20 +26,28 @@ import {
   Circuit,
   Driver,
   FinancialLedger,
+  FuelRule,
+  GmaAiVoteEntry,
   GMARule,
+  GridFormat,
   HQBuilding,
   LiveryConfig,
   MailMessage,
   NavSection,
   PartType,
   PitCrewMember,
+  PointsSystem,
   RaceCarTelemetry,
   RaceWeekendSetupState,
+  RegulationPatchKey,
   ScoutingMission,
   SeriesTier,
+  SpecPartType,
   SponsorOffer,
   StaffMember,
   Team,
+  TierRegulations,
+  TireCompound,
   WeatherCondition,
 } from '../types/game';
 
@@ -45,6 +55,8 @@ const STORAGE_KEY = 'apex_principal_career_v1';
 const CUSTOM_DB_KEY = 'apex_principal_custom_db_v2';
 
 export const POINTS_TABLE = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
+export const POINTS_TABLE_TOP8 = [10, 8, 6, 5, 4, 3, 2, 1];
+export const POINTS_TABLE_ALL20 = [25, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 
 export interface CustomDatabaseData {
   teams: Team[];
@@ -384,6 +396,57 @@ export function loadCareer(): CareerState | null {
       };
     }
 
+    // Backfill regulationsByTier (syncing any legacy passed GMA rules) & AI votes on active proposals
+    if (!migrated.regulationsByTier) {
+      const regMap = createInitialRegulationsByTier();
+      ([SeriesTier.WMC, SeriesTier.APSC, SeriesTier.ERS] as SeriesTier[]).forEach((tier) => {
+        const passed = migrated.gmaRules.filter(
+          (r) => r.status === 'PASSED' && (r.targetSeries === 'ALL' || r.targetSeries === tier)
+        );
+        passed.forEach((r) => {
+          if (r.ruleKey === 'FASTEST_LAP' || r.id === 'gma_1') regMap[tier].fastestLapBonus = true;
+          if (r.ruleKey === 'DOUBLE_POINTS_FINALE') regMap[tier].doublePointsFinale = true;
+          if (r.ruleKey === 'REFUELING_ALLOWED' || r.id === 'gma_4') regMap[tier].fuelRule = 'TANK_50';
+          if (r.ruleKey === 'REVERSE_GRID_TOP_8' || r.id === 'gma_2') regMap[tier].gridFormat = 'REVERSE_TOP10';
+        });
+      });
+      migrated = { ...migrated, regulationsByTier: regMap };
+    }
+    const rulesMissingAiVotes = migrated.gmaRules.some(
+      (r) => r.status === 'PROPOSED' && (!r.aiVotes || r.aiVotes.length === 0)
+    );
+    if (rulesMissingAiVotes) {
+      migrated = {
+        ...migrated,
+        gmaRules: migrated.gmaRules.map((r) => {
+          if (r.status !== 'PROPOSED' || (r.aiVotes && r.aiVotes.length > 0)) return r;
+          const targetTier = r.targetSeries === 'ALL' ? getPlayerTeam(migrated).tier : r.targetSeries;
+          const action =
+            r.regulationAction ??
+            (r.ruleKey === 'FASTEST_LAP'
+              ? 'MOD_FASTEST_LAP_ON'
+              : r.ruleKey === 'REFUELING_ALLOWED'
+                ? 'FUEL_50'
+                : r.ruleKey === 'DOUBLE_POINTS_FINALE'
+                  ? 'MOD_DOUBLE_FINALE_ON'
+                  : r.ruleKey === 'REVERSE_GRID_TOP_8'
+                    ? 'GRID_REVERSE_TOP10'
+                    : undefined);
+          const aiVotes = buildAiVotesForRule(migrated, targetTier, action);
+          return {
+            ...r,
+            regulationAction: action,
+            aiVotes,
+            votesFor:
+              aiVotes.filter((v) => v.leaning === 'FOR').length + (r.playerVoted === 'FOR' ? 1 : 0),
+            votesAgainst:
+              aiVotes.filter((v) => v.leaning === 'AGAINST').length +
+              (r.playerVoted === 'AGAINST' ? 1 : 0),
+          };
+        }),
+      };
+    }
+
     // Sync calibrated HQ upgrade costs across existing saves without resetting levels
     let hqPatched = false;
     const syncedBuildings = migrated.buildings.map((b) => {
@@ -708,21 +771,555 @@ export function isRaceWeekReady(state: CareerState): boolean {
   return state.day >= getNextRaceDay(state);
 }
 
+export function getTierRegulations(state: CareerState, tier?: SeriesTier): TierRegulations {
+  const targetTier = tier ?? getPlayerTeam(state).tier;
+  const raw = state.regulationsByTier?.[targetTier];
+  if (!raw) return createDefaultTierRegulations();
+  return {
+    ...createDefaultTierRegulations(),
+    ...raw,
+    specParts: Array.isArray(raw.specParts) ? raw.specParts : [],
+    specPartValues: raw.specPartValues ?? {},
+  };
+}
+
+export function getMaxFuelLapsForRule(totalLaps: number, fuelRule: FuelRule): number {
+  if (fuelRule === 'TANK_50') return Math.max(4, Math.floor(totalLaps * 0.5));
+  if (fuelRule === 'TANK_80') return Math.max(6, Math.floor(totalLaps * 0.8));
+  return totalLaps;
+}
+
+export function getPointsTableForSystem(pointsSystem: PointsSystem): number[] {
+  switch (pointsSystem) {
+    case 'TOP8_CLASSIC':
+      return POINTS_TABLE_TOP8;
+    case 'ALL_20':
+      return POINTS_TABLE_ALL20;
+    case 'TOP10_STD':
+    default:
+      return POINTS_TABLE;
+  }
+}
+
+export function isDryCompound(compound: TireCompound): boolean {
+  return (
+    compound === TireCompound.SOFT ||
+    compound === TireCompound.MEDIUM ||
+    compound === TireCompound.HARD
+  );
+}
+
+export function isSpecPartActive(
+  state: CareerState,
+  partType: PartType,
+  tier?: SeriesTier
+): boolean {
+  const regs = getTierRegulations(state, tier);
+  return regs.specParts.includes(partType as SpecPartType);
+}
+
+export function getFuelRuleLabel(rule: FuelRule): string {
+  switch (rule) {
+    case 'TANK_50':
+      return 'Serbatoio 50% (Refuel ON)';
+    case 'TANK_80':
+      return 'Serbatoio 80% (Refuel ON)';
+    case 'BANNED':
+    default:
+      return 'Vietato (100% Gara)';
+  }
+}
+
+export function getPointsSystemLabel(sys: PointsSystem): string {
+  switch (sys) {
+    case 'TOP8_CLASSIC':
+      return 'Top 8 (10-8-6-5-4-3-2-1)';
+    case 'ALL_20':
+      return 'Tutti 1°–20° (25→1 pt)';
+    case 'TOP10_STD':
+    default:
+      return 'Top 10 (25-18-15-12-10-8-6-4-2-1)';
+  }
+}
+
+export function getGridFormatLabel(fmt: GridFormat): string {
+  switch (fmt) {
+    case 'REVERSE_TOP10':
+      return 'Griglia Invertita Top 10';
+    case 'REVERSE_FULL':
+      return 'Griglia Invertita Completa';
+    case 'CLASSIC_QUALI':
+    default:
+      return 'Qualifica Classica';
+  }
+}
+
+export function getTireRuleLabel(rule: TierRegulations['tireRule']): string {
+  switch (rule) {
+    case 'MANDATORY_TWO_DRY':
+      return 'Obbligo 2 Mescole Dry (+20s)';
+    case 'TOP10_QUALI_TIRE':
+      return 'Top 10 con Gomme Qualifica';
+    case 'FREE':
+    default:
+      return 'Scelta Libera';
+  }
+}
+
+export function getUpcomingGmaSchedule(state: CareerState): number[] {
+  const tier = getPlayerTeam(state).tier;
+  const totalRounds = state.calendars[tier].length;
+  const vote2 = Math.max(2, Math.floor(totalRounds / 3));
+  const vote3 = Math.max(vote2 + 2, Math.floor((totalRounds * 2) / 3));
+  const list = [1, vote2 + 1, vote3 + 1, totalRounds];
+  return Array.from(new Set(list)).filter((r) => r >= state.currentRoundIndex + 1 && r <= totalRounds);
+}
+
+export function buildAiVotesForRule(
+  state: CareerState,
+  tier: SeriesTier,
+  action?: RegulationPatchKey
+): GmaAiVoteEntry[] {
+  const aiTeams = state.teams
+    .filter((t) => t.tier === tier && t.id !== state.playerTeamId)
+    .slice(0, 9);
+  const seed = (action ? action.length * 7 : 13) + state.season * 11 + state.currentRoundIndex * 5;
+  const sortedByPower = [...aiTeams].sort((a, b) => {
+    const avgA = Object.values(a.carBaseStats).reduce((s, v) => s + v, 0) / 6;
+    const avgB = Object.values(b.carBaseStats).reduce((s, v) => s + v, 0) / 6;
+    return avgB - avgA;
+  });
+  const topIds = new Set(sortedByPower.slice(0, 4).map((t) => t.id));
+
+  return aiTeams.map((tm, idx) => {
+    const isTop = topIds.has(tm.id);
+    let leaning: 'FOR' | 'AGAINST';
+    if (
+      action === 'GRID_REVERSE_TOP10' ||
+      action === 'GRID_REVERSE_FULL' ||
+      action === 'SPEC_FRENI_ON' ||
+      action === 'SPEC_SOSPENSIONI_ON' ||
+      action === 'SPEC_CAMBIO_ON' ||
+      action === 'POINTS_ALL_20'
+    ) {
+      // Midfield/backmarkers tend to favor equalizers & reverse grids; top teams oppose
+      leaning = isTop ? ((idx + seed) % 4 === 0 ? 'FOR' : 'AGAINST') : (idx + seed) % 5 === 0 ? 'AGAINST' : 'FOR';
+    } else if (action === 'MOD_POLE_BONUS_ON' || action === 'ERS_ALLOWED' || action === 'POINTS_TOP8_CLASSIC') {
+      leaning = isTop ? 'FOR' : (idx + seed) % 3 === 0 ? 'FOR' : 'AGAINST';
+    } else {
+      leaning = (idx * 3 + seed) % 2 === 0 ? 'FOR' : 'AGAINST';
+    }
+    return {
+      teamId: tm.id,
+      shortCode: tm.shortCode,
+      teamName: tm.name,
+      leaning,
+    };
+  });
+}
+
+export function applySpecPartsToTier(state: CareerState, tier: SeriesTier): void {
+  const regs = getTierRegulations(state, tier);
+  if (regs.specParts.length === 0) return;
+  const range = CATEGORY_PERF_RANGES[tier];
+  const tierTeams = state.teams.filter((t) => t.tier === tier);
+  if (tierTeams.length === 0) return;
+
+  const nextSpecValues: Partial<Record<SpecPartType, number>> = { ...(regs.specPartValues ?? {}) };
+
+  regs.specParts.forEach((pt) => {
+    let canonical = nextSpecValues[pt];
+    if (typeof canonical !== 'number' || !Number.isFinite(canonical)) {
+      const avg =
+        tierTeams.reduce((s, t) => s + (t.carBaseStats[pt] ?? range.minRating), 0) /
+        tierTeams.length;
+      canonical = Number(Math.max(range.minRating, Math.min(range.maxRating, avg)).toFixed(1));
+      nextSpecValues[pt] = canonical;
+    }
+
+    // Equalize all 10 teams in the tier
+    state.teams.forEach((tm) => {
+      if (tm.tier === tier) {
+        tm.carBaseStats[pt] = canonical!;
+      }
+    });
+
+    // If player is in this tier, equalize their CarPart inventory & cancel conflicting design job
+    const playerTeam = state.teams.find((t) => t.id === state.playerTeamId);
+    if (playerTeam && playerTeam.tier === tier) {
+      const specPerf = Math.round(canonical * 10);
+      state.parts = state.parts.map((p) =>
+        p.type === pt
+          ? {
+              ...p,
+              performance: specPerf,
+              maxPerformance: specPerf,
+              isIllegal: false,
+              illegalRisk: 0,
+              upgradeTarget: null,
+              assignedMechanics: 0,
+            }
+          : p
+      );
+      if (state.activeDesignJob && state.activeDesignJob.type === pt) {
+        state.activeDesignJob = null;
+      }
+    }
+  });
+
+  state.regulationsByTier = {
+    ...(state.regulationsByTier ?? createInitialRegulationsByTier()),
+    [tier]: {
+      ...regs,
+      specPartValues: nextSpecValues,
+    },
+  };
+}
+
+export function applyRegulationPatchToTier(
+  state: CareerState,
+  target: SeriesTier | 'ALL',
+  action: RegulationPatchKey
+): void {
+  const tiers: SeriesTier[] =
+    target === 'ALL' ? [SeriesTier.WMC, SeriesTier.APSC, SeriesTier.ERS] : [target];
+  if (!state.regulationsByTier) {
+    state.regulationsByTier = createInitialRegulationsByTier();
+  }
+
+  tiers.forEach((tier) => {
+    const regs = getTierRegulations(state, tier);
+    const nextSpecParts = new Set<SpecPartType>(regs.specParts);
+    const nextSpecValues: Partial<Record<SpecPartType, number>> = { ...(regs.specPartValues ?? {}) };
+
+    switch (action) {
+      case 'FUEL_BANNED':
+        regs.fuelRule = 'BANNED';
+        break;
+      case 'FUEL_80':
+        regs.fuelRule = 'TANK_80';
+        break;
+      case 'FUEL_50':
+        regs.fuelRule = 'TANK_50';
+        break;
+      case 'POINTS_TOP10_STD':
+        regs.pointsSystem = 'TOP10_STD';
+        break;
+      case 'POINTS_TOP8_CLASSIC':
+        regs.pointsSystem = 'TOP8_CLASSIC';
+        break;
+      case 'POINTS_ALL_20':
+        regs.pointsSystem = 'ALL_20';
+        break;
+      case 'MOD_DOUBLE_FINALE_ON':
+        regs.doublePointsFinale = true;
+        break;
+      case 'MOD_DOUBLE_FINALE_OFF':
+        regs.doublePointsFinale = false;
+        break;
+      case 'MOD_POLE_BONUS_ON':
+        regs.polePositionBonus = true;
+        break;
+      case 'MOD_POLE_BONUS_OFF':
+        regs.polePositionBonus = false;
+        break;
+      case 'MOD_FASTEST_LAP_ON':
+        regs.fastestLapBonus = true;
+        break;
+      case 'MOD_FASTEST_LAP_OFF':
+        regs.fastestLapBonus = false;
+        break;
+      case 'GRID_CLASSIC':
+        regs.gridFormat = 'CLASSIC_QUALI';
+        break;
+      case 'GRID_REVERSE_TOP10':
+        regs.gridFormat = 'REVERSE_TOP10';
+        break;
+      case 'GRID_REVERSE_FULL':
+        regs.gridFormat = 'REVERSE_FULL';
+        break;
+      case 'TIRE_FREE':
+        regs.tireRule = 'FREE';
+        break;
+      case 'TIRE_TWO_DRY':
+        regs.tireRule = 'MANDATORY_TWO_DRY';
+        break;
+      case 'TIRE_TOP10_QUALI':
+        regs.tireRule = 'TOP10_QUALI_TIRE';
+        break;
+      case 'SPEC_FRENI_ON':
+        nextSpecParts.add(PartType.FRENI);
+        delete nextSpecValues[PartType.FRENI];
+        break;
+      case 'SPEC_FRENI_OFF':
+        nextSpecParts.delete(PartType.FRENI);
+        delete nextSpecValues[PartType.FRENI];
+        break;
+      case 'SPEC_SOSPENSIONI_ON':
+        nextSpecParts.add(PartType.SOSPENSIONI);
+        delete nextSpecValues[PartType.SOSPENSIONI];
+        break;
+      case 'SPEC_SOSPENSIONI_OFF':
+        nextSpecParts.delete(PartType.SOSPENSIONI);
+        delete nextSpecValues[PartType.SOSPENSIONI];
+        break;
+      case 'SPEC_CAMBIO_ON':
+        nextSpecParts.add(PartType.CAMBIO);
+        delete nextSpecValues[PartType.CAMBIO];
+        break;
+      case 'SPEC_CAMBIO_OFF':
+        nextSpecParts.delete(PartType.CAMBIO);
+        delete nextSpecValues[PartType.CAMBIO];
+        break;
+      case 'SAFETY_VSC_SC':
+        regs.safetyRule = 'VSC_AND_SC';
+        break;
+      case 'SAFETY_SC_ONLY':
+        regs.safetyRule = 'SC_ONLY';
+        break;
+      case 'ERS_ALLOWED':
+        regs.ersAllowed = true;
+        break;
+      case 'ERS_BANNED':
+        regs.ersAllowed = false;
+        break;
+    }
+
+    regs.specParts = Array.from(nextSpecParts);
+    regs.specPartValues = nextSpecValues;
+    state.regulationsByTier![tier] = regs;
+
+    if (regs.specParts.length > 0) {
+      applySpecPartsToTier(state, tier);
+    }
+  });
+}
+
+export function describeRegulationActionEffect(action?: RegulationPatchKey): string {
+  switch (action) {
+    case 'FUEL_BANNED':
+      return 'Slider carburante al 100% e rifornimento ai box disabilitato.';
+    case 'FUEL_80':
+      return 'Serbatoio massimo tagliato all’80% dei giri GP e rifornimento ai box attivo (+0.06s/giro).';
+    case 'FUEL_50':
+      return 'Serbatoio massimo dimezzato al 50% dei giri GP e rifornimento ai box attivo (+0.06s/giro).';
+    case 'POINTS_TOP10_STD':
+      return 'Nuova scala punti: Top 10 (25-18-15-12-10-8-6-4-2-1).';
+    case 'POINTS_TOP8_CLASSIC':
+      return 'Nuova scala punti: Top 8 Classico (10-8-6-5-4-3-2-1).';
+    case 'POINTS_ALL_20':
+      return 'Nuova scala punti: Tutti a Punti (dal 1° al 20°, da 25 pt a 1 pt).';
+    case 'MOD_DOUBLE_FINALE_ON':
+      return 'I punti base dell’ultima gara di stagione sono ora raddoppiati.';
+    case 'MOD_DOUBLE_FINALE_OFF':
+      return 'Ultima gara di stagione riportata a punteggio standard.';
+    case 'MOD_POLE_BONUS_ON':
+      return 'Bonus +2 pt attivo per il pilota in Pole Position.';
+    case 'MOD_POLE_BONUS_OFF':
+      return 'Bonus +2 pt Pole Position rimosso.';
+    case 'MOD_FASTEST_LAP_ON':
+      return 'Bonus +1 pt attivo per il giro più veloce (in Top 10).';
+    case 'MOD_FASTEST_LAP_OFF':
+      return 'Bonus +1 pt Giro Veloce rimosso.';
+    case 'GRID_CLASSIC':
+      return 'Schieramento determinato da qualifica classica Q1/Q2/Q3.';
+    case 'GRID_REVERSE_TOP10':
+      return 'Qualifica saltata: i primi 10 della classifica campionato partono invertiti.';
+    case 'GRID_REVERSE_FULL':
+      return 'Qualifica saltata: tutti e 20 i piloti schierati in ordine inverso rispetto alla classifica.';
+    case 'TIRE_FREE':
+      return 'Nessun vincolo regolamentare sulle mescole di gara.';
+    case 'TIRE_TWO_DRY':
+      return 'In gara asciutta obbligo di almeno 2 mescole dry diverse (+20s penalità se violato).';
+    case 'TIRE_TOP10_QUALI':
+      return 'I Top 10 partono obbligatoriamente con la mescola usata in qualifica.';
+    case 'SPEC_FRENI_ON':
+      return 'Freni resi monomarca: tutte le 10 scuderie livellate e progettazione Freni bloccata.';
+    case 'SPEC_FRENI_OFF':
+      return 'Sviluppo e progettazione Freni nuovamente liberi.';
+    case 'SPEC_SOSPENSIONI_ON':
+      return 'Sospensioni rese monomarca: tutte le 10 scuderie livellate e sviluppo bloccato.';
+    case 'SPEC_SOSPENSIONI_OFF':
+      return 'Sviluppo e progettazione Sospensioni nuovamente liberi.';
+    case 'SPEC_CAMBIO_ON':
+      return 'Cambio reso monomarca: tutte le 10 scuderie livellate e sviluppo bloccato.';
+    case 'SPEC_CAMBIO_OFF':
+      return 'Sviluppo e progettazione Cambio nuovamente liberi.';
+    case 'SAFETY_VSC_SC':
+      return 'Virtual Safety Car e Safety Car reale entrambe abilitate.';
+    case 'SAFETY_SC_ONLY':
+      return 'Virtual Safety Car disattivata: ammessa solo la Safety Car reale.';
+    case 'ERS_ALLOWED':
+      return 'Boost Elettrico ERS abilitato per tutti i piloti in gara.';
+    case 'ERS_BANNED':
+      return 'Sistema ibrido ERS vietato: pulsante Boost disabilitato in gara.';
+    default:
+      return 'Regola applicata al campionato.';
+  }
+}
+
+export function computeChampionshipReverseGrid(
+  state: CareerState,
+  tier: SeriesTier,
+  driverIds: string[],
+  format: GridFormat
+): string[] {
+  if (format === 'CLASSIC_QUALI') return driverIds;
+  const drvMap = new Map(state.drivers.map((d) => [d.id, d]));
+  const standings = [...driverIds].sort((a, b) => {
+    const da = drvMap.get(a);
+    const db = drvMap.get(b);
+    const ptsDiff = (db?.seasonPoints ?? 0) - (da?.seasonPoints ?? 0);
+    if (ptsDiff !== 0) return ptsDiff;
+    const winsDiff = (db?.careerWins ?? 0) - (da?.careerWins ?? 0);
+    if (winsDiff !== 0) return winsDiff;
+    return (db ? getDriverOverall(db) : 0) - (da ? getDriverOverall(da) : 0);
+  });
+
+  if (format === 'REVERSE_TOP10') {
+    const k = Math.min(10, standings.length);
+    return [...standings.slice(0, k).reverse(), ...standings.slice(k)];
+  }
+  if (format === 'REVERSE_FULL') {
+    return [...standings].reverse();
+  }
+  void tier;
+  return standings;
+}
+
+export interface RacePointsBreakdownEntry {
+  driverId: string;
+  finalPos: number;
+  basePts: number;
+  multiplier: number;
+  poleBonus: number;
+  flBonus: number;
+  totalPts: number;
+  penaltySec: number;
+  penaltyReason: string | null;
+  isFastestLap: boolean;
+  isPole: boolean;
+  usedDryCount: number;
+}
+
+export function calculateRacePointsBreakdown(
+  results: RaceCarTelemetry[],
+  regs: TierRegulations,
+  isSeasonFinale: boolean,
+  poleDriverId?: string | null,
+  hadRain?: boolean
+): {
+  ordered: RaceCarTelemetry[];
+  breakdownByDriver: Record<string, RacePointsBreakdownEntry>;
+  fastestDriverId: string | null;
+  pointsTable: number[];
+  multiplier: number;
+} {
+  const dryRace = !hadRain;
+  const withPenalties = results.map((rawCar) => {
+    const car = { ...rawCar };
+    const dryUsed = new Set(
+      (car.usedDryCompounds ?? (isDryCompound(car.compound) ? [car.compound] : [])).filter(
+        isDryCompound
+      )
+    );
+    let penaltySec = car.penaltySec ?? 0;
+    let penaltyReason = car.penaltyReason ?? null;
+
+    if (
+      regs.tireRule === 'MANDATORY_TWO_DRY' &&
+      dryRace &&
+      !car.retired &&
+      dryUsed.size < 2
+    ) {
+      if (!penaltyReason || !penaltyReason.includes('2 mescole')) {
+        penaltySec += 20;
+        penaltyReason = 'Penalità +20s (meno di 2 mescole dry)';
+      }
+    }
+
+    car.penaltySec = penaltySec;
+    car.penaltyReason = penaltyReason;
+    return { car, dryCount: dryUsed.size };
+  });
+
+  // Sort finished cars by total race time including penalties; keep original position as tie-breaker
+  withPenalties.sort((a, b) => {
+    if (a.car.retired && !b.car.retired) return 1;
+    if (!a.car.retired && b.car.retired) return -1;
+    if (a.car.retired && b.car.retired) return a.car.position - b.car.position;
+    if (a.car.lap !== b.car.lap) return b.car.lap - a.car.lap;
+    const tA = (a.car.totalTimeSec || 0) + (a.car.penaltySec || 0);
+    const tB = (b.car.totalTimeSec || 0) + (b.car.penaltySec || 0);
+    if (Math.abs(tA - tB) > 0.001) return tA - tB;
+    return a.car.position - b.car.position;
+  });
+
+  const ordered = withPenalties.map((w, idx) => ({
+    ...w.car,
+    position: idx + 1,
+  }));
+
+  let fastestDriverId: string | null = null;
+  let bestLap = 99999;
+  ordered.forEach((c) => {
+    if (!c.retired && c.bestLapSec > 0 && c.bestLapSec < bestLap) {
+      bestLap = c.bestLapSec;
+      fastestDriverId = c.driverId;
+    }
+  });
+
+  const pointsTable = getPointsTableForSystem(regs.pointsSystem);
+  const multiplier = isSeasonFinale && regs.doublePointsFinale ? 2 : 1;
+  const breakdownByDriver: Record<string, RacePointsBreakdownEntry> = {};
+
+  withPenalties.forEach((entry, idx) => {
+    const car = ordered[idx];
+    const finalPos = idx + 1;
+    const basePts = !car.retired && finalPos <= pointsTable.length ? pointsTable[finalPos - 1] : 0;
+    const isPole = Boolean(poleDriverId && car.driverId === poleDriverId && regs.gridFormat === 'CLASSIC_QUALI');
+    const poleBonus = regs.polePositionBonus && isPole ? 2 : 0;
+    const isFastestLap = Boolean(fastestDriverId && car.driverId === fastestDriverId);
+    const flBonus =
+      regs.fastestLapBonus && isFastestLap && !car.retired && finalPos <= 10 ? 1 : 0;
+    const totalPts = basePts * multiplier + poleBonus + flBonus;
+
+    breakdownByDriver[car.driverId] = {
+      driverId: car.driverId,
+      finalPos,
+      basePts,
+      multiplier,
+      poleBonus,
+      flBonus,
+      totalPts,
+      penaltySec: car.penaltySec ?? 0,
+      penaltyReason: car.penaltyReason ?? null,
+      isFastestLap,
+      isPole,
+      usedDryCount: entry.dryCount,
+    };
+  });
+
+  return { ordered, breakdownByDriver, fastestDriverId, pointsTable, multiplier };
+}
+
 export function isGmaRuleActive(
   state: CareerState,
   ruleKey: NonNullable<GMARule['ruleKey']>,
   tier?: SeriesTier
 ): boolean {
   const targetTier = tier ?? getPlayerTeam(state).tier;
+  const regs = getTierRegulations(state, targetTier);
+  if (ruleKey === 'FASTEST_LAP') return regs.fastestLapBonus;
+  if (ruleKey === 'DOUBLE_POINTS_FINALE') return regs.doublePointsFinale;
+  if (ruleKey === 'REFUELING_ALLOWED') return regs.fuelRule !== 'BANNED';
+  if (ruleKey === 'REVERSE_GRID_TOP_8') return regs.gridFormat !== 'CLASSIC_QUALI';
   return state.gmaRules.some(
     (r) =>
       r.status === 'PASSED' &&
       (r.targetSeries === 'ALL' || r.targetSeries === targetTier) &&
       (r.ruleKey === ruleKey ||
-        (ruleKey === 'FASTEST_LAP' && r.id === 'gma_1') ||
-        (ruleKey === 'REVERSE_GRID_TOP_8' && r.id === 'gma_2') ||
-        (ruleKey === 'DESIGN_COST_CAP' && r.id === 'gma_3') ||
-        (ruleKey === 'REFUELING_ALLOWED' && r.id === 'gma_4'))
+        (ruleKey === 'DESIGN_COST_CAP' && r.id === 'gma_3'))
   );
 }
 
@@ -1482,9 +2079,12 @@ export function simulateQualifyingGrid(state: CareerState, weekend: RaceWeekendS
     .sort((a, b) => (times[a.id] ?? 999) - (times[b.id] ?? 999))
     .map((d) => d.id);
 
-  // Apply GMA Reverse Grid Top 8 if passed for this series
-  if (isGmaRuleActive(state, 'REVERSE_GRID_TOP_8', team.tier) && sortedIds.length >= 8) {
-    sortedIds = [...sortedIds.slice(0, 8).reverse(), ...sortedIds.slice(8)];
+  const tierRegs = getTierRegulations(state, team.tier);
+  const poleDriverId = sortedIds[0] ?? null;
+
+  // Apply GMA Starting Grid Format from current championship standings
+  if (tierRegs.gridFormat === 'REVERSE_TOP10' || tierRegs.gridFormat === 'REVERSE_FULL') {
+    sortedIds = computeChampionshipReverseGrid(state, team.tier, sortedIds, tierRegs.gridFormat);
   }
 
   return {
@@ -1492,6 +2092,7 @@ export function simulateQualifyingGrid(state: CareerState, weekend: RaceWeekendS
     qualifyingDone: true,
     gridOrder: sortedIds,
     qualifyingTimes: times,
+    poleDriverId: tierRegs.gridFormat === 'CLASSIC_QUALI' ? poleDriverId : null,
   };
 }
 
@@ -1526,11 +2127,13 @@ function growDriverTowardPotential(driver: Driver, steps: number): number {
 export function applyPostRaceResults(
   state: CareerState,
   finalResults: RaceCarTelemetry[],
-  practiceReserveDriverId?: string | null
+  practiceReserveDriverId?: string | null,
+  meta?: { poleDriverId?: string | null; hadRain?: boolean }
 ): CareerState {
   const next = structuredClone(state) as CareerState;
   const playerTeam = getPlayerTeam(next);
   const circuit = getCurrentCircuit(next);
+  const playerTierRegs = getTierRegulations(next, playerTeam.tier);
 
   // Scrutineering check for illegal parts on player car
   let illegalPenaltyApplied = false;
@@ -1551,14 +2154,35 @@ export function applyPostRaceResults(
     }
   }
 
-  const sortedResults = [...finalResults].sort((a, b) => {
-    if (a.retired && !b.retired) return 1;
-    if (!a.retired && b.retired) return -1;
-    return a.position - b.position;
-  });
+  const hadRain =
+    meta?.hadRain ??
+    Boolean(
+      next.activeRaceWeekend?.forecast.some(
+        (w) => w === WeatherCondition.LIGHT_RAIN || w === WeatherCondition.HEAVY_RAIN
+      )
+    );
+  const poleDriverId =
+    meta?.poleDriverId !== undefined
+      ? meta.poleDriverId
+      : next.activeRaceWeekend?.poleDriverId ??
+        (playerTierRegs.gridFormat === 'CLASSIC_QUALI'
+          ? next.activeRaceWeekend?.gridOrder[0] ?? null
+          : null);
+
+  const seasonCalendarLen = next.calendars[playerTeam.tier].length;
+  const isSeasonFinale = next.currentRoundIndex + 1 >= seasonCalendarLen;
+
+  // Apply real GMA points formula, modifiers & mandatory 2-dry-compound +20s penalty
+  const initialBreakdown = calculateRacePointsBreakdown(
+    finalResults,
+    playerTierRegs,
+    isSeasonFinale,
+    poleDriverId,
+    hadRain
+  );
+  const sortedResults = initialBreakdown.ordered;
 
   if (illegalPenaltyApplied) {
-    // Swap player cars down 4 spots
     sortedResults.forEach((car, i) => {
       if (car.isPlayer && !car.retired) {
         car.position = Math.min(20, car.position + 4);
@@ -1566,23 +2190,23 @@ export function applyPostRaceResults(
         car.position = i + 1;
       }
     });
-    sortedResults.sort((a, b) => a.position - b.position);
+    sortedResults.sort((a, b) => {
+      if (a.retired && !b.retired) return 1;
+      if (!a.retired && b.retired) return -1;
+      return a.position - b.position;
+    });
   }
 
-  // Fastest lap & double points finale GMA rules
-  const fastestRule = isGmaRuleActive(next, 'FASTEST_LAP', playerTeam.tier);
-  const seasonCalendarLen = next.calendars[playerTeam.tier].length;
-  const isSeasonFinale = next.currentRoundIndex + 1 >= seasonCalendarLen;
-  const pointsMult = isSeasonFinale && isGmaRuleActive(next, 'DOUBLE_POINTS_FINALE', playerTeam.tier) ? 2 : 1;
-
-  let fastestDriverId: string | null = null;
-  let bestLap = 9999;
-  sortedResults.forEach((c) => {
-    if (!c.retired && c.bestLapSec > 0 && c.bestLapSec < bestLap) {
-      bestLap = c.bestLapSec;
-      fastestDriverId = c.driverId;
-    }
-  });
+  const finalBreakdown = calculateRacePointsBreakdown(
+    sortedResults,
+    playerTierRegs,
+    isSeasonFinale,
+    poleDriverId,
+    hadRain
+  );
+  const penalizedTireDrivers = sortedResults.filter(
+    (c) => (c.penaltyReason ?? '').includes('2 mescole')
+  );
 
   // Award points to Player Tier
   let p1Pos = 20;
@@ -1594,11 +2218,10 @@ export function applyPostRaceResults(
   let p1Name = 'Pilota 1';
   let p2Name = 'Pilota 2';
 
-  sortedResults.forEach((car, idx) => {
+  finalBreakdown.ordered.forEach((car, idx) => {
     const pos = idx + 1;
-    const basePts = !car.retired && pos <= 10 ? POINTS_TABLE[pos - 1] : 0;
-    const flBonus = fastestRule && car.driverId === fastestDriverId && !car.retired && pos <= 10 ? 1 : 0;
-    const pts = basePts * pointsMult + flBonus;
+    const entry = finalBreakdown.breakdownByDriver[car.driverId];
+    const pts = entry ? entry.totalPts : 0;
 
     const drv = next.drivers.find((d) => d.id === car.driverId);
     const tm = next.teams.find((t) => t.id === car.teamId);
@@ -1627,18 +2250,19 @@ export function applyPostRaceResults(
     }
   });
 
-  // Simulate AI races for the OTHER 2 tiers so all 3 championships progress naturally
+  // Simulate AI races for the OTHER 2 tiers using each tier's active GMA points regulations
   const otherTiers = ([SeriesTier.WMC, SeriesTier.APSC, SeriesTier.ERS] as SeriesTier[]).filter(
     (t) => t !== playerTeam.tier
   );
   otherTiers.forEach((tier) => {
+    const tierRegs = getTierRegulations(next, tier);
     const tierTeams = next.teams.filter((t) => t.tier === tier);
     const tierDrivers = next.drivers.filter(
       (d) => (d.role === 'STARTER_1' || d.role === 'STARTER_2') && tierTeams.some((t) => t.id === d.teamId)
     );
+    const tierPointsTable = getPointsTableForSystem(tierRegs.pointsSystem);
     const otherFinaleMult =
-      next.currentRoundIndex + 1 >= next.calendars[tier].length &&
-      isGmaRuleActive(next, 'DOUBLE_POINTS_FINALE', tier)
+      next.currentRoundIndex + 1 >= next.calendars[tier].length && tierRegs.doublePointsFinale
         ? 2
         : 1;
     const scored = tierDrivers
@@ -1650,8 +2274,20 @@ export function applyPostRaceResults(
       })
       .sort((a, b) => b.score - a.score);
 
+    const poleIdx =
+      tierRegs.polePositionBonus && tierRegs.gridFormat === 'CLASSIC_QUALI' && scored.length > 0
+        ? Math.floor(Math.random() * Math.min(4, scored.length))
+        : -1;
+    const flIdx =
+      tierRegs.fastestLapBonus && scored.length > 0
+        ? Math.floor(Math.random() * Math.min(10, scored.length))
+        : -1;
+
     scored.forEach((entry, idx) => {
-      const pts = (idx < 10 ? POINTS_TABLE[idx] : 0) * otherFinaleMult;
+      const base = idx < tierPointsTable.length ? tierPointsTable[idx] : 0;
+      const poleBonus = idx === poleIdx ? 2 : 0;
+      const flBonus = idx === flIdx ? 1 : 0;
+      const pts = base * otherFinaleMult + poleBonus + flBonus;
       entry.driver.seasonPoints += pts;
       entry.team.seasonPoints += pts;
     });
@@ -1693,7 +2329,15 @@ export function applyPostRaceResults(
     const capDamping = headroom < 3 ? Math.max(0.25, headroom / 3) : 1.0;
 
     const upgradedStats = { ...tm.carBaseStats };
+    const tmRegs = getTierRegulations(next, tm.tier);
     partKeys.forEach((pt) => {
+      if (tmRegs.specParts.includes(pt as SpecPartType)) {
+        const specVal = tmRegs.specPartValues?.[pt as SpecPartType];
+        if (typeof specVal === 'number') {
+          upgradedStats[pt] = specVal;
+        }
+        return;
+      }
       const partVar = 0.8 + Math.random() * 0.4;
       const curVal = upgradedStats[pt] ?? range.minRating;
       const gain = waveBaseGain * capDamping * partVar;
@@ -1926,6 +2570,23 @@ export function applyPostRaceResults(
     totalExpenses,
   };
 
+  if (penalizedTireDrivers.length > 0) {
+    next.inbox.unshift({
+      id: `mail_tirepen_${Date.now()}`,
+      from: 'Commissari FIA / GMA',
+      role: 'Regolamento Gomme',
+      category: 'GMA',
+      subject: `Penalità Gomme +20s a ${circuit.name} (${penalizedTireDrivers.length} pilot${penalizedTireDrivers.length === 1 ? 'a' : 'i'})`,
+      body: `La regola "Obbligo 2 Mescole Dry" ha comportato +20s di penalità post-gara per: ${penalizedTireDrivers
+        .map((d) => `${d.driverName} (${d.teamShortCode})`)
+        .join(', ')}.`,
+      day: next.day,
+      read: false,
+      actionLabel: 'Apri Classifiche',
+      actionSection: NavSection.STANDINGS,
+    });
+  }
+
   if (illegalPenaltyApplied) {
     next.inbox.unshift({
       id: `mail_illegal_${Date.now()}`,
@@ -2096,6 +2757,11 @@ export function applyPostRaceResults(
     next.parts = newSeasonParts;
     next.activeDesignJob = null;
 
+    // Re-enforce any active GMA monomarca/spec parts after season rollover
+    ([SeriesTier.WMC, SeriesTier.APSC, SeriesTier.ERS] as SeriesTier[]).forEach((tier) => {
+      applySpecPartsToTier(next, tier);
+    });
+
     // Fast Young Talent Development after each GP (Races + Free Practice Reserve + AI youth)
     next.drivers.forEach((d) => {
       if (d.emergencySubstitute) return;
@@ -2216,33 +2882,66 @@ export function applyPostRaceResults(
       relegated: relegatedIds.has(next.playerTeamId),
     };
 
-    // Resolve any open GMA proposal and generate ONLY 1 new GMA proposal for the upcoming season!
+    // Resolve any open GMA proposal, apply real regulation changes & generate 1 new seasonal proposal
+    const openEndProposals = next.gmaRules.filter((r) => r.status === 'PROPOSED');
     const resolvedRules = next.gmaRules.map((r) => {
       if (r.status !== 'PROPOSED') return r;
       const passed = r.votesFor > r.votesAgainst;
+      if (passed && r.regulationAction) {
+        applyRegulationPatchToTier(next, r.targetSeries, r.regulationAction);
+      }
       return { ...r, status: passed ? ('PASSED' as const) : ('REJECTED' as const) };
     });
 
-    const activePassedByKey = new Map<string, GMARule>();
-    resolvedRules
-      .filter((r) => r.status === 'PASSED' && r.ruleKey)
-      .forEach((r) => activePassedByKey.set(r.ruleKey!, r));
+    openEndProposals.forEach((op) => {
+      const passed = op.votesFor > op.votesAgainst;
+      const aiSummary = (op.aiVotes ?? [])
+        .map((v) => `${v.shortCode}: ${v.leaning === 'FOR' ? 'Sì' : 'No'}`)
+        .join(' · ');
+      const playerVoteLabel =
+        op.playerVoted === 'FOR'
+          ? 'A Favore'
+          : op.playerVoted === 'AGAINST'
+            ? 'Contro'
+            : 'Astenuto';
+      next.inbox.unshift({
+        id: `mail_gma_res_${op.id}_${Date.now()}`,
+        from: 'Segreteria GMA',
+        role: 'Esito Assemblea',
+        category: 'GMA',
+        subject: `Esito Voto GMA (${op.targetSeries}): ${op.title} — ${passed ? 'APPROVATA' : 'RESPINTA'}`,
+        body: `Scrutinio concluso (${op.votesFor} Sì / ${op.votesAgainst} No · Tuo voto: ${playerVoteLabel}).${
+          aiSummary ? `\nVoti scuderie AI: ${aiSummary}.` : ''
+        }\nEsito: ${
+          passed
+            ? describeRegulationActionEffect(op.regulationAction)
+            : 'Regola respinta, rimane invariato il regolamento vigente.'
+        }`,
+        day: 1,
+        read: false,
+        actionLabel: 'Apri Regolamenti GMA',
+        actionSection: NavSection.GMA,
+      });
+    });
 
-    const inactiveTemplates = SEASONAL_GMA_TEMPLATES.filter(
-      (tmpl) => !tmpl.ruleKey || !activePassedByKey.has(tmpl.ruleKey)
-    );
-    const pool = inactiveTemplates.length > 0 ? inactiveTemplates : SEASONAL_GMA_TEMPLATES;
+    const targetTierForSeason = next.teams[pTeamIdx].tier;
+    const pool = SEASONAL_GMA_TEMPLATES;
     const pickedTmpl = pool[next.season % pool.length];
+    const aiVotes = buildAiVotesForRule(next, targetTierForSeason, pickedTmpl.regulationAction);
     const freshProposal: GMARule = {
       id: `gma_s${next.season}_1`,
       ...pickedTmpl,
-      targetSeries: 'ALL',
+      targetSeries: targetTierForSeason,
       status: 'PROPOSED',
-      votesFor: 3 + (next.season % 3),
-      votesAgainst: 3 + ((next.season + 1) % 2),
+      aiVotes,
+      votesFor: aiVotes.filter((v) => v.leaning === 'FOR').length,
+      votesAgainst: aiVotes.filter((v) => v.leaning === 'AGAINST').length,
       playerVoted: null,
+      effectiveTiming: 'IMMEDIATE',
+      scheduledRound: 1,
     };
-    next.gmaRules = [...Array.from(activePassedByKey.values()), freshProposal];
+    const historyRules = resolvedRules.filter((r) => r.status !== 'PROPOSED').slice(-18);
+    next.gmaRules = [...historyRules, freshProposal];
 
     next.inbox.unshift({
       id: `mail_gma_s${next.season}_1`,
@@ -2250,7 +2949,7 @@ export function applyPostRaceResults(
       role: 'Commissione Regolamenti',
       category: 'GMA',
       subject: `Assemblea GMA Stagione ${next.season}: ${freshProposal.title}`,
-      body: `È aperta una nuova votazione GMA su "${freshProposal.title}". Hai 1 punto voto disponibile: esprimi la tua preferenza nell'Assemblea GMA prima della prima gara.`,
+      body: `È aperta la votazione GMA per ${targetTierForSeason} su "${freshProposal.title}". Hai ${next.teams[pTeamIdx].gmaVotePoints} punto influenza/voto disponibile: esprimi la tua scelta nell'Assemblea GMA prima della prima gara.`,
       day: 1,
       read: false,
       requiresAction: true,
@@ -2316,25 +3015,43 @@ export function applyPostRaceResults(
       }
     });
 
-    // Mid-season: resolve any active GMA vote after the race weekend
+    // Mid-season: resolve any active GMA vote after the race weekend & apply real rule effect
     const openProposal = next.gmaRules.find((r) => r.status === 'PROPOSED');
     if (openProposal) {
       const passed = openProposal.votesFor > openProposal.votesAgainst;
+      if (passed && openProposal.regulationAction) {
+        applyRegulationPatchToTier(next, openProposal.targetSeries, openProposal.regulationAction);
+      }
       next.gmaRules = next.gmaRules.map((r) =>
         r.id === openProposal.id
           ? { ...r, status: passed ? ('PASSED' as const) : ('REJECTED' as const) }
           : r
       );
+      const aiSummary = (openProposal.aiVotes ?? [])
+        .map((v) => `${v.shortCode}: ${v.leaning === 'FOR' ? 'Sì' : 'No'}`)
+        .join(' · ');
+      const playerVoteLabel =
+        openProposal.playerVoted === 'FOR'
+          ? 'A Favore'
+          : openProposal.playerVoted === 'AGAINST'
+            ? 'Contro'
+            : 'Astenuto';
       next.inbox.unshift({
         id: `mail_gma_res_${openProposal.id}_${Date.now()}`,
         from: 'Segreteria GMA',
         role: 'Esito Assemblea',
         category: 'GMA',
-        subject: `Esito Voto GMA: ${openProposal.title} ${passed ? 'Approvata' : 'Respinta'}`,
-        body: `L'Assemblea GMA ha scrutinato i voti (${openProposal.votesFor} a favore, ${openProposal.votesAgainst} contro): la regola "${openProposal.title}" è stata ${passed ? 'approvata ed entra nel Regolamento in Vigore' : 'respinta'}.`,
+        subject: `Esito Voto GMA (${openProposal.targetSeries}): ${openProposal.title} — ${passed ? 'APPROVATA' : 'RESPINTA'}`,
+        body: `L'Assemblea GMA ha scrutinato i voti (${openProposal.votesFor} Sì / ${openProposal.votesAgainst} No · Tuo voto: ${playerVoteLabel}).${
+          aiSummary ? `\nOrientamento AI: ${aiSummary}.` : ''
+        }\nEffetto: ${
+          passed
+            ? describeRegulationActionEffect(openProposal.regulationAction)
+            : 'La proposta è stata respinta: il regolamento resta invariato.'
+        }`,
         day: next.day,
         read: false,
-        actionLabel: 'Apri Assemblea GMA',
+        actionLabel: 'Apri Regolamenti GMA',
         actionSection: NavSection.GMA,
       });
     }
@@ -2346,37 +3063,38 @@ export function applyPostRaceResults(
     const vote3Round = Math.max(vote2Round + 2, Math.floor((seasonCalendarLen * 2) / 3));
     const hasOpenVote = next.gmaRules.some((r) => r.status === 'PROPOSED');
     if (!hasOpenVote && (next.currentRoundIndex === vote2Round || next.currentRoundIndex === vote3Round)) {
-      const activeKeys = new Set(
-        next.gmaRules.filter((r) => r.status === 'PASSED' && r.ruleKey).map((r) => r.ruleKey!)
+      const targetTier = next.teams[pTeamIdx].tier;
+      const alreadyProposedActions = new Set(
+        next.gmaRules.map((r) => r.regulationAction).filter(Boolean)
       );
-      const alreadyProposedIds = new Set(next.gmaRules.map((r) => r.ruleKey).filter(Boolean));
       const candidates = SEASONAL_GMA_TEMPLATES.filter(
-        (tmpl) => !tmpl.ruleKey || (!activeKeys.has(tmpl.ruleKey) && !alreadyProposedIds.has(tmpl.ruleKey))
+        (tmpl) => !tmpl.regulationAction || !alreadyProposedActions.has(tmpl.regulationAction)
       );
-      const fallback = SEASONAL_GMA_TEMPLATES.filter(
-        (tmpl) => !tmpl.ruleKey || !activeKeys.has(tmpl.ruleKey)
-      );
-      const pool = candidates.length > 0 ? candidates : fallback.length > 0 ? fallback : SEASONAL_GMA_TEMPLATES;
+      const pool = candidates.length > 0 ? candidates : SEASONAL_GMA_TEMPLATES;
       const tmpl = pool[(next.season + next.currentRoundIndex) % pool.length];
+      const aiVotes = buildAiVotesForRule(next, targetTier, tmpl.regulationAction);
       const newProposal: GMARule = {
         id: `gma_s${next.season}_r${next.currentRoundIndex + 1}_${Date.now()}`,
         ...tmpl,
-        targetSeries: 'ALL',
+        targetSeries: targetTier,
         status: 'PROPOSED',
-        votesFor: 3,
-        votesAgainst: 3,
+        aiVotes,
+        votesFor: aiVotes.filter((v) => v.leaning === 'FOR').length,
+        votesAgainst: aiVotes.filter((v) => v.leaning === 'AGAINST').length,
         playerVoted: null,
+        effectiveTiming: 'IMMEDIATE',
+        scheduledRound: next.currentRoundIndex + 1,
       };
       next.gmaRules = [...next.gmaRules, newProposal];
-      next.teams[pTeamIdx].gmaVotePoints = Math.max(1, next.teams[pTeamIdx].gmaVotePoints);
+      next.teams[pTeamIdx].gmaVotePoints = Math.max(1, next.teams[pTeamIdx].gmaVotePoints + 1);
 
       next.inbox.unshift({
         id: `mail_gma_call_s${next.season}_r${next.currentRoundIndex + 1}`,
         from: 'Segreteria GMA',
         role: 'Commissione Regolamenti',
         category: 'GMA',
-        subject: `Convocazione GMA: ${newProposal.title}`,
-        body: `La Commissione Regolamenti ha aperto una nuova votazione su "${newProposal.title}". Hai ${next.teams[pTeamIdx].gmaVotePoints} punto voto disponibile: esprimi la tua scelta nell'Assemblea GMA.`,
+        subject: `Convocazione GMA (${targetTier}): ${newProposal.title}`,
+        body: `La Commissione Regolamenti ha aperto una nuova votazione su "${newProposal.title}". Hai ${next.teams[pTeamIdx].gmaVotePoints} punti influenza/voto disponibili: esprimi la tua scelta nell'Assemblea GMA.`,
         day: next.day,
         read: false,
         requiresAction: true,
@@ -2701,24 +3419,33 @@ export function resolveMailAction(
   };
 }
 
-export const GMA_PROPOSAL_COST = 1_000_000;
+export const GMA_PROPOSAL_COST = 1; // 1 punto influenza/voto GMA (nessun esborso di cassa)
 
 export function proposeGmaRule(
   state: CareerState,
-  template: Omit<GMARule, 'id' | 'status' | 'votesFor' | 'votesAgainst' | 'playerVoted'>
+  template: Omit<GMARule, 'id' | 'status' | 'votesFor' | 'votesAgainst' | 'playerVoted'>,
+  overrideTargetSeries?: SeriesTier
 ): CareerState {
   if (state.gmaRules.some((r) => r.status === 'PROPOSED')) return state;
   const playerTeam = getPlayerTeam(state);
-  if (playerTeam.budget < GMA_PROPOSAL_COST) return state;
+  if (playerTeam.gmaVotePoints < GMA_PROPOSAL_COST) return state;
+
+  const targetTier: SeriesTier =
+    overrideTargetSeries ?? (template.targetSeries === 'ALL' ? playerTeam.tier : template.targetSeries);
+  const aiVotes = buildAiVotesForRule(state, targetTier, template.regulationAction);
 
   const newRule: GMARule = {
     id: `gma_custom_s${state.season}_${Date.now()}`,
     ...template,
-    targetSeries: 'ALL',
+    targetSeries: targetTier,
     status: 'PROPOSED',
-    votesFor: 3,
-    votesAgainst: 3,
+    aiVotes,
+    votesFor: aiVotes.filter((v) => v.leaning === 'FOR').length,
+    votesAgainst: aiVotes.filter((v) => v.leaning === 'AGAINST').length,
     playerVoted: null,
+    proposedByPlayer: true,
+    effectiveTiming: template.effectiveTiming ?? 'IMMEDIATE',
+    scheduledRound: state.currentRoundIndex + 1,
   };
 
   return {
@@ -2727,12 +3454,29 @@ export function proposeGmaRule(
       t.id === state.playerTeamId
         ? {
             ...t,
-            budget: t.budget - GMA_PROPOSAL_COST,
-            gmaVotePoints: Math.max(1, t.gmaVotePoints),
+            gmaVotePoints: Math.max(0, t.gmaVotePoints - GMA_PROPOSAL_COST),
           }
         : t
     ),
     gmaRules: [...state.gmaRules, newRule],
+    inbox: [
+      {
+        id: `mail_gma_prop_${Date.now()}`,
+        from: 'Segreteria GMA',
+        role: 'Proposta Registrata',
+        category: 'GMA' as const,
+        subject: `Proposta iscritta all'ordine del giorno (${targetTier}): ${newRule.title}`,
+        body: `Hai utilizzato 1 punto influenza GMA per mettere ai voti "${newRule.title}". Verrà scrutinata al termine del prossimo Gran Premio.\nOrientamento iniziale AI: ${newRule.votesFor} Sì / ${newRule.votesAgainst} No.`,
+        day: state.day,
+        read: false,
+        requiresAction: true,
+        actionTaken: false,
+        actionKind: 'GMA_VOTE' as const,
+        actionLabel: 'Apri Assemblea GMA',
+        actionSection: NavSection.GMA,
+      },
+      ...state.inbox,
+    ].slice(0, 60),
   };
 }
 

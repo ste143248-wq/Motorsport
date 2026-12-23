@@ -12,10 +12,12 @@ import {
   PartType,
   PitCrewMember,
   PitRoleId,
+  RegulationPatchKey,
   SeriesTier,
   SponsorOffer,
   StaffMember,
   Team,
+  TierRegulations,
 } from '../types/game';
 import {
   createEmptyLedger,
@@ -1253,63 +1255,400 @@ export function createCentroScoutingBuilding(): HQBuilding {
 
 export const SPONSOR_POOL: SponsorOffer[] = createSponsorPoolForTier(SeriesTier.ERS);
 
+export function createDefaultTierRegulations(): TierRegulations {
+  return {
+    fuelRule: 'BANNED',
+    pointsSystem: 'TOP10_STD',
+    doublePointsFinale: false,
+    polePositionBonus: false,
+    fastestLapBonus: false,
+    gridFormat: 'CLASSIC_QUALI',
+    tireRule: 'FREE',
+    specParts: [],
+    specPartValues: {},
+    safetyRule: 'VSC_AND_SC',
+    ersAllowed: true,
+  };
+}
+
+export function createInitialRegulationsByTier(): Record<SeriesTier, TierRegulations> {
+  return {
+    [SeriesTier.WMC]: createDefaultTierRegulations(),
+    [SeriesTier.APSC]: createDefaultTierRegulations(),
+    [SeriesTier.ERS]: createDefaultTierRegulations(),
+  };
+}
+
+export interface GmaProposalOption {
+  action: RegulationPatchKey;
+  group: 'CARBURANTE' | 'PUNTEGGIO' | 'GRIGLIA' | 'GOMME' | 'STANDARD' | 'SICUREZZA_ERS';
+  title: string;
+  shortLabel: string;
+  description: string;
+  category: 'SPORTIVO' | 'TECNICO' | 'FINANZIARIO';
+  ruleKey?: GMARule['ruleKey'];
+}
+
+export const GMA_PROPOSAL_CATALOG: GmaProposalOption[] = [
+  // 1. Rifornimento Carburante
+  {
+    action: 'FUEL_BANNED',
+    group: 'CARBURANTE',
+    title: 'Rifornimento Vietato (Serbatoio 100%)',
+    shortLabel: 'Vietato · 100%',
+    description: 'Serbatoio pieno fino al 100% dei giri GP. Rifornimento ai box disabilitato.',
+    category: 'TECNICO',
+  },
+  {
+    action: 'FUEL_80',
+    group: 'CARBURANTE',
+    title: 'Serbatoio Ridotto 80% + Rifornimento Box',
+    shortLabel: 'Serbatoio 80%',
+    description: 'Capienza massima ridotta all’80% dei giri GP. Rifornimento consentito ai box (+0.06s/giro).',
+    category: 'TECNICO',
+    ruleKey: 'REFUELING_ALLOWED',
+  },
+  {
+    action: 'FUEL_50',
+    group: 'CARBURANTE',
+    title: 'Serbatoio Ridotto 50% + Rifornimento Box',
+    shortLabel: 'Serbatoio 50%',
+    description: 'Capienza massima dimezzata (50% giri GP). Pit-stop rifornimento obbligatorio (+0.06s/giro).',
+    category: 'TECNICO',
+    ruleKey: 'REFUELING_ALLOWED',
+  },
+
+  // 2. Sistema di Punteggio & Modificatori
+  {
+    action: 'POINTS_TOP10_STD',
+    group: 'PUNTEGGIO',
+    title: 'Punteggio Top 10 Standard',
+    shortLabel: 'Top 10 (25-1)',
+    description: 'Assegna punti ai primi 10: 25-18-15-12-10-8-6-4-2-1.',
+    category: 'SPORTIVO',
+  },
+  {
+    action: 'POINTS_TOP8_CLASSIC',
+    group: 'PUNTEGGIO',
+    title: 'Punteggio Top 8 Classico',
+    shortLabel: 'Top 8 (10-1)',
+    description: 'Sistema classico ai primi 8 classificati: 10-8-6-5-4-3-2-1.',
+    category: 'SPORTIVO',
+  },
+  {
+    action: 'POINTS_ALL_20',
+    group: 'PUNTEGGIO',
+    title: 'Tutti a Punti (1°–20°)',
+    shortLabel: 'Tutti (25→1)',
+    description: 'Premia tutti i 20 classificati dal 1° (25 pt) al 20° (1 pt).',
+    category: 'SPORTIVO',
+  },
+  {
+    action: 'MOD_DOUBLE_FINALE_ON',
+    group: 'PUNTEGGIO',
+    title: 'Attiva Doppi Punti Ultima Gara',
+    shortLabel: 'Doppi Finale ON',
+    description: 'Raddoppia i punti gara base nell’ultimo appuntamento della stagione.',
+    category: 'SPORTIVO',
+    ruleKey: 'DOUBLE_POINTS_FINALE',
+  },
+  {
+    action: 'MOD_DOUBLE_FINALE_OFF',
+    group: 'PUNTEGGIO',
+    title: 'Disattiva Doppi Punti Ultima Gara',
+    shortLabel: 'Doppi Finale OFF',
+    description: 'L’ultimo Gran Premio assegna punteggio standard.',
+    category: 'SPORTIVO',
+  },
+  {
+    action: 'MOD_POLE_BONUS_ON',
+    group: 'PUNTEGGIO',
+    title: 'Attiva Bonus Pole Position (+2 pt)',
+    shortLabel: 'Pole +2 pt ON',
+    description: 'Assegna +2 punti al pilota autore della Pole Position (solo griglia da qualifica).',
+    category: 'SPORTIVO',
+  },
+  {
+    action: 'MOD_POLE_BONUS_OFF',
+    group: 'PUNTEGGIO',
+    title: 'Rimuovi Bonus Pole Position',
+    shortLabel: 'Pole +2 pt OFF',
+    description: 'Elimina il bonus mondiale di +2 punti per la Pole Position.',
+    category: 'SPORTIVO',
+  },
+  {
+    action: 'MOD_FASTEST_LAP_ON',
+    group: 'PUNTEGGIO',
+    title: 'Attiva Bonus Giro Veloce (+1 pt)',
+    shortLabel: 'Giro Veloce +1 ON',
+    description: 'Assegna +1 punto al giro più rapido in gara (se classificato in Top 10).',
+    category: 'SPORTIVO',
+    ruleKey: 'FASTEST_LAP',
+  },
+  {
+    action: 'MOD_FASTEST_LAP_OFF',
+    group: 'PUNTEGGIO',
+    title: 'Rimuovi Bonus Giro Veloce',
+    shortLabel: 'Giro Veloce OFF',
+    description: 'Elimina il punto bonus per il giro più veloce in gara.',
+    category: 'SPORTIVO',
+  },
+
+  // 3. Format Griglia di Partenza
+  {
+    action: 'GRID_CLASSIC',
+    group: 'GRIGLIA',
+    title: 'Griglia: Qualifica Classica',
+    shortLabel: 'Qualifica Classica',
+    description: 'Schieramento determinato dai tempi sul giro in Q1/Q2/Q3.',
+    category: 'SPORTIVO',
+  },
+  {
+    action: 'GRID_REVERSE_TOP10',
+    group: 'GRIGLIA',
+    title: 'Griglia Invertita Top 10',
+    shortLabel: 'Invertita Top 10',
+    description: 'Salta la qualifica: inverte i primi 10 della classifica campionato vigente.',
+    category: 'SPORTIVO',
+    ruleKey: 'REVERSE_GRID_TOP_8',
+  },
+  {
+    action: 'GRID_REVERSE_FULL',
+    group: 'GRIGLIA',
+    title: 'Griglia Invertita Completa (20→1)',
+    shortLabel: 'Invertita Totale',
+    description: 'Salta la qualifica: il leader campionato parte 20° e l’ultimo in classifica in Pole.',
+    category: 'SPORTIVO',
+    ruleKey: 'REVERSE_GRID_TOP_8',
+  },
+
+  // 4. Regolamento Gomme
+  {
+    action: 'TIRE_FREE',
+    group: 'GOMME',
+    title: 'Gomme: Scelta Libera',
+    shortLabel: 'Scelta Libera',
+    description: 'Nessun vincolo di mescola al via né obbligo di cambio mescola in gara.',
+    category: 'SPORTIVO',
+  },
+  {
+    action: 'TIRE_TWO_DRY',
+    group: 'GOMME',
+    title: 'Obbligo 2 Mescole Asciutto Diverse',
+    shortLabel: 'Obbligo 2 Mescole',
+    description: 'In gara asciutta occorre usare almeno 2 mescole dry diverse, pena +20s a fine GP.',
+    category: 'SPORTIVO',
+  },
+  {
+    action: 'TIRE_TOP10_QUALI',
+    group: 'GOMME',
+    title: 'Partenza Top 10 con Gomme Qualifica',
+    shortLabel: 'Top 10 Gomma Q',
+    description: 'I primi 10 in griglia partono obbligatoriamente con la mescola usata in qualifica.',
+    category: 'SPORTIVO',
+  },
+
+  // 5. Componenti Standard / Monomarca
+  {
+    action: 'SPEC_FRENI_ON',
+    group: 'STANDARD',
+    title: 'Freni Standard Monomarca GMA',
+    shortLabel: 'Freni Spec ON',
+    description: 'Blocca progettazione/sviluppo Freni e livella tutte le 10 scuderie allo stesso valore.',
+    category: 'TECNICO',
+  },
+  {
+    action: 'SPEC_FRENI_OFF',
+    group: 'STANDARD',
+    title: 'Libero Sviluppo Freni',
+    shortLabel: 'Freni Spec OFF',
+    description: 'Sblocca nuovamente progettazione e potenziamento dei Freni.',
+    category: 'TECNICO',
+  },
+  {
+    action: 'SPEC_SOSPENSIONI_ON',
+    group: 'STANDARD',
+    title: 'Sospensioni Standard Monomarca GMA',
+    shortLabel: 'Sospensioni Spec ON',
+    description: 'Blocca progettazione/sviluppo Sospensioni e uguaglia tutte le 10 scuderie.',
+    category: 'TECNICO',
+  },
+  {
+    action: 'SPEC_SOSPENSIONI_OFF',
+    group: 'STANDARD',
+    title: 'Libero Sviluppo Sospensioni',
+    shortLabel: 'Sospensioni Spec OFF',
+    description: 'Sblocca nuovamente progettazione e potenziamento delle Sospensioni.',
+    category: 'TECNICO',
+  },
+  {
+    action: 'SPEC_CAMBIO_ON',
+    group: 'STANDARD',
+    title: 'Cambio Standard Monomarca GMA',
+    shortLabel: 'Cambio Spec ON',
+    description: 'Blocca progettazione/sviluppo Cambio e uguaglia tutte le 10 scuderie.',
+    category: 'TECNICO',
+  },
+  {
+    action: 'SPEC_CAMBIO_OFF',
+    group: 'STANDARD',
+    title: 'Libero Sviluppo Cambio',
+    shortLabel: 'Cambio Spec OFF',
+    description: 'Sblocca nuovamente progettazione e potenziamento del Cambio.',
+    category: 'TECNICO',
+  },
+
+  // 6. Sicurezza & Sistema Ibrido ERS
+  {
+    action: 'SAFETY_VSC_SC',
+    group: 'SICUREZZA_ERS',
+    title: 'Sicurezza: VSC + Safety Car Reale',
+    shortLabel: 'VSC + SC Reale',
+    description: 'Consente l’ingresso sia della Virtual Safety Car sia della Safety Car fisica.',
+    category: 'SPORTIVO',
+  },
+  {
+    action: 'SAFETY_SC_ONLY',
+    group: 'SICUREZZA_ERS',
+    title: 'Sicurezza: Solo Safety Car Reale',
+    shortLabel: 'Solo SC Reale',
+    description: 'Disattiva completamente la Virtual Safety Car: solo Safety Car fisica in pista.',
+    category: 'SPORTIVO',
+  },
+  {
+    action: 'ERS_ALLOWED',
+    group: 'SICUREZZA_ERS',
+    title: 'Sistema Ibrido ERS Permesso',
+    shortLabel: 'ERS Boost ON',
+    description: 'Abilita il pulsante Boost Elettrico ERS con batteria ricaricabile durante il GP.',
+    category: 'TECNICO',
+  },
+  {
+    action: 'ERS_BANNED',
+    group: 'SICUREZZA_ERS',
+    title: 'Sistema Ibrido ERS Vietato',
+    shortLabel: 'ERS Boost OFF',
+    description: 'Disattiva il sistema ibrido e il Boost Elettrico ERS su tutte le monoposto.',
+    category: 'TECNICO',
+  },
+];
+
 export const INITIAL_GMA_RULES: GMARule[] = [
   {
     id: 'gma_1',
     ruleKey: 'FASTEST_LAP',
-    title: 'Punto Bonus Giro Veloce',
+    regulationAction: 'MOD_FASTEST_LAP_ON',
+    title: 'Attiva Bonus Giro Veloce (+1 pt)',
     description: 'Assegna +1 punto mondiale al pilota che segna il giro più rapido in gara classificandosi nella Top 10.',
     category: 'SPORTIVO',
     status: 'PROPOSED',
-    votesFor: 4,
-    votesAgainst: 3,
+    votesFor: 5,
+    votesAgainst: 4,
     playerVoted: null,
     targetSeries: 'ALL',
+    effectiveTiming: 'IMMEDIATE',
   },
 ];
 
 export const SEASONAL_GMA_TEMPLATES: Array<Omit<GMARule, 'id' | 'status' | 'votesFor' | 'votesAgainst' | 'playerVoted'>> = [
   {
-    ruleKey: 'REVERSE_GRID_TOP_8',
-    title: 'Griglia Invertita Top 8',
-    description: 'Inverte i primi 8 piloti delle qualifiche sulla griglia di partenza della serie di riferimento.',
-    category: 'SPORTIVO',
-    targetSeries: 'ALL',
-  },
-  {
     ruleKey: 'REFUELING_ALLOWED',
-    title: 'Rifornimenti Carburante ai Box',
-    description: 'Permette di imbarcare meno carburante al via e rifornire strategicamente durante i pit-stop.',
+    regulationAction: 'FUEL_50',
+    title: 'Serbatoio Ridotto 50% + Rifornimento Box',
+    description: 'Capienza dimezzata (50% dei giri GP). Rifornimento ai box abilitato (+0.06s per giro aggiunto).',
     category: 'TECNICO',
     targetSeries: 'ALL',
+    effectiveTiming: 'IMMEDIATE',
+  },
+  {
+    ruleKey: 'REVERSE_GRID_TOP_8',
+    regulationAction: 'GRID_REVERSE_TOP10',
+    title: 'Griglia Invertita Top 10',
+    description: 'Inverte i primi 10 della classifica campionato sullo schieramento di partenza senza qualifica.',
+    category: 'SPORTIVO',
+    targetSeries: 'ALL',
+    effectiveTiming: 'IMMEDIATE',
+  },
+  {
+    regulationAction: 'TIRE_TWO_DRY',
+    title: 'Obbligo 2 Mescole Asciutto Diverse',
+    description: 'Su pista asciutta obbliga ogni pilota ad usare almeno 2 mescole dry diverse (+20s penalità).',
+    category: 'SPORTIVO',
+    targetSeries: 'ALL',
+    effectiveTiming: 'IMMEDIATE',
+  },
+  {
+    regulationAction: 'MOD_POLE_BONUS_ON',
+    title: 'Attiva Bonus Pole Position (+2 pt)',
+    description: 'Assegna +2 punti mondiali extra al pilota in Pole Position.',
+    category: 'SPORTIVO',
+    targetSeries: 'ALL',
+    effectiveTiming: 'IMMEDIATE',
+  },
+  {
+    regulationAction: 'SPEC_FRENI_ON',
+    title: 'Freni Standard Monomarca GMA',
+    description: 'Impianto frenante identico per tutte le 10 scuderie e stop sviluppo freni in officina.',
+    category: 'TECNICO',
+    targetSeries: 'ALL',
+    effectiveTiming: 'IMMEDIATE',
   },
   {
     ruleKey: 'DOUBLE_POINTS_FINALE',
-    title: 'Punti Doppi Gran Premio Finale',
-    description: 'Raddoppia tutti i punti assegnati nell’ultimo round stagionale per tenere aperto il titolo.',
+    regulationAction: 'MOD_DOUBLE_FINALE_ON',
+    title: 'Attiva Doppi Punti Ultima Gara',
+    description: 'Raddoppia tutti i punti base assegnati nell’ultimo round stagionale.',
     category: 'SPORTIVO',
     targetSeries: 'ALL',
+    effectiveTiming: 'IMMEDIATE',
   },
   {
-    ruleKey: 'DESIGN_COST_CAP',
-    title: 'Budget Cap Progettazione (-15%)',
-    description: 'Taglia del 15% il costo di progettazione di nuovi componenti in galleria del vento.',
-    category: 'FINANZIARIO',
-    targetSeries: 'ALL',
-  },
-  {
-    ruleKey: 'FASTEST_LAP',
-    title: 'Punto Bonus Giro Veloce',
-    description: 'Assegna +1 punto extra al giro più rapido tra i primi 10 classificati al traguardo.',
+    regulationAction: 'POINTS_ALL_20',
+    title: 'Tutti a Punti (1°–20°)',
+    description: 'Premia tutte le 20 posizioni al traguardo da 25 pt a 1 pt.',
     category: 'SPORTIVO',
     targetSeries: 'ALL',
+    effectiveTiming: 'IMMEDIATE',
   },
   {
-    ruleKey: 'TYRE_WARMUP_BAN',
-    title: 'Divieto Termocoperte ai Box',
-    description: 'Riduce la temperatura iniziale gomme dopo il pit-stop richiedendo maggiore sensibilità al rientro.',
+    regulationAction: 'SAFETY_SC_ONLY',
+    title: 'Sicurezza: Solo Safety Car Reale',
+    description: 'Disattiva la Virtual Safety Car lasciando solo la Safety Car fisica in pista.',
+    category: 'SPORTIVO',
+    targetSeries: 'ALL',
+    effectiveTiming: 'IMMEDIATE',
+  },
+  {
+    regulationAction: 'ERS_BANNED',
+    title: 'Sistema Ibrido ERS Vietato',
+    description: 'Elimina il Boost Elettrico ERS da tutte le monoposto della categoria.',
     category: 'TECNICO',
     targetSeries: 'ALL',
+    effectiveTiming: 'IMMEDIATE',
+  },
+  {
+    regulationAction: 'FUEL_80',
+    title: 'Serbatoio Ridotto 80% + Rifornimento Box',
+    description: 'Limita il serbatoio all’80% dei giri GP abilitando il rifornimento ai box (+0.06s/giro).',
+    category: 'TECNICO',
+    targetSeries: 'ALL',
+    effectiveTiming: 'IMMEDIATE',
+  },
+  {
+    regulationAction: 'SPEC_CAMBIO_ON',
+    title: 'Cambio Standard Monomarca GMA',
+    description: 'Cambio unico identico per tutte le scuderie e stop progettazione in galleria.',
+    category: 'TECNICO',
+    targetSeries: 'ALL',
+    effectiveTiming: 'IMMEDIATE',
+  },
+  {
+    regulationAction: 'TIRE_TOP10_QUALI',
+    title: 'Partenza Top 10 con Gomme Qualifica',
+    description: 'Vincola i Top 10 alla mescola utilizzata in qualifica sulla griglia di partenza.',
+    category: 'SPORTIVO',
+    targetSeries: 'ALL',
+    effectiveTiming: 'IMMEDIATE',
   },
 ];
 
@@ -1462,7 +1801,28 @@ export function createNewCareer(
     sponsors: startingSponsors,
     availableSponsors: tierSponsors,
     inbox,
-    gmaRules: INITIAL_GMA_RULES.map((r) => ({ ...r })),
+    gmaRules: INITIAL_GMA_RULES.map((r) => {
+      const aiTeams = teams
+        .filter((t) => t.tier === playerTeam.tier && t.id !== playerTeam.id)
+        .slice(0, 9);
+      const aiVotes = aiTeams.map((t, i) => ({
+        teamId: t.id,
+        shortCode: t.shortCode,
+        teamName: t.name,
+        leaning: (i % 2 === 0 ? 'FOR' : 'AGAINST') as 'FOR' | 'AGAINST',
+      }));
+      const votesFor = aiVotes.filter((v) => v.leaning === 'FOR').length;
+      const votesAgainst = aiVotes.filter((v) => v.leaning === 'AGAINST').length;
+      return {
+        ...r,
+        targetSeries: playerTeam.tier,
+        aiVotes,
+        votesFor,
+        votesAgainst,
+        scheduledRound: 1,
+      };
+    }),
+    regulationsByTier: createInitialRegulationsByTier(),
     calendars,
     circuits: CIRCUITS,
     activeRaceWeekend: null,

@@ -34,17 +34,21 @@ import {
   WeatherCondition,
 } from '../../types/game';
 import {
+  calculateRacePointsBreakdown,
   calculateSetupFeeling,
+  computeChampionshipReverseGrid,
   createRaceWeekendSetup,
   formatLapTime,
   generateSetupFeedback,
   getActiveRaceLineup,
   getBuildingLevel,
   getCurrentCircuit,
+  getGridFormatLabel,
+  getMaxFuelLapsForRule,
   getPartLabel,
   getPlayerTeam,
-  isGmaRuleActive,
-  POINTS_TABLE,
+  getTierRegulations,
+  isDryCompound,
 } from '../../utils/careerEngine';
 import {
   BASE_LAP_SECONDS,
@@ -72,7 +76,11 @@ import RaceCircuit3D, {
 
 interface RaceWeekendModalProps {
   career: CareerState;
-  onCompleteRace: (results: RaceCarTelemetry[], practiceReserveDriverId?: string | null) => void;
+  onCompleteRace: (
+    results: RaceCarTelemetry[],
+    practiceReserveDriverId?: string | null,
+    meta?: { poleDriverId?: string | null; hadRain?: boolean }
+  ) => void;
   onAbortToHQ: () => void;
 }
 
@@ -280,7 +288,23 @@ export default function RaceWeekendModal({
   const starter1 = lineup.slot1Driver;
   const starter2 = lineup.slot2Driver;
   const simBonus = (getBuildingLevel(career, 'simulatore') - 1) * 2;
-  const refuelingAllowed = isGmaRuleActive(career, 'REFUELING_ALLOWED');
+  const tierRegs = getTierRegulations(career, playerTeam.tier);
+  const refuelingAllowed = tierRegs.fuelRule !== 'BANNED';
+  const maxFuelLaps = getMaxFuelLapsForRule(circuit.laps, tierRegs.fuelRule);
+  const ersAllowed = tierRegs.ersAllowed;
+  const isReverseGridFormat = tierRegs.gridFormat !== 'CLASSIC_QUALI';
+  const isSeasonFinale =
+    career.currentRoundIndex + 1 >= career.calendars[playerTeam.tier].length;
+  const quickFuelOptions = Array.from(
+    new Set(
+      [
+        Math.min(4, maxFuelLaps),
+        Math.max(Math.min(4, maxFuelLaps), Math.floor(maxFuelLaps * 0.5)),
+        Math.max(Math.min(4, maxFuelLaps), Math.floor(maxFuelLaps * 0.8)),
+        maxFuelLaps,
+      ].filter((v) => v >= Math.min(4, maxFuelLaps) && v <= maxFuelLaps)
+    )
+  ).sort((a, b) => a - b);
 
   const [phase, setPhase] = useState<Phase>('PRACTICE');
   const [weekend, setWeekend] = useState<RaceWeekendSetupState>(() =>
@@ -805,6 +829,11 @@ export default function RaceWeekendModal({
         if (mergedQ3[id]) finalTimes[id] = mergedQ3[id];
       });
 
+      const poleDriverId = sorted10[0] ?? null;
+      const qualiTires: Record<string, TireCompound> = {};
+      carsRef.current.forEach((c) => {
+        qualiTires[c.driverId] = c.compound;
+      });
       q3TimesRef.current = mergedQ3;
       finalGridOrderRef.current = officialGrid;
       qualiStageRef.current = 'FINISHED';
@@ -818,6 +847,8 @@ export default function RaceWeekendModal({
         qualifyingDone: true,
         gridOrder: officialGrid,
         qualifyingTimes: finalTimes,
+        qualifyingTireByDriver: qualiTires,
+        poleDriverId,
       }));
       carsRef.current = carsRef.current.map((c) => ({
         ...c,
@@ -899,11 +930,19 @@ export default function RaceWeekendModal({
     setCheckeredFlag(false);
     setRaceSpeed(0);
 
+    const poleDriverId = sorted10[0] ?? null;
+    const qualiTires: Record<string, TireCompound> = {};
+    carsRef.current.forEach((c) => {
+      qualiTires[c.driverId] = c.compound;
+    });
+
     const updatedWeekend: RaceWeekendSetupState = {
       ...weekendRef.current,
       qualifyingDone: true,
       gridOrder: officialGrid,
       qualifyingTimes: finalTimes,
+      qualifyingTireByDriver: qualiTires,
+      poleDriverId,
     };
     setWeekend(updatedWeekend);
 
@@ -930,6 +969,11 @@ export default function RaceWeekendModal({
     setP2Panel(null);
     setSetupModalSlot(null);
     setFollowDriverId(null);
+    if (isReverseGridFormat) {
+      // Skip qualifying directly to Briefing Griglia with reverse championship grid!
+      startRace3D();
+      return;
+    }
     resetQualifyingToQ1(true);
     setPhase('QUALIFYING');
     setSessionChoice('QUALIFYING');
@@ -1015,15 +1059,40 @@ export default function RaceWeekendModal({
   };
 
   const startRace3D = () => {
-    const weekendForRace =
-      qualiStageRef.current === 'FINISHED' && weekendRef.current.qualifyingDone
-        ? weekendRef.current
-        : simulateFullQualifying();
+    let weekendForRace: RaceWeekendSetupState;
+    if (isReverseGridFormat) {
+      const baseIds = weekendRef.current.gridOrder;
+      const reversedGrid = computeChampionshipReverseGrid(
+        career,
+        playerTeam.tier,
+        baseIds,
+        tierRegs.gridFormat
+      );
+      weekendForRace = {
+        ...weekendRef.current,
+        qualifyingDone: true,
+        gridOrder: reversedGrid,
+        poleDriverId: null,
+      };
+      finalGridOrderRef.current = reversedGrid;
+      qualiStageRef.current = 'FINISHED';
+      setFinalGridOrder(reversedGrid);
+      setWeekend(weekendForRace);
+    } else {
+      weekendForRace =
+        qualiStageRef.current === 'FINISHED' && weekendRef.current.qualifyingDone
+          ? weekendRef.current
+          : simulateFullQualifying();
+    }
+
     const startWeather = weekendForRace.forecast[0];
+    const isDryStart =
+      startWeather !== WeatherCondition.LIGHT_RAIN &&
+      startWeather !== WeatherCondition.HEAVY_RAIN;
     const defaultStartFuel = refuelingAllowed
-      ? Math.min(18, Math.max(10, Math.ceil(circuit.laps * 0.65)))
-      : Math.min(18, Math.max(10, circuit.laps + 1));
-    const defaultComp1 =
+      ? Math.min(maxFuelLaps, Math.max(Math.min(4, maxFuelLaps), Math.ceil(maxFuelLaps * 0.9)))
+      : maxFuelLaps;
+    const rawDefaultComp1 =
       startWeather === WeatherCondition.HEAVY_RAIN
         ? TireCompound.WET
         : startWeather === WeatherCondition.LIGHT_RAIN
@@ -1031,7 +1100,7 @@ export default function RaceWeekendModal({
           : getRemainingTireSets(1, TireCompound.SOFT) > 0
             ? TireCompound.SOFT
             : TireCompound.MEDIUM;
-    const defaultComp2 =
+    const rawDefaultComp2 =
       startWeather === WeatherCondition.HEAVY_RAIN
         ? TireCompound.WET
         : startWeather === WeatherCondition.LIGHT_RAIN
@@ -1039,6 +1108,18 @@ export default function RaceWeekendModal({
           : getRemainingTireSets(2, TireCompound.MEDIUM) > 0
             ? TireCompound.MEDIUM
             : TireCompound.SOFT;
+
+    const initialCars = createInitialRaceCars(career, weekendForRace, rawDefaultComp1);
+    const p1Init = initialCars.find((c) => c.isPlayer && c.playerSlot === 1);
+    const p2Init = initialCars.find((c) => c.isPlayer && c.playerSlot === 2);
+    const defaultComp1 =
+      tierRegs.tireRule === 'TOP10_QUALI_TIRE' && isDryStart && p1Init?.qualifyingStartLockedCompound
+        ? p1Init.qualifyingStartLockedCompound
+        : rawDefaultComp1;
+    const defaultComp2 =
+      tierRegs.tireRule === 'TOP10_QUALI_TIRE' && isDryStart && p2Init?.qualifyingStartLockedCompound
+        ? p2Init.qualifyingStartLockedCompound
+        : rawDefaultComp2;
 
     setPreRaceStrat1({
       compound: defaultComp1,
@@ -1053,13 +1134,14 @@ export default function RaceWeekendModal({
       engineMode: 'NORMALE',
     });
 
-    carsRef.current = createInitialRaceCars(career, weekendForRace, defaultComp1);
+    carsRef.current = initialCars;
     simCtxRef.current = {
       scType: 'NONE',
       scLapsRemaining: 0,
       scEventsCount: 0,
       crashesCount: 0,
       raceTimeSec: 0,
+      raceHadRain: !isDryStart,
       sessionCheckeredFlag: false,
       playerKnowledge: [weekendForRace.driver1Knowledge, weekendForRace.driver2Knowledge],
       lastEventMessage: null,
@@ -1091,11 +1173,18 @@ export default function RaceWeekendModal({
     carsRef.current = carsRef.current.map((c) => {
       if (!c.isPlayer || !c.playerSlot) return c;
       const strat = c.playerSlot === 1 ? preRaceStrat1 : preRaceStrat2;
+      const lockedComp = c.qualifyingStartLockedCompound;
+      const finalComp = lockedComp ?? strat.compound;
+      const clampedFuel = Math.min(maxFuelLaps, Math.max(1, strat.fuelLaps));
       return {
         ...c,
-        compound: strat.compound,
-        nextCompound: strat.compound,
-        fuelLaps: strat.fuelLaps,
+        compound: finalComp,
+        nextCompound: finalComp,
+        usedDryCompounds: isDryCompound(finalComp) ? [finalComp] : [],
+        fuelLaps: clampedFuel,
+        nextFuelLaps: refuelingAllowed
+          ? Math.max(0, Math.min(maxFuelLaps, Math.ceil(circuit.laps - clampedFuel + 1)))
+          : 0,
         paceMode: strat.paceMode,
         engineMode: strat.engineMode,
       };
@@ -1208,6 +1297,20 @@ export default function RaceWeekendModal({
   // PHASE 4: PODIUM & DEBRIEF
   // ==============================================================
   if (phase === 'PODIUM') {
+    const raceHadRain =
+      Boolean(simCtxRef.current.raceHadRain) ||
+      weekend.forecast.some(
+        (w) => w === WeatherCondition.LIGHT_RAIN || w === WeatherCondition.HEAVY_RAIN
+      );
+    const poleId = weekend.poleDriverId ?? (tierRegs.gridFormat === 'CLASSIC_QUALI' ? weekend.gridOrder[0] : null);
+    const podiumCalc = calculateRacePointsBreakdown(
+      finalResults,
+      tierRegs,
+      isSeasonFinale,
+      poleId,
+      raceHadRain
+    );
+
     return (
       <div className="fixed inset-0 z-50 w-screen h-screen overflow-hidden bg-zinc-950 text-zinc-100">
         <img
@@ -1220,13 +1323,21 @@ export default function RaceWeekendModal({
         <div className="relative z-10 w-full h-full flex flex-col gap-3 p-4 lg:p-6">
           <div className="flex items-center justify-between bg-zinc-950/90 border border-white/10 rounded-2xl px-5 py-3 shrink-0">
             <div>
-              <div className="text-xs text-amber-400 font-semibold">Bandiera a Scacchi · {circuit.name}</div>
+              <div className="text-xs text-amber-400 font-semibold">
+                Bandiera a Scacchi · {circuit.name}
+                {podiumCalc.multiplier > 1 ? ' · Doppi Punti Finale' : ''}
+              </div>
               <h1 className="font-display text-3xl font-bold text-white leading-none">
                 Classifica Finale & Podio
               </h1>
             </div>
             <button
-              onClick={() => onCompleteRace(finalResults, weekend.practiceReserveDriverId ?? null)}
+              onClick={() =>
+                onCompleteRace(podiumCalc.ordered, weekend.practiceReserveDriverId ?? null, {
+                  poleDriverId: poleId,
+                  hadRain: raceHadRain,
+                })
+              }
               className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold flex items-center gap-2 cursor-pointer"
             >
               <Trophy className="w-4 h-4" />
@@ -1236,9 +1347,10 @@ export default function RaceWeekendModal({
 
           <div className="flex-1 min-h-0 bg-zinc-950/88 border border-white/10 rounded-2xl p-4 overflow-hidden flex flex-col">
             <div className="flex-1 min-h-0 panel-scroll overflow-y-auto grid grid-cols-2 gap-x-6 gap-y-1">
-              {finalResults.map((car, idx) => {
+              {podiumCalc.ordered.map((car, idx) => {
                 const pos = idx + 1;
-                const pts = !car.retired && pos <= 10 ? POINTS_TABLE[pos - 1] : 0;
+                const entry = podiumCalc.breakdownByDriver[car.driverId];
+                const pts = entry?.totalPts ?? 0;
                 return (
                   <div
                     key={car.driverId}
@@ -1248,7 +1360,7 @@ export default function RaceWeekendModal({
                         : 'bg-zinc-900/65 border-white/5 text-zinc-200'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
                       <span className="w-6 font-mono-tabular font-bold text-amber-400">
                         {car.retired ? 'OUT' : `P${pos}`}
                       </span>
@@ -1258,11 +1370,26 @@ export default function RaceWeekendModal({
                       />
                       <span className="font-semibold truncate">{car.driverName}</span>
                       <span className="text-[11px] text-zinc-400">{car.teamShortCode}</span>
+                      {entry?.poleBonus ? (
+                        <span className="text-[9px] font-bold px-1 rounded bg-sky-500/25 text-sky-300 border border-sky-400/40 shrink-0">
+                          POLE +2
+                        </span>
+                      ) : null}
+                      {entry?.flBonus ? (
+                        <span className="text-[9px] font-bold px-1 rounded bg-fuchsia-500/25 text-fuchsia-300 border border-fuchsia-400/40 shrink-0">
+                          GV +1
+                        </span>
+                      ) : null}
+                      {entry?.penaltySec ? (
+                        <span className="text-[9px] font-bold px-1 rounded bg-amber-500/25 text-amber-300 border border-amber-400/40 shrink-0">
+                          +{entry.penaltySec}s
+                        </span>
+                      ) : null}
                       {car.retired && car.retireReason && (
                         <span className="text-[10px] text-rose-400 truncate">· {car.retireReason}</span>
                       )}
                     </div>
-                    <div className="flex items-center gap-3 font-mono-tabular">
+                    <div className="flex items-center gap-2 font-mono-tabular shrink-0">
                       <span className="text-zinc-400">Pit: {car.pitStopsCount}</span>
                       <span className="font-bold text-emerald-400">+{pts} pt</span>
                     </div>
@@ -1400,9 +1527,10 @@ export default function RaceWeekendModal({
                   </button>
 
                   {refuelingAllowed ? (
-                    <div className="flex items-center gap-1.5 bg-zinc-900 border border-white/10 rounded-lg px-2 py-1 font-mono-tabular">
-                      <span className="text-zinc-400">Benz:</span>
+                    <div className="flex items-center gap-1 bg-zinc-900 border border-amber-500/40 rounded-lg px-1.5 py-1 font-mono-tabular">
+                      <span className="text-zinc-400 text-[9px]">+Carb:</span>
                       <button
+                        type="button"
                         onClick={() =>
                           updatePlayerCar(slot, (c) => ({
                             ...c,
@@ -1413,22 +1541,31 @@ export default function RaceWeekendModal({
                       >
                         -
                       </button>
-                      <span className="text-amber-300 font-bold">+{car.nextFuelLaps}g</span>
+                      <span className="text-amber-300 font-bold text-[10px]">
+                        +{car.nextFuelLaps}g
+                      </span>
                       <button
+                        type="button"
                         onClick={() =>
                           updatePlayerCar(slot, (c) => ({
                             ...c,
-                            nextFuelLaps: Math.min(circuit.laps, c.nextFuelLaps + 1),
+                            nextFuelLaps: Math.min(
+                              Math.max(0, Math.ceil(maxFuelLaps - c.fuelLaps)),
+                              c.nextFuelLaps + 1
+                            ),
                           }))
                         }
                         className="px-1 text-zinc-200 hover:text-white cursor-pointer font-bold"
                       >
                         +
                       </button>
+                      <span className="text-[8.5px] text-zinc-400">
+                        (+{(car.nextFuelLaps * 0.06).toFixed(2)}s)
+                      </span>
                     </div>
                   ) : (
-                    <span className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/5 text-zinc-500">
-                      Benzina: Off
+                    <span className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/5 text-zinc-500 text-[9px]">
+                      Rifornim.: Vietato GMA
                     </span>
                   )}
                 </div>
@@ -1748,6 +1885,68 @@ export default function RaceWeekendModal({
                   />
                 </div>
               </div>
+
+              {/* GMA Live Telemetry Strip: ERS Boost / Dry Compound Counter / Out-of-fuel warning */}
+              {phase === 'RACE_3D' && !car.retired && (
+                <div className="flex items-center gap-1 text-[8.5px] font-bold">
+                  {ersAllowed ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePlayerCar(slot, (c) => ({
+                          ...c,
+                          ersBoostActive: (c.ersCharge ?? 0) > 2 ? !c.ersBoostActive : false,
+                        }))
+                      }
+                      className={`flex-1 py-0.5 px-1.5 rounded border flex items-center justify-between gap-1 cursor-pointer transition-colors ${
+                        car.ersBoostActive
+                          ? 'bg-cyan-500 border-cyan-200 text-zinc-950 animate-pulse'
+                          : 'bg-zinc-900/90 border-cyan-500/35 text-cyan-300 hover:bg-cyan-950/60'
+                      }`}
+                    >
+                      <span>{car.ersBoostActive ? 'ERS ON' : 'Boost ERS'}</span>
+                      <span className="font-mono-tabular">{Math.round(car.ersCharge ?? 0)}%</span>
+                    </button>
+                  ) : (
+                    <span className="flex-1 py-0.5 px-1.5 rounded border border-white/10 bg-zinc-900/70 text-zinc-500 text-center">
+                      ERS Vietato GMA
+                    </span>
+                  )}
+
+                  {tierRegs.tireRule === 'MANDATORY_TWO_DRY' && !(simCtxRef.current.raceHadRain ?? false) && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded border font-mono-tabular shrink-0 ${
+                        (car.usedDryCompounds?.length ?? 0) >= 2
+                          ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-300'
+                          : 'bg-amber-950/80 border-amber-500/60 text-amber-300'
+                      }`}
+                    >
+                      Dry {car.usedDryCompounds?.length ?? 0}/2
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {phase === 'RACE_3D' && !car.retired && car.outOfFuelLimp && (
+                <div className="rounded-md px-2 py-0.5 text-[9px] font-black bg-amber-950/95 border border-amber-400 text-amber-200 flex items-center justify-between gap-1 animate-pulse">
+                  <span>⚠️ A Secco! Velocità ridotta</span>
+                  {refuelingAllowed && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePlayerCar(slot, (c) => ({
+                          ...c,
+                          pitRequested: true,
+                          nextFuelLaps: Math.max(2, Math.min(maxFuelLaps, circuit.laps - c.lap + 1)),
+                        }))
+                      }
+                      className="px-1.5 py-0.2 rounded bg-amber-500 text-zinc-950 text-[8px] font-black cursor-pointer"
+                    >
+                      BOX
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Reserve replacement / Critical component / Wing Damage / DNF Banner */}
               {(slot === 1 ? lineup.slot1ReplacedFor : lineup.slot2ReplacedFor) && (
@@ -2311,7 +2510,7 @@ export default function RaceWeekendModal({
               onClick={enterQualifying}
               className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer whitespace-nowrap shadow-md"
             >
-              Qualifiche →
+              {isReverseGridFormat ? 'Griglia Invertita →' : 'Qualifiche →'}
             </button>
             <button
               onClick={onAbortToHQ}
@@ -3163,6 +3362,10 @@ export default function RaceWeekendModal({
                 onClick={() => {
                   if (sessionChoice === 'PRACTICE') {
                     simulatePractice();
+                    if (isReverseGridFormat) {
+                      startRace3D();
+                      return;
+                    }
                     resetQualifyingToQ1(true);
                     setPhase('QUALIFYING');
                     setSessionChoice('QUALIFYING');
@@ -3174,7 +3377,9 @@ export default function RaceWeekendModal({
                 className="py-3.5 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-display font-black text-sm tracking-wide cursor-pointer flex items-center justify-center gap-2 shadow-lg"
               >
                 <Sparkles className="w-4 h-4" />
-                SIMULA SESSIONE
+                {sessionChoice === 'PRACTICE' && isReverseGridFormat
+                  ? 'SIMULA LIBERE → GRIGLIA'
+                  : 'SIMULA SESSIONE'}
               </button>
             </div>
           </div>
@@ -3253,8 +3458,13 @@ export default function RaceWeekendModal({
                   {/* 1. Mescola Gomme di Partenza */}
                   <div className="space-y-1 shrink-0">
                     <div className="flex items-center justify-between text-[9px]">
-                      <span className="font-bold uppercase tracking-wider text-zinc-300">
+                      <span className="font-bold uppercase tracking-wider text-zinc-300 flex items-center gap-1">
                         Mescola Gomme di Partenza
+                        {car?.qualifyingStartLockedCompound && (
+                          <span className="px-1 py-0 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[7.5px] font-bold">
+                            Blocco Top 10 Q
+                          </span>
+                        )}
                       </span>
                       {compMismatch && (
                         <span className="text-[8.5px] font-semibold text-amber-400 flex items-center gap-0.5">
@@ -3263,6 +3473,11 @@ export default function RaceWeekendModal({
                         </span>
                       )}
                     </div>
+                    {tierRegs.tireRule === 'MANDATORY_TWO_DRY' && !isRainStart && (
+                      <div className="text-[7.5px] text-sky-300 bg-sky-950/60 border border-sky-500/35 rounded px-1.5 py-0.5">
+                        GMA: Obbligo 2 mescole dry diverse (+20s penalità)
+                      </div>
+                    )}
                     <div className="grid grid-cols-5 gap-1">
                       {(
                         [
@@ -3275,19 +3490,25 @@ export default function RaceWeekendModal({
                       ).map((comp) => {
                         const remSets = getRemainingTireSets(slot, comp);
                         const est = estimateCompoundStintRange(comp, startWeather);
-                        const selected = strat.compound === comp;
+                        const lockedByRule =
+                          Boolean(car?.qualifyingStartLockedCompound) &&
+                          comp !== car?.qualifyingStartLockedCompound;
+                        const selected = (car?.qualifyingStartLockedCompound ?? strat.compound) === comp;
                         const depleted = remSets <= 0;
                         return (
                           <button
                             key={comp}
                             type="button"
+                            disabled={lockedByRule}
                             onClick={() => setStrat((prev) => ({ ...prev, compound: comp }))}
-                            className={`rounded-lg border px-1 py-1 flex flex-col items-center gap-0.5 transition-all cursor-pointer ${
-                              selected
-                                ? 'bg-white/15 border-rose-500 ring-1 ring-rose-500 text-white'
-                                : depleted
-                                  ? 'bg-zinc-900/50 border-white/5 text-zinc-500 hover:border-white/20'
-                                  : 'bg-zinc-900/90 border-white/10 text-zinc-200 hover:border-white/30'
+                            className={`rounded-lg border px-1 py-1 flex flex-col items-center gap-0.5 transition-all ${
+                              lockedByRule
+                                ? 'opacity-30 cursor-not-allowed bg-zinc-950 border-white/5 text-zinc-600'
+                                : selected
+                                  ? 'bg-white/15 border-rose-500 ring-1 ring-rose-500 text-white cursor-pointer'
+                                  : depleted
+                                    ? 'bg-zinc-900/50 border-white/5 text-zinc-500 hover:border-white/20 cursor-pointer'
+                                    : 'bg-zinc-900/90 border-white/10 text-zinc-200 hover:border-white/30 cursor-pointer'
                             }`}
                           >
                             <span
@@ -3315,15 +3536,15 @@ export default function RaceWeekendModal({
                     </div>
                   </div>
 
-                  {/* 2. Carburante Imbarcato alla Partenza (10 - 18 giri) */}
+                  {/* 2. Carburante Imbarcato alla Partenza (regolato GMA: 100% / 80% / 50%) */}
                   <div className="rounded-lg bg-zinc-900/80 border border-white/10 p-1.5 space-y-1 shrink-0">
                     <div className="flex items-center justify-between text-[9px]">
                       <span className="font-bold text-zinc-200 flex items-center gap-1">
                         <Fuel className="w-3 h-3 text-amber-400" />
-                        Carburante Partenza
+                        Carburante · Max {maxFuelLaps}g
                       </span>
                       <div className="flex items-center gap-1.5 font-mono-tabular text-[9px]">
-                        <span className="font-bold text-white">{strat.fuelLaps} giri</span>
+                        <span className="font-bold text-white">{Math.min(strat.fuelLaps, maxFuelLaps)}g</span>
                         <span
                           className={`px-1 py-0 rounded font-bold ${
                             fuelDelta < -0.05
@@ -3338,14 +3559,14 @@ export default function RaceWeekendModal({
 
                     <input
                       type="range"
-                      min={10}
-                      max={18}
+                      min={Math.min(4, maxFuelLaps)}
+                      max={maxFuelLaps}
                       step={1}
-                      value={strat.fuelLaps}
+                      value={Math.min(strat.fuelLaps, maxFuelLaps)}
                       onChange={(e) =>
                         setStrat((prev) => ({
                           ...prev,
-                          fuelLaps: Number(e.target.value),
+                          fuelLaps: Math.min(maxFuelLaps, Number(e.target.value)),
                         }))
                       }
                       className="w-full accent-amber-400 h-1.5 cursor-pointer"
@@ -3353,13 +3574,13 @@ export default function RaceWeekendModal({
 
                     <div className="flex items-center justify-between gap-1">
                       <div className="flex items-center gap-1">
-                        {[10, 12, 14, 16, 18].map((val) => (
+                        {quickFuelOptions.map((val) => (
                           <button
                             key={val}
                             type="button"
                             onClick={() => setStrat((prev) => ({ ...prev, fuelLaps: val }))}
                             className={`px-1.5 py-0.5 rounded text-[8.5px] font-mono-tabular font-bold border cursor-pointer ${
-                              strat.fuelLaps === val
+                              Math.min(strat.fuelLaps, maxFuelLaps) === val
                                 ? 'bg-amber-500 border-amber-300 text-zinc-950'
                                 : 'bg-zinc-950 border-white/10 text-zinc-300 hover:bg-zinc-800'
                             }`}
@@ -3369,11 +3590,13 @@ export default function RaceWeekendModal({
                         ))}
                       </div>
                       <span className="text-[8px] text-zinc-400 truncate">
-                        {!refuelingAllowed && strat.fuelLaps < circuit.laps
-                          ? '⚠️ No riforn.'
-                          : refuelingAllowed
-                            ? 'Box attivo'
-                            : `Copre ${circuit.laps}g`}
+                        {tierRegs.fuelRule === 'TANK_50'
+                          ? 'GMA 50% · Box ON'
+                          : tierRegs.fuelRule === 'TANK_80'
+                            ? 'GMA 80% · Box ON'
+                            : strat.fuelLaps < circuit.laps
+                              ? '⚠️ No riforn.'
+                              : `Vietato · 100%`}
                       </span>
                     </div>
                   </div>
@@ -3454,6 +3677,11 @@ export default function RaceWeekendModal({
                     <h1 className="font-display text-xs font-bold text-white truncate">
                       GP {circuit.name} ({circuit.laps}g)
                     </h1>
+                    {isReverseGridFormat && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[8.5px] font-bold shrink-0">
+                        {getGridFormatLabel(tierRegs.gridFormat)}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">

@@ -50,6 +50,7 @@ import {
   getPlayerTeam,
   getSeasonLedger,
   getUsedMechanicSlots,
+  isSpecPartActive,
   loadCareer,
   proposeGmaRule,
   resolveMailAction,
@@ -232,6 +233,7 @@ export default function App() {
   const handleStartDesign = (payload: StartDesignPayload) => {
     setCareer((prev) => {
       if (!prev || prev.activeDesignJob) return prev;
+      if (isSpecPartActive(prev, payload.type)) return prev;
       const pTeam = prev.teams.find((t) => t.id === prev.playerTeamId)!;
       if (pTeam.budget < payload.cost) return prev;
 
@@ -289,6 +291,7 @@ export default function App() {
         ...prev,
         parts: prev.parts.map((p) => {
           if (p.id !== partId) return p;
+          if (isSpecPartActive(prev, p.type)) return p;
           const perfDone = p.performance >= p.maxPerformance;
           const relDone = p.reliability >= 100;
           if (perfDone && relDone) return p;
@@ -784,8 +787,11 @@ export default function App() {
     });
   };
 
-  const handleProposeGmaRule = (template: Parameters<typeof proposeGmaRule>[1]) => {
-    setCareer((prev) => (prev ? proposeGmaRule(prev, template) : prev));
+  const handleProposeGmaRule = (
+    template: Parameters<typeof proposeGmaRule>[1],
+    targetSeries?: Parameters<typeof proposeGmaRule>[2]
+  ) => {
+    setCareer((prev) => (prev ? proposeGmaRule(prev, template, targetSeries) : prev));
   };
 
   const openCarWithTab = (tab: CarSubTab) => {
@@ -1025,9 +1031,13 @@ export default function App() {
       {raceModalOpen && (
         <RaceWeekendModal
           career={career}
-          onCompleteRace={(results: RaceCarTelemetry[], practiceReserveDriverId?: string | null) => {
+          onCompleteRace={(
+            results: RaceCarTelemetry[],
+            practiceReserveDriverId?: string | null,
+            meta?: { poleDriverId?: string | null; hadRain?: boolean }
+          ) => {
             setCareer((prev) =>
-              prev ? applyPostRaceResults(prev, results, practiceReserveDriverId) : prev
+              prev ? applyPostRaceResults(prev, results, practiceReserveDriverId, meta) : prev
             );
             setRaceModalOpen(false);
             setActiveSection(NavSection.HOME);

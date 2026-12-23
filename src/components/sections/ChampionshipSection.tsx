@@ -1,11 +1,17 @@
 import { useEffect, useState } from 'react';
-import { Calendar, Check, PlusCircle, Scale, ShieldCheck, Trophy, X } from 'lucide-react';
-import { SEASONAL_GMA_TEMPLATES } from '../../data/initialDatabase';
-import { CareerState, GMARule, SeriesTier } from '../../types/game';
+import { Calendar, Check, Scale, ScrollText, ShieldCheck, Trophy, X } from 'lucide-react';
+import { GMA_PROPOSAL_CATALOG, GmaProposalOption } from '../../data/initialDatabase';
+import { CareerState, GMARule, PartType, RegulationPatchKey, SeriesTier, TierRegulations } from '../../types/game';
 import {
-  formatMoney,
   getCircuitPreviewInfo,
+  getFuelRuleLabel,
+  getGridFormatLabel,
+  getPartLabel,
   getPlayerTeam,
+  getPointsSystemLabel,
+  getTierRegulations,
+  getTireRuleLabel,
+  getUpcomingGmaSchedule,
   GMA_PROPOSAL_COST,
 } from '../../utils/careerEngine';
 import FullscreenSectionShell from '../FullscreenSectionShell';
@@ -17,8 +23,80 @@ interface ChampionshipSectionProps {
   initialTab?: 'STANDINGS' | 'CALENDAR' | 'GMA';
   onChangeTab?: (tab: 'STANDINGS' | 'CALENDAR' | 'GMA') => void;
   onVoteGma: (ruleId: string, vote: 'FOR' | 'AGAINST' | 'ABSTAIN') => void;
-  onProposeGmaRule: (template: GmaTemplate) => void;
+  onProposeGmaRule: (template: GmaTemplate, targetSeries?: SeriesTier) => void;
   onClose: () => void;
+}
+
+const PROPOSAL_GROUPS: Array<{ id: GmaProposalOption['group']; label: string }> = [
+  { id: 'CARBURANTE', label: 'Fuel' },
+  { id: 'PUNTEGGIO', label: 'Punti' },
+  { id: 'GRIGLIA', label: 'Griglia' },
+  { id: 'GOMME', label: 'Gomme' },
+  { id: 'STANDARD', label: 'Standard' },
+  { id: 'SICUREZZA_ERS', label: 'SC/ERS' },
+];
+
+function isRegulationOptionActive(action: RegulationPatchKey, regs: TierRegulations): boolean {
+  switch (action) {
+    case 'FUEL_BANNED':
+      return regs.fuelRule === 'BANNED';
+    case 'FUEL_80':
+      return regs.fuelRule === 'TANK_80';
+    case 'FUEL_50':
+      return regs.fuelRule === 'TANK_50';
+    case 'POINTS_TOP10_STD':
+      return regs.pointsSystem === 'TOP10_STD';
+    case 'POINTS_TOP8_CLASSIC':
+      return regs.pointsSystem === 'TOP8_CLASSIC';
+    case 'POINTS_ALL_20':
+      return regs.pointsSystem === 'ALL_20';
+    case 'MOD_DOUBLE_FINALE_ON':
+      return regs.doublePointsFinale;
+    case 'MOD_DOUBLE_FINALE_OFF':
+      return !regs.doublePointsFinale;
+    case 'MOD_POLE_BONUS_ON':
+      return regs.polePositionBonus;
+    case 'MOD_POLE_BONUS_OFF':
+      return !regs.polePositionBonus;
+    case 'MOD_FASTEST_LAP_ON':
+      return regs.fastestLapBonus;
+    case 'MOD_FASTEST_LAP_OFF':
+      return !regs.fastestLapBonus;
+    case 'GRID_CLASSIC':
+      return regs.gridFormat === 'CLASSIC_QUALI';
+    case 'GRID_REVERSE_TOP10':
+      return regs.gridFormat === 'REVERSE_TOP10';
+    case 'GRID_REVERSE_FULL':
+      return regs.gridFormat === 'REVERSE_FULL';
+    case 'TIRE_FREE':
+      return regs.tireRule === 'FREE';
+    case 'TIRE_TWO_DRY':
+      return regs.tireRule === 'MANDATORY_TWO_DRY';
+    case 'TIRE_TOP10_QUALI':
+      return regs.tireRule === 'TOP10_QUALI_TIRE';
+    case 'SPEC_FRENI_ON':
+      return regs.specParts.includes(PartType.FRENI);
+    case 'SPEC_FRENI_OFF':
+      return !regs.specParts.includes(PartType.FRENI);
+    case 'SPEC_SOSPENSIONI_ON':
+      return regs.specParts.includes(PartType.SOSPENSIONI);
+    case 'SPEC_SOSPENSIONI_OFF':
+      return !regs.specParts.includes(PartType.SOSPENSIONI);
+    case 'SPEC_CAMBIO_ON':
+      return regs.specParts.includes(PartType.CAMBIO);
+    case 'SPEC_CAMBIO_OFF':
+      return !regs.specParts.includes(PartType.CAMBIO);
+    case 'SAFETY_VSC_SC':
+      return regs.safetyRule === 'VSC_AND_SC';
+    case 'SAFETY_SC_ONLY':
+      return regs.safetyRule === 'SC_ONLY';
+    case 'ERS_ALLOWED':
+      return regs.ersAllowed;
+    case 'ERS_BANNED':
+      return !regs.ersAllowed;
+    default:
+      return false;
+  }
 }
 
 export default function ChampionshipSection({
@@ -33,6 +111,8 @@ export default function ChampionshipSection({
   const [selectedTier, setSelectedTier] = useState<SeriesTier>(playerTeam.tier);
   const [subTab, setSubTab] = useState<'STANDINGS' | 'CALENDAR' | 'GMA'>(initialTab);
   const [standingsTab, setStandingsTab] = useState<'DRIVERS' | 'TEAMS'>('DRIVERS');
+  const [proposalGroup, setProposalGroup] = useState<GmaProposalOption['group']>('CARBURANTE');
+  const [showProposalPanel, setShowProposalPanel] = useState(true);
 
   useEffect(() => {
     setSubTab(initialTab);
@@ -98,26 +178,24 @@ export default function ChampionshipSection({
             })}
           </div>
 
-          {subTab !== 'GMA' && (
-            <div className="flex items-center gap-0.5 bg-zinc-900/90 border border-white/10 rounded-lg p-0.5">
-              {([SeriesTier.WMC, SeriesTier.APSC, SeriesTier.ERS] as SeriesTier[]).map((tier) => (
-                <button
-                  key={tier}
-                  onClick={() => setSelectedTier(tier)}
-                  className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
-                    selectedTier === tier ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  {tier}
-                </button>
-              ))}
-            </div>
-          )}
+          <div className="flex items-center gap-0.5 bg-zinc-900/90 border border-white/10 rounded-lg p-0.5">
+            {([SeriesTier.WMC, SeriesTier.APSC, SeriesTier.ERS] as SeriesTier[]).map((tier) => (
+              <button
+                key={tier}
+                onClick={() => setSelectedTier(tier)}
+                className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                  selectedTier === tier ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                {tier}
+              </button>
+            ))}
+          </div>
         </div>
       }
       headerRightExtra={
         <span className="text-[11px] text-zinc-300 font-mono-tabular whitespace-nowrap">
-          Voti GMA: <strong className="text-orange-400">{playerTeam.gmaVotePoints}</strong>
+          Influenza GMA: <strong className="text-orange-400">{playerTeam.gmaVotePoints}</strong>
         </span>
       }
     >
@@ -427,241 +505,379 @@ export default function ChampionshipSection({
         );
       })()}
 
-      {/* GMA ASSEMBLY (Max 1 open proposal at a time + Propose Rule €1.00M + Read-Only Active Regulations) */}
+      {/* GMA ASSEMBLY — Compact Mobile Landscape Layout */}
       {subTab === 'GMA' && (() => {
+        const tierRegs = getTierRegulations(career, selectedTier);
+        const upcomingRounds = getUpcomingGmaSchedule(career);
         const activeProposal = career.gmaRules.find((r) => r.status === 'PROPOSED') ?? null;
-        const passedRules = career.gmaRules.filter((r) => r.status === 'PASSED');
-        const passedKeys = new Set(passedRules.map((r) => r.ruleKey).filter(Boolean));
-        const availableTemplates = SEASONAL_GMA_TEMPLATES.filter(
-          (tmpl) => !tmpl.ruleKey || !passedKeys.has(tmpl.ruleKey)
-        );
-        const canAffordProposal = playerTeam.budget >= GMA_PROPOSAL_COST;
+        const canPropose = !activeProposal && playerTeam.gmaVotePoints >= GMA_PROPOSAL_COST;
+        const groupOptions = GMA_PROPOSAL_CATALOG.filter((o) => o.group === proposalGroup);
+        const totalRounds = career.calendars[playerTeam.tier].length;
 
-        const baseRegulations: Array<{ title: string; category: string; description: string; badge: string }> = [
+        const modifiersSummary = [
+          tierRegs.doublePointsFinale ? 'Doppi Finale' : null,
+          tierRegs.polePositionBonus ? 'Pole +2' : null,
+          tierRegs.fastestLapBonus ? 'GV +1' : null,
+        ].filter(Boolean) as string[];
+
+        const specPartsSummary =
+          tierRegs.specParts.length > 0
+            ? tierRegs.specParts.map((p) => getPartLabel(p)).join(', ')
+            : 'Nessuno';
+
+        const activeRegCells: Array<{ label: string; value: string; accent?: 'emerald' | 'amber' | 'sky' | 'rose' | 'zinc' }> = [
           {
-            title: 'Sistema Punteggio Ufficiale Top 10',
-            category: 'SPORTIVO',
-            description: '25-18-15-12-10-8-6-4-2-1 punti assegnati ai primi dieci classificati al traguardo.',
-            badge: 'Regola Base',
+            label: 'Rifornimento Carburante',
+            value: getFuelRuleLabel(tierRegs.fuelRule),
+            accent: tierRegs.fuelRule === 'BANNED' ? 'zinc' : 'amber',
           },
           {
-            title: 'Parco Chiuso & Qualifica Griglia',
-            category: 'SPORTIVO',
-            description: 'Ordine di partenza definito dai tempi sul giro in Qualifica con assetto congelato pre-gara.',
-            badge: 'Regola Base',
+            label: 'Sistema Punteggio',
+            value: getPointsSystemLabel(tierRegs.pointsSystem),
+            accent: 'sky',
           },
           {
-            title: passedKeys.has('REFUELING_ALLOWED')
-              ? 'Rifornimenti Carburante Consentiti'
-              : 'Rifornimento Carburante Vietato ai Box',
-            category: 'TECNICO',
-            description: passedKeys.has('REFUELING_ALLOWED')
-              ? 'Rabbocco carburante autorizzato durante la sosta ai box.'
-              : 'Le monoposto devono completare la distanza GP con il carico carburante imbarcato al via.',
-            badge: passedKeys.has('REFUELING_ALLOWED') ? 'Approvata GMA' : 'Regola Base',
+            label: 'Bonus & Modificatori',
+            value: modifiersSummary.length > 0 ? modifiersSummary.join(' · ') : 'Nessun bonus attivo',
+            accent: modifiersSummary.length > 0 ? 'emerald' : 'zinc',
           },
           {
-            title: passedKeys.has('TYRE_WARMUP_BAN')
-              ? 'Divieto Termocoperte ai Box'
-              : 'Termocoperte Consentite ai Box',
-            category: 'TECNICO',
-            description: passedKeys.has('TYRE_WARMUP_BAN')
-              ? 'Gomme montate a temperatura ambiente ad ogni pit-stop.'
-              : 'Pneumatici preriscaldati prima dell’uscita dalla corsia box.',
-            badge: passedKeys.has('TYRE_WARMUP_BAN') ? 'Approvata GMA' : 'Regola Base',
+            label: 'Format Griglia Partenza',
+            value: getGridFormatLabel(tierRegs.gridFormat),
+            accent: tierRegs.gridFormat === 'CLASSIC_QUALI' ? 'zinc' : 'amber',
+          },
+          {
+            label: 'Regolamento Gomme',
+            value: getTireRuleLabel(tierRegs.tireRule),
+            accent: tierRegs.tireRule === 'FREE' ? 'zinc' : 'sky',
+          },
+          {
+            label: 'Componenti Standard',
+            value: specPartsSummary,
+            accent: tierRegs.specParts.length > 0 ? 'rose' : 'zinc',
+          },
+          {
+            label: 'Sicurezza in Pista',
+            value: tierRegs.safetyRule === 'SC_ONLY' ? 'Solo Safety Car Reale' : 'VSC + Safety Car Reale',
+            accent: tierRegs.safetyRule === 'SC_ONLY' ? 'amber' : 'emerald',
+          },
+          {
+            label: 'Sistema Ibrido ERS',
+            value: tierRegs.ersAllowed ? 'Permesso (Boost Elettrico)' : 'Vietato',
+            accent: tierRegs.ersAllowed ? 'emerald' : 'rose',
           },
         ];
 
-        const extraPassedRules = passedRules.filter(
-          (r) => r.ruleKey !== 'REFUELING_ALLOWED' && r.ruleKey !== 'TYRE_WARMUP_BAN'
-        );
+        const cellAccentClass = (accent?: string) => {
+          switch (accent) {
+            case 'emerald':
+              return 'border-emerald-500/35 text-emerald-300';
+            case 'amber':
+              return 'border-amber-500/35 text-amber-300';
+            case 'sky':
+              return 'border-sky-500/35 text-sky-300';
+            case 'rose':
+              return 'border-rose-500/35 text-rose-300';
+            default:
+              return 'border-white/10 text-zinc-200';
+          }
+        };
 
         return (
-          <div className="flex-1 min-h-0 bg-zinc-950/88 border border-white/10 rounded-2xl p-4 flex flex-col gap-3 overflow-hidden">
-            <div className="flex items-center justify-between shrink-0 border-b border-white/10 pb-2.5">
-              <div>
-                <h2 className="text-sm font-bold text-white">Assemblea Regolamenti GMA</h2>
-                <p className="text-xs text-zinc-400">
-                  Massimo 1 votazione aperta alla volta (2–3 convocazioni a stagione notificate in Posta).
-                </p>
-              </div>
-              <div className="text-xs font-mono-tabular bg-zinc-900 border border-white/10 px-3 py-1.5 rounded-lg text-white">
-                Punti Voto: <span className="text-orange-400 font-bold">{playerTeam.gmaVotePoints}</span>
-              </div>
-            </div>
-
-            <div className="flex-1 min-h-0 panel-scroll overflow-y-auto space-y-3 pr-1">
-              {/* SINGLE ACTIVE VOTE OR EMPTY STATE + €1.00M CUSTOM PROPOSAL */}
-              {activeProposal ? (
-                <div className="bg-zinc-900/90 border border-orange-500/50 rounded-xl p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="px-2 py-0.5 rounded bg-orange-500/20 border border-orange-500/40 text-orange-300 font-bold uppercase tracking-wide text-[10px]">
-                      {activeProposal.category} · {activeProposal.targetSeries === 'ALL' ? 'Tutte le Serie' : activeProposal.targetSeries}
-                    </span>
-                    <span className="font-mono-tabular text-amber-300 font-semibold">
-                      {activeProposal.playerVoted === null
-                        ? 'Votazione Aperta · Esprimi il tuo voto'
-                        : `Voto registrato: ${
-                            activeProposal.playerVoted === 'FOR'
-                              ? 'A Favore'
-                              : activeProposal.playerVoted === 'AGAINST'
-                                ? 'Contro'
-                                : 'Astensione'
-                          }`}
-                    </span>
+          <div className="flex-1 min-h-0 grid grid-cols-12 gap-2 overflow-hidden">
+            {/* LEFT COLUMN: Active Rules + Schedule + Active Vote */}
+            <div className={`${showProposalPanel ? 'col-span-7' : 'col-span-12'} min-h-0 flex flex-col gap-2 overflow-hidden`}>
+              {/* Active Regulations 2x4 compact grid */}
+              <div className="shrink-0 bg-zinc-950/90 border border-white/10 rounded-xl p-2 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-zinc-200">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    Regole in Vigore · {selectedTier}
                   </div>
-
-                  <div>
-                    <h3 className="text-base font-bold text-white">{activeProposal.title}</h3>
-                    <p className="text-xs text-zinc-300 mt-1 leading-relaxed">
-                      {activeProposal.description}
-                    </p>
-                  </div>
-
-                  <div className="flex items-center justify-between text-xs font-mono-tabular pt-2 border-t border-white/10">
-                    <span className="text-emerald-400 font-semibold">
-                      A Favore: {activeProposal.votesFor}
-                    </span>
-                    <span className="text-rose-400 font-semibold">
-                      Contro: {activeProposal.votesAgainst}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2">
-                    <button
-                      disabled={activeProposal.playerVoted !== null || playerTeam.gmaVotePoints <= 0}
-                      onClick={() => onVoteGma(activeProposal.id, 'FOR')}
-                      className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${
-                        activeProposal.playerVoted === 'FOR'
-                          ? 'bg-emerald-600 border-emerald-500 text-white'
-                          : 'bg-zinc-800 border-white/10 text-zinc-200 hover:bg-emerald-600/30'
-                      }`}
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      A Favore
-                    </button>
-                    <button
-                      disabled={activeProposal.playerVoted !== null || playerTeam.gmaVotePoints <= 0}
-                      onClick={() => onVoteGma(activeProposal.id, 'AGAINST')}
-                      className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${
-                        activeProposal.playerVoted === 'AGAINST'
-                          ? 'bg-rose-600 border-rose-500 text-white'
-                          : 'bg-zinc-800 border-white/10 text-zinc-200 hover:bg-rose-600/30'
-                      }`}
-                    >
-                      <X className="w-3.5 h-3.5" />
-                      Contro
-                    </button>
-                    <button
-                      disabled={activeProposal.playerVoted !== null}
-                      onClick={() => onVoteGma(activeProposal.id, 'ABSTAIN')}
-                      className={`py-2 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${
-                        activeProposal.playerVoted === 'ABSTAIN'
-                          ? 'bg-zinc-700 border-white/30 text-white'
-                          : 'bg-zinc-950 border-white/10 text-zinc-300 hover:text-white'
-                      }`}
-                    >
-                      Astieniti
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="bg-zinc-900/80 border border-white/10 rounded-xl p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-bold text-white">
-                        Nessuna votazione aperta al momento
-                      </h3>
-                      <p className="text-xs text-zinc-400 mt-0.5">
-                        La Commissione GMA convocherà automaticamente le prossime votazioni durante la stagione oppure puoi promuovere una proposta versando {formatMoney(GMA_PROPOSAL_COST)}.
-                      </p>
-                    </div>
-                  </div>
-
-                  {availableTemplates.length > 0 && (
-                    <div className="pt-2 border-t border-white/10 space-y-2">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-orange-400 flex items-center gap-1.5">
-                        <PlusCircle className="w-3.5 h-3.5" />
-                        Proponi Nuova Regola ({formatMoney(GMA_PROPOSAL_COST)})
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        {availableTemplates.slice(0, 4).map((tmpl) => (
-                          <div
-                            key={tmpl.title}
-                            className="bg-zinc-950/85 border border-white/10 rounded-lg p-2 flex items-center justify-between gap-2"
-                          >
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-white truncate">{tmpl.title}</div>
-                              <div className="text-[10px] text-zinc-400 line-clamp-2 mt-0.5">
-                                {tmpl.description}
-                              </div>
-                            </div>
-                            <button
-                              disabled={!canAffordProposal}
-                              onClick={() => onProposeGmaRule(tmpl)}
-                              className="px-2.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed transition-colors"
-                            >
-                              Proponi {formatMoney(GMA_PROPOSAL_COST)}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* READ-ONLY CURRENT ACTIVE REGULATIONS (no vote buttons) */}
-              <div className="bg-zinc-900/65 border border-white/10 rounded-xl p-2.5 space-y-2">
-                <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-200 flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                    Regolamento Attuale in Vigore
-                  </h3>
-                  <span className="text-[10px] text-zinc-400">Solo consultazione</span>
+                  <button
+                    onClick={() => setShowProposalPanel((prev) => !prev)}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold flex items-center gap-1 border cursor-pointer transition-colors ${
+                      showProposalPanel
+                        ? 'bg-orange-500 border-orange-400 text-zinc-950'
+                        : 'bg-zinc-900 border-orange-500/50 text-orange-300 hover:bg-orange-500/20'
+                    }`}
+                  >
+                    <ScrollText className="w-3 h-3" />
+                    {showProposalPanel ? 'Nascondi Proposte' : '📜 Proponi Modifica Regola'}
+                  </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  {extraPassedRules.map((rule) => (
+                <div className="grid grid-cols-4 gap-1.5">
+                  {activeRegCells.map((cell) => (
                     <div
-                      key={rule.id}
-                      className="bg-zinc-950/80 border border-emerald-500/30 rounded-lg p-2.5 space-y-1"
+                      key={cell.label}
+                      className={`bg-zinc-900/85 border rounded-lg px-2 py-1.5 min-w-0 ${cellAccentClass(cell.accent)}`}
                     >
-                      <div className="flex items-center justify-between gap-2 text-[10px]">
-                        <span className="text-orange-400 font-semibold">{rule.category}</span>
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">
-                          Approvata GMA
-                        </span>
+                      <div className="text-[9px] uppercase tracking-wide text-zinc-400 truncate">
+                        {cell.label}
                       </div>
-                      <div className="text-xs font-bold text-white">{rule.title}</div>
-                      <div className="text-[11px] text-zinc-400 leading-snug">{rule.description}</div>
+                      <div className="text-[10.5px] font-bold leading-tight mt-0.5 truncate" title={cell.value}>
+                        {cell.value}
+                      </div>
                     </div>
                   ))}
+                </div>
+              </div>
 
-                  {baseRegulations.map((reg) => (
-                    <div
-                      key={reg.title}
-                      className="bg-zinc-950/80 border border-white/10 rounded-lg p-2.5 space-y-1"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-[10px]">
-                        <span className="text-zinc-400 font-semibold">{reg.category}</span>
+              {/* Upcoming GMA Votes Schedule Bar */}
+              <div className="shrink-0 bg-zinc-950/90 border border-white/10 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-300 shrink-0">
+                  <Calendar className="w-3 h-3 text-orange-400" />
+                  Prossime Votazioni GMA:
+                </div>
+                <div className="flex items-center gap-1 flex-wrap justify-end">
+                  {upcomingRounds.length > 0 ? (
+                    upcomingRounds.map((round) => {
+                      const isNext = round === career.currentRoundIndex + 1;
+                      return (
                         <span
-                          className={`px-1.5 py-0.5 rounded font-bold ${
-                            reg.badge === 'Approvata GMA'
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-zinc-800 text-zinc-300'
+                          key={round}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular font-semibold border ${
+                            isNext
+                              ? 'bg-orange-500/20 border-orange-500/50 text-orange-300'
+                              : 'bg-zinc-900 border-white/10 text-zinc-300'
                           }`}
                         >
-                          {reg.badge}
+                          R{round}/{totalRounds}
+                          {round === totalRounds ? ' (Finale)' : ''}
                         </span>
-                      </div>
-                      <div className="text-xs font-bold text-white">{reg.title}</div>
-                      <div className="text-[11px] text-zinc-400 leading-snug">{reg.description}</div>
-                    </div>
-                  ))}
+                      );
+                    })
+                  ) : (
+                    <span className="text-[10px] text-zinc-500">Nessuna altra convocazione in stagione</span>
+                  )}
                 </div>
               </div>
+
+              {/* Active Vote Card (with 9 AI team leanings) */}
+              <div className="flex-1 min-h-0 bg-zinc-950/90 border border-white/10 rounded-xl p-2.5 flex flex-col gap-2 overflow-y-auto panel-scroll">
+                {activeProposal ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="px-1.5 py-0.5 rounded bg-orange-500/20 border border-orange-500/40 text-orange-300 font-bold uppercase tracking-wide text-[9.5px] shrink-0">
+                          {activeProposal.category} · {activeProposal.targetSeries === 'ALL' ? 'Tutte' : activeProposal.targetSeries}
+                        </span>
+                        {activeProposal.proposedByPlayer && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-sky-300 font-bold text-[9.5px] shrink-0">
+                            Tua Proposta
+                          </span>
+                        )}
+                        {activeProposal.scheduledRound && (
+                          <span className="text-[10px] font-mono-tabular text-zinc-400 shrink-0">
+                            Scrutinio fine R{activeProposal.scheduledRound}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 text-[10.5px] font-mono-tabular shrink-0">
+                        <span className="text-emerald-400 font-bold">Sì: {activeProposal.votesFor}</span>
+                        <span className="text-rose-400 font-bold">No: {activeProposal.votesAgainst}</span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <h3 className="text-sm font-bold text-white leading-tight">
+                        {activeProposal.title}
+                      </h3>
+                      <p className="text-[10.5px] text-zinc-300 mt-0.5 leading-snug">
+                        {activeProposal.description}
+                      </p>
+                    </div>
+
+                    {/* Vote buttons */}
+                    <div className="grid grid-cols-3 gap-1.5 shrink-0">
+                      <button
+                        disabled={activeProposal.playerVoted !== null || playerTeam.gmaVotePoints <= 0}
+                        onClick={() => onVoteGma(activeProposal.id, 'FOR')}
+                        className={`py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 border cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
+                          activeProposal.playerVoted === 'FOR'
+                            ? 'bg-emerald-600 border-emerald-500 text-white'
+                            : 'bg-zinc-900 border-white/10 text-zinc-200 hover:bg-emerald-600/30'
+                        }`}
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        A Favore
+                      </button>
+                      <button
+                        disabled={activeProposal.playerVoted !== null || playerTeam.gmaVotePoints <= 0}
+                        onClick={() => onVoteGma(activeProposal.id, 'AGAINST')}
+                        className={`py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 border cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
+                          activeProposal.playerVoted === 'AGAINST'
+                            ? 'bg-rose-600 border-rose-500 text-white'
+                            : 'bg-zinc-900 border-white/10 text-zinc-200 hover:bg-rose-600/30'
+                        }`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        Contro
+                      </button>
+                      <button
+                        disabled={activeProposal.playerVoted !== null}
+                        onClick={() => onVoteGma(activeProposal.id, 'ABSTAIN')}
+                        className={`py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
+                          activeProposal.playerVoted === 'ABSTAIN'
+                            ? 'bg-zinc-700 border-white/30 text-white'
+                            : 'bg-zinc-950 border-white/10 text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        Astieniti
+                      </button>
+                    </div>
+
+                    {activeProposal.playerVoted !== null && (
+                      <div className="text-[10px] text-amber-300 font-semibold">
+                        Voto registrato:{' '}
+                        {activeProposal.playerVoted === 'FOR'
+                          ? 'A Favore'
+                          : activeProposal.playerVoted === 'AGAINST'
+                            ? 'Contro'
+                            : 'Astensione'}{' '}
+                        · Applicazione effettiva dopo lo scrutinio a fine GP.
+                      </div>
+                    )}
+
+                    {/* 9 AI Teams Vote Leanings */}
+                    {activeProposal.aiVotes && activeProposal.aiVotes.length > 0 && (
+                      <div className="pt-1.5 border-t border-white/10 space-y-1">
+                        <div className="text-[9.5px] font-bold uppercase tracking-wider text-zinc-400">
+                          Orientamento delle altre {activeProposal.aiVotes.length} scuderie AI
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {activeProposal.aiVotes.map((av) => (
+                            <div
+                              key={av.teamId}
+                              title={av.teamName}
+                              className={`flex items-center justify-between gap-1 px-1.5 py-0.5 rounded border text-[10px] ${
+                                av.leaning === 'FOR'
+                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                  : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                              }`}
+                            >
+                              <span className="font-mono-tabular font-bold text-zinc-200 truncate">
+                                {av.shortCode}
+                              </span>
+                              <span className="font-bold shrink-0">
+                                {av.leaning === 'FOR' ? 'Sì' : 'No'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="flex-1 flex flex-col items-center justify-center text-center gap-1 py-4">
+                    <Scale className="w-6 h-6 text-zinc-600" />
+                    <div className="text-xs font-bold text-zinc-200">
+                      Nessuna votazione aperta
+                    </div>
+                    <p className="text-[10.5px] text-zinc-400 max-w-sm">
+                      Usa il pannello <span className="text-orange-300 font-semibold">Proponi Modifica Regola</span> a destra spendendo {GMA_PROPOSAL_COST} pt influenza GMA, oppure attendi la prossima convocazione programmata.
+                    </p>
+                  </div>
+                )}
+              </div>
             </div>
+
+            {/* RIGHT COLUMN: Proponi Modifica Regola */}
+            {showProposalPanel && (
+              <div className="col-span-5 min-h-0 bg-zinc-950/90 border border-orange-500/35 rounded-xl p-2 flex flex-col gap-1.5 overflow-hidden">
+                <div className="flex items-center justify-between gap-1.5 shrink-0 border-b border-white/10 pb-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[11px] font-bold text-white truncate">
+                      📜 Proponi Modifica Regola ({selectedTier})
+                    </span>
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded bg-orange-500/15 border border-orange-500/40 text-orange-300 font-mono-tabular text-[9.5px] font-bold shrink-0">
+                    Costo: {GMA_PROPOSAL_COST} pt
+                  </span>
+                </div>
+
+                {/* Group filter pills */}
+                <div className="grid grid-cols-6 gap-1 shrink-0">
+                  {PROPOSAL_GROUPS.map((g) => (
+                    <button
+                      key={g.id}
+                      onClick={() => setProposalGroup(g.id)}
+                      className={`py-1 rounded text-[9.5px] font-bold cursor-pointer transition-colors truncate ${
+                        proposalGroup === g.id
+                          ? 'bg-orange-500 text-zinc-950'
+                          : 'bg-zinc-900 text-zinc-400 hover:text-white border border-white/5'
+                      }`}
+                    >
+                      {g.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Status hint when locked */}
+                {!canPropose && (
+                  <div className="shrink-0 text-[10px] px-2 py-1 rounded-md bg-zinc-900 border border-amber-500/30 text-amber-300 leading-tight">
+                    {activeProposal
+                      ? 'Votazione già aperta — attendi lo scrutinio del prossimo GP per proporre una nuova regola.'
+                      : `Servono almeno ${GMA_PROPOSAL_COST} pt influenza GMA (disponibili: ${playerTeam.gmaVotePoints}).`}
+                  </div>
+                )}
+
+                {/* Scrollable options list */}
+                <div className="flex-1 min-h-0 overflow-y-auto panel-scroll space-y-1 pr-0.5">
+                  {groupOptions.map((opt) => {
+                    const alreadyActive = isRegulationOptionActive(opt.action, tierRegs);
+                    return (
+                      <div
+                        key={opt.action}
+                        className={`rounded-lg border px-2 py-1.5 flex items-center justify-between gap-2 ${
+                          alreadyActive
+                            ? 'bg-emerald-500/8 border-emerald-500/30'
+                            : 'bg-zinc-900/85 border-white/10'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10.5px] font-bold text-white truncate">
+                              {opt.shortLabel}
+                            </span>
+                            {alreadyActive && (
+                              <span className="px-1 py-px rounded bg-emerald-500/20 text-emerald-300 text-[8.5px] font-bold uppercase shrink-0">
+                                Attiva
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[9.5px] text-zinc-400 leading-tight line-clamp-2 mt-0.5">
+                            {opt.description}
+                          </div>
+                        </div>
+
+                        <button
+                          disabled={!canPropose || alreadyActive}
+                          onClick={() =>
+                            onProposeGmaRule(
+                              {
+                                title: opt.title,
+                                description: opt.description,
+                                category: opt.category,
+                                ruleKey: opt.ruleKey,
+                                regulationAction: opt.action,
+                                targetSeries: selectedTier,
+                                effectiveTiming: 'IMMEDIATE',
+                              },
+                              selectedTier
+                            )
+                          }
+                          className="px-2 py-1 rounded-md bg-orange-500 hover:bg-orange-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                        >
+                          {alreadyActive ? 'In vigore' : 'Proponi'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         );
       })()}
