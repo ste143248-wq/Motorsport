@@ -2337,19 +2337,23 @@ function RaceCircuit3D({
             return 0.56 + 0.5 * Math.pow(straightness, 1.35);
           };
 
+          // Exact 9.5s pit-lane transit at x1 (5.6s ENTERING over 0.115 + 3.9s EXITING over 0.08), scaled automatically by raceSpeed via stepDt
+          const PIT_ENTRY_PROG_RATE = 0.115 / 5.6;
+          const PIT_EXIT_PROG_RATE = 0.08 / 3.9;
+          const pitEnterStep = PIT_ENTRY_PROG_RATE * stepDt;
+          const pitExitStep = PIT_EXIT_PROG_RATE * stepDt;
           const pitLimiterSpeedMs = (totalTrackLength / BASE_LAP_SECONDS) * 0.32;
-          const maxPitDeltaProg = (0.32 * stepDt) / BASE_LAP_SECONDS;
 
           for (let s = 0; s < subSteps; s++) {
             if (curSession === 'RACE' && simCtx.scLapsRemaining > 0) {
               safetyCarProgressRef.current =
                 (safetyCarProgressRef.current + (stepDt / BASE_LAP_SECONDS) * 0.68) % 1;
             }
-            const preTickPitProg = new Map<string, number>();
+            const preTickPitProg = new Map<string, { prog: number; phase: 'ENTERING' | 'EXITING' }>();
             for (let i = 0; i < carsRef.current.length; i++) {
               const c = carsRef.current[i];
               if (c.inPitLane && (c.pitPhase === 'ENTERING' || c.pitPhase === 'EXITING')) {
-                preTickPitProg.set(c.driverId, c.trackProgress);
+                preTickPitProg.set(c.driverId, { prog: c.trackProgress, phase: c.pitPhase });
               }
             }
             lastTickOut = stepRaceSimulationTick(
@@ -2364,22 +2368,29 @@ function RaceCircuit3D({
               totalTrackLength,
               curSession
             );
-            // Enforce ~80 km/h (0.28x straight speed) pit lane speed limiter while inside the pit wall
+            // Enforce calibrated 9.5s pit-lane transit (ENTERING + EXITING) at x1, proportional across x1/x2/x4/x12
             for (let i = 0; i < lastTickOut.sortedCars.length; i++) {
               const c = lastTickOut.sortedCars[i];
-              const prevProg = preTickPitProg.get(c.driverId);
-              if (prevProg === undefined) continue;
-              if (c.inPitLane && (c.pitPhase === 'ENTERING' || c.pitPhase === 'EXITING')) {
-                const inLimiter =
+              const pre = preTickPitProg.get(c.driverId);
+              if (!pre) continue;
+              if (c.inPitLane && c.pitPhase === 'ENTERING' && pre.phase === 'ENTERING') {
+                const nextProg = pre.prog + pitEnterStep;
+                if (nextProg < 0.995) {
+                  c.trackProgress = nextProg;
+                }
+                if (pitLimiterActiveSet.has(c.driverId)) {
+                  c.currentSpeed = pitLimiterSpeedMs;
+                  c.speedKmh = 80;
+                }
+              } else if (c.inPitLane && c.pitPhase === 'EXITING' && pre.phase === 'EXITING') {
+                const nextProg = pre.prog + pitExitStep;
+                if (nextProg < 0.08) {
+                  c.trackProgress = nextProg;
+                }
+                if (
                   pitLimiterActiveSet.has(c.driverId) ||
-                  (c.pitPhase === 'EXITING' && !pitMotionMap.has(c.driverId));
-                if (inLimiter) {
-                  let dProg = c.trackProgress - prevProg;
-                  if (dProg < -0.5) dProg += 1;
-                  if (dProg > maxPitDeltaProg) {
-                    const nextProg = prevProg + maxPitDeltaProg;
-                    c.trackProgress = nextProg >= 1 ? nextProg - 1 : nextProg;
-                  }
+                  !pitMotionMap.has(c.driverId)
+                ) {
                   c.currentSpeed = pitLimiterSpeedMs;
                   c.speedKmh = 80;
                 }

@@ -1712,28 +1712,32 @@ export function calculatePitStopMetrics(state: CareerState) {
   const speedCombined = Math.round(state.pitCrew.speedRating * 0.55 + rosterSpeed * 2.25);
   const consCombined = Math.round(state.pitCrew.consistencyRating * 0.55 + rosterCons * 2.25);
 
-  const fatiguePenalty = avgStamina < 65 ? (65 - avgStamina) * 0.015 : 0;
+  const speedRatio = Math.max(0, Math.min(1, (rosterSpeed - 1) / 19));
+  const baseTireChangeSec = 2.2 - speedRatio * 0.8;
   const strategySpeedMod =
     state.pitCrew.strategyMode === 'AGGRESSIVO'
-      ? -0.28
+      ? -0.3
       : state.pitCrew.strategyMode === 'PRUDENTE'
-        ? 0.32
+        ? 0.4
         : 0;
-  const estStopTime = Math.max(
-    1.85,
-    3.95 - (speedCombined / 100) * 1.5 + strategySpeedMod + fatiguePenalty - strategySkillBonus
-  );
+  const estStopTime = Math.max(1.1, baseTireChangeSec + strategySpeedMod);
 
-  const strategyRiskMod =
+  const approachRisk =
     state.pitCrew.strategyMode === 'AGGRESSIVO'
-      ? 6
+      ? 15
       : state.pitCrew.strategyMode === 'PRUDENTE'
-        ? -3
+        ? 2
+        : 6;
+  const consRiskMod = (12 - rosterCons) * 0.55;
+  const fatigueRiskMod =
+    avgStamina < 40
+      ? 4 + (40 - avgStamina) * 0.35
+      : avgStamina < 60
+        ? (60 - avgStamina) * 0.1
         : 0;
-  const baseErrorPct = Math.max(1, Math.round((100 - consCombined) * 0.22));
   const estErrorPct = Math.max(
     1,
-    Math.min(35, Math.round(baseErrorPct + strategyRiskMod + (avgStamina < 55 ? 5 : 0) - strategyErrorBonus))
+    Math.min(45, Math.round(approachRisk + consRiskMod + fatigueRiskMod - strategyErrorBonus * 0.5))
   );
 
   return {

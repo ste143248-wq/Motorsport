@@ -1548,6 +1548,43 @@ export default function RaceWeekendModal({
                 </div>
               </div>
 
+              {/* Pit Stop Live Countdown / Error Alert / Completed Duration Banner */}
+              {phase === 'RACE_3D' &&
+                ((car.inPitLane && car.pitPhase === 'STOPPED') ||
+                  (car.lastPitStopDurationSec != null &&
+                    (car.inPitLane ||
+                      raceTimeSec - (car.lastPitStopAtRaceSec ?? -999) < 12))) && (
+                  <div
+                    className={`rounded-md px-2 py-1 text-[9.5px] font-mono-tabular font-bold border flex items-center justify-between gap-1.5 ${
+                      car.lastPitStopError
+                        ? 'bg-amber-950/90 border-amber-500/70 text-amber-200'
+                        : 'bg-emerald-950/85 border-emerald-500/60 text-emerald-200'
+                    }`}
+                  >
+                    <span className="truncate flex items-center gap-1">
+                      {car.lastPitStopError ? (
+                        <>
+                          <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+                          <span>{car.lastPitStopError}</span>
+                        </>
+                      ) : car.inPitLane && car.pitPhase === 'STOPPED' ? (
+                        <span>
+                          PIT STOP: {Math.max(0, car.pitTimerSec).toFixed(1)}s
+                        </span>
+                      ) : (
+                        <span>
+                          PIT STOP: {(car.lastPitStopDurationSec ?? 0).toFixed(1)}s
+                        </span>
+                      )}
+                    </span>
+                    {car.lastPitStopError && car.lastPitStopDurationSec != null && (
+                      <span className="text-[9px] text-amber-300 shrink-0">
+                        {car.lastPitStopDurationSec.toFixed(1)}s
+                      </span>
+                    )}
+                  </div>
+                )}
+
           {/* 3 Compact MM PC Expand Buttons (Setup in Practice, or Box/Condizione/Strategia in Race/Quali) */}
           <div className="flex items-center gap-1">
             {phase === 'PRACTICE' || phase === 'QUALIFYING' ? (

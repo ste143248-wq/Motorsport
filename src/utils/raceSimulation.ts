@@ -400,18 +400,49 @@ export function stepRaceSimulationTick(
                   ? 14 + Math.random() * 14
                   : 8 + Math.random() * 10;
           } else {
-            const reForSlot =
-              car.playerSlot === 1 ? raceEngineers[0] : car.playerSlot === 2 ? raceEngineers[1] : undefined;
-            const reBonus = reForSlot ? (reForSlot.skillStrategy - 10) * 0.025 : 0;
-            const baseStop = car.isPlayer ? Math.max(1.85, Number(pitMetrics.estStopTime) - reBonus) : 2.9;
-            const errorChance = car.isPlayer ? pitMetrics.estErrorPct : 4;
-            const hadError = Math.random() * 100 < errorChance ? 2.1 : 0;
-            const fuelAddSec =
-              refuelingAllowed && car.nextFuelLaps > 0 ? Math.min(2.4, car.nextFuelLaps * 0.14) : 0;
-            const repairDuration = car.isPlayer
-              ? Math.max(1.5, 3.2 - (chassis.repairability - 3) * 0.45)
-              : 3.2;
-            car.pitTimerSec = baseStop + hadError + fuelAddSec + (car.repairInPit ? repairDuration : 0);
+            const activeCrew = career.pitCrewRoster?.filter((m) => m.role !== 'RESERVE') ?? [];
+            const repairMechs = activeCrew.filter(
+              (m) => m.specialty === 'Riparazioni' || m.role === 'REPAIR_1' || m.role === 'REPAIR_2'
+            );
+            const avgRepairSkill =
+              repairMechs.length > 0
+                ? repairMechs.reduce((sum, m) => sum + (m.speed + m.consistency) * 0.5, 0) /
+                  repairMechs.length
+                : 10;
+            const repairRatio = Math.max(0, Math.min(1, (avgRepairSkill - 1) / 19));
+            const repairPerPartSec = 4.0 - repairRatio * 1.5;
+
+            const baseStop = car.isPlayer ? Math.max(1.1, Number(pitMetrics.estStopTime)) : 2.1;
+            const errorChance = car.isPlayer ? pitMetrics.estErrorPct : 5;
+            const errorOccurred = Math.random() * 100 < errorChance;
+            const errorPenaltySec = errorOccurred ? Number((2.5 + Math.random() * 1.5).toFixed(1)) : 0;
+            const errorReasons = [
+              'Errore pistola pneumatico',
+              'Dado ruota incastrato',
+              'Rilascio lento dal cric',
+              'Ritardo cambio anteriore',
+            ];
+            const errorLabel = errorOccurred
+              ? `${errorReasons[Math.floor(Math.random() * errorReasons.length)]} (+${errorPenaltySec.toFixed(1)}s)`
+              : null;
+
+            const litersAdded =
+              refuelingAllowed && car.nextFuelLaps > 0 ? car.nextFuelLaps * FUEL_LITERS_PER_LAP : 0;
+            const fuelAddSec = litersAdded * 0.06;
+
+            const criticalPartsCount = car.repairInPit
+              ? Math.max(
+                  1,
+                  car.partHealth ? partKeys.filter((pt) => car.partHealth![pt] < 75).length : 1
+                )
+              : 0;
+            const repairDuration = criticalPartsCount * repairPerPartSec;
+
+            const totalStopSec = Number((baseStop + errorPenaltySec + fuelAddSec + repairDuration).toFixed(2));
+            car.pitTimerSec = totalStopSec;
+            car.lastPitStopDurationSec = totalStopSec;
+            car.lastPitStopError = errorLabel;
+            car.lastPitStopAtRaceSec = simCtx.raceTimeSec;
           }
         }
       } else if (car.pitPhase === 'STOPPED') {

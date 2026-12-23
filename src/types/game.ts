@@ -352,6 +352,9 @@ export interface RaceCarTelemetry {
   nextFuelLaps: number;
   repairInPit: boolean;
   pitStopsCount: number;
+  lastPitStopDurationSec?: number;
+  lastPitStopError?: string | null;
+  lastPitStopAtRaceSec?: number;
   retired: boolean;
   retireReason?: string;
   partHealth?: Record<PartType, number>;
