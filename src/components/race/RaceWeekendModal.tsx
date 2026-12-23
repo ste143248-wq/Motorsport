@@ -317,7 +317,7 @@ export default function RaceWeekendModal({
 
   const [hudTick, setHudTick] = useState(0);
   const [raceSpeed, setRaceSpeed] = useState<RaceSpeed>(0);
-  const [cameraMode, setCameraMode] = useState<BroadcastCameraMode>('P1');
+  const [cameraMode, setCameraMode] = useState<BroadcastCameraMode>('MEDIA');
   const [activeFollowSlot, setActiveFollowSlot] = useState<1 | 2>(1);
   const [isCircuitReady, setIsCircuitReady] = useState(false);
   const [sessionChoice, setSessionChoice] = useState<'PRACTICE' | 'QUALIFYING' | null>('PRACTICE');
@@ -936,7 +936,7 @@ export default function RaceWeekendModal({
     setSessionElapsedSec(0);
     setCheckeredFlag(false);
     setRaceSpeed(1);
-    setCameraMode('P1');
+    setCameraMode('MEDIA');
     setActiveFollowSlot(1);
     setP1Panel(null);
     setP2Panel(null);
@@ -2729,7 +2729,7 @@ export default function RaceWeekendModal({
                     resetQualifyingToQ1(false);
                   }
                   setRaceSpeed(1);
-                  setCameraMode('P1');
+                  setCameraMode('MEDIA');
                   setActiveFollowSlot(1);
                   setSessionChoice(null);
                 }}

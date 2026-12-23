@@ -1484,9 +1484,9 @@ function RaceCircuit3D({
     let pitStraightRight = new THREE.Vector3(-1, 0, 0);
     let pitStraightMidY = 0;
     let pitStraightSlopePerUnit = 0;
-    let pitSide: 1 | -1 = -1;
+    let pitSide: 1 | -1 = 1;
     let pitInwardSign: 1 | -1 = 1;
-    let pitLateralDist = 6.8;
+    let pitLateralDist = 6.2;
     let hasRealGlbPitAsphalt = false;
     const pitStallHeights: number[] = [];
     const pitBoxPosition = new THREE.Vector3(0, 0, 0);
@@ -1742,10 +1742,10 @@ function RaceCircuit3D({
       rotatedCurve.updateArcLengths();
       const splinePoints: [number, number, number][] = rotated.map((p) => [p.x, p.y, p.z]);
 
-      // Persist baked rotated curve into localStorage under apex_track_spline_v6_realpit_<key>
+      // Persist baked rotated curve into localStorage under apex_track_spline_v8_rightpit_<key>
       if (cacheKey) {
         try {
-          const storageKey = `apex_track_spline_v6_realpit_${cacheKey}`;
+          const storageKey = `apex_track_spline_v8_rightpit_${cacheKey}`;
           const prevRaw = localStorage.getItem(storageKey);
           const prev = prevRaw ? JSON.parse(prevRaw) : {};
           localStorage.setItem(
@@ -1888,8 +1888,8 @@ function RaceCircuit3D({
         }
       }
 
-      pitSide = best.side;
-      pitLateralDist = 6.8;
+      pitSide = (best.side * -1) as 1 | -1;
+      pitLateralDist = 6.2;
       hasRealGlbPitAsphalt = best.asphaltHits >= 4;
     };
 
@@ -2473,7 +2473,7 @@ function RaceCircuit3D({
             : gridSlot % 10;
 
           if (activeGlb && glbPitLaneGroup) {
-            // Open pit lane asphalt between track curb and garage canopy (pitLateralDist = 6.8)
+            // Open pit lane asphalt between track curb and garage canopy (pitLateralDist = 6.2)
             const stallAlong = -18 + (stallIdx / 9) * 36;
             const pitLat = pitSide * pitLateralDist;
             const subLat = car.isPlayer
