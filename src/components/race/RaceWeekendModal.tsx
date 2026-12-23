@@ -2150,7 +2150,7 @@ export default function RaceWeekendModal({
           circuit={circuit}
           career={career}
           forecast={weekend.forecast}
-          raceSpeed={raceSpeed}
+          raceSpeed={raceSpeed === 1 ? 0.82 : raceSpeed}
           carsRef={carsRef}
           simCtxRef={simCtxRef}
           cameraMode={cameraMode}
