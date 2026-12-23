@@ -945,7 +945,6 @@ function createDynamicParticlePool(
 const _pt = new THREE.Vector3();
 const _tan = new THREE.Vector3();
 const _side = new THREE.Vector3();
-const _gridFwdXZ = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _carPos = new THREE.Vector3();
 const _lookTarget = new THREE.Vector3();
@@ -1066,11 +1065,11 @@ function getHorizontalTurnAngle(a: THREE.Vector3, b: THREE.Vector3): number {
 // Exact TV Broadcast 3/4 camera constants relative to followed car (forward = tangent, right = (-tangent.z, 0, tangent.x))
 const P1_CAM_BACK = 5.0;
 const P1_CAM_HEIGHT = 19.0;
-const P1_CAM_LOOK_AHEAD = 5.5;
+const P1_CAM_LOOK_AHEAD = 7.5;
 
 const P2_CAM_BACK = 5.0;
 const P2_CAM_HEIGHT = 19.0;
-const P2_CAM_LOOK_AHEAD = 5.5;
+const P2_CAM_LOOK_AHEAD = 7.5;
 
 const P_CAM_RIGHT = 24.0;
 const P_CAM_LOOK_Y = 0.4;
@@ -1078,7 +1077,7 @@ const P_CAM_LOOK_Y = 0.4;
 const MEDIA_CAM_BACK = 7.0;
 const MEDIA_CAM_RIGHT = 33.0;
 const MEDIA_CAM_HEIGHT = 26.5;
-const MEDIA_CAM_LOOK_AHEAD = 5.5;
+const MEDIA_CAM_LOOK_AHEAD = 9.5;
 const MEDIA_CAM_LOOK_Y = 0.4;
 
 function RaceCircuit3D({
@@ -1972,9 +1971,6 @@ function RaceCircuit3D({
     // Native .glb pit lane geometry detected via transverse comb scan along the main straight
     let gridGroup: THREE.Group | null = null;
     const gridDisposables: Array<{ dispose: () => void }> = [];
-    const gridSlotU: number[] = [];
-    let gridLatMagShared = 1.35;
-    let gridFrontInnerZ = 2.06;
     let pitStraightOrigin = new THREE.Vector3(0, 0, 0);
     let pitStraightTan = new THREE.Vector3(0, 0, 1);
     let pitStraightRight = new THREE.Vector3(-1, 0, 0);
@@ -2205,26 +2201,19 @@ function RaceCircuit3D({
         polygonOffsetFactor: -3,
         polygonOffsetUnits: -3,
       });
-      const boxHalfLen = glb ? 2.3 : 3.45;
-      const frontBarZ = boxHalfLen - 0.12;
-      gridFrontInnerZ = frontBarZ - 0.12;
-
       const frontBarGeo = new THREE.PlaneGeometry(2.4, 0.24);
       frontBarGeo.rotateX(-Math.PI / 2);
-      const sideBarGeo = new THREE.PlaneGeometry(0.24, boxHalfLen * 2);
+      const sideBarGeo = new THREE.PlaneGeometry(0.24, 4.6);
       sideBarGeo.rotateX(-Math.PI / 2);
       gridDisposables.push(mat, frontBarGeo, sideBarGeo);
 
       const totalLen = Math.max(500, targetCurve.getLength());
       const uPitch = 8.5 / totalLen;
       const uStart = 0;
-      const latMag = Math.min(1.35, Math.max(1.0, halfW - 1.3));
-      gridLatMagShared = latMag;
-      gridSlotU.length = 0;
+      const latMag = Math.min(2.4, halfW * 0.34);
 
       for (let i = 0; i < 20; i++) {
         const u = (((uStart - (i + 1) * uPitch) % 1) + 1) % 1;
-        gridSlotU.push(u);
         const gp = targetCurve.getPointAt(u);
         const gTan = targetCurve.getTangentAt(u).normalize();
         const fwdXZ = new THREE.Vector3(gTan.x, 0, gTan.z).normalize();
@@ -2255,7 +2244,7 @@ function RaceCircuit3D({
         slotGroup.quaternion.setFromRotationMatrix(basis);
 
         const front = new THREE.Mesh(frontBarGeo, mat);
-        front.position.set(0, 0, frontBarZ);
+        front.position.set(0, 0, 2.18);
         front.castShadow = false;
         front.receiveShadow = true;
 
@@ -3307,7 +3296,7 @@ function RaceCircuit3D({
         curSession === 'RACE' && (!raceStarted || simCtxRef.current.raceTimeSec <= 0.05);
       const gridUPitch = 8.5 / totalTrackLength;
       const maxSafeLateral = Math.min(2.35, trackHalfWidth * 0.46);
-      const gridLatMag = Math.min(gridLatMagShared, Math.max(1.0, trackHalfWidth - 1.3), maxSafeLateral);
+      const gridLatMag = Math.min(1.25, trackHalfWidth * 0.34, maxSafeLateral);
       const overtakeTriggerMeters = 9.5;
       const visualUMap = new Map<string, number>();
       const avoidLatMap = new Map<string, number>();
@@ -3359,6 +3348,7 @@ function RaceCircuit3D({
           }
 
           const assignedLatMap = new Map<string, number>();
+          const resolvedAhead: typeof activeEntries = [];
 
           // Pass 1: Choose committed overtake side (locked >= 3.0s) or stay cleanly in single-file
           for (let k = 0; k < count; k++) {
@@ -3642,9 +3632,39 @@ function RaceCircuit3D({
             }
           }
 
-          for (let i = 0; i < count; i++) {
+          // Pass 3: Cascading minimum trackProgress spacing (0.0085 normalized gap when |latBack - latFront| < 1.35m)
+          const MIN_U_GAP = 0.0085;
+          for (let k = 0; k < count; k++) {
+            const i = (leaderIdx - k + count) % count;
             const entry = activeEntries[i];
-            visualUMap.set(entry.car.driverId, entry.rawU);
+            let uBack = entry.rawU;
+            const latBack = entry.car.smoothLateral ?? assignedLatMap.get(entry.car.driverId) ?? 0;
+
+            for (let a = 0; a < resolvedAhead.length; a++) {
+              const front = resolvedAhead[a];
+              const latFront = front.car.smoothLateral ?? assignedLatMap.get(front.car.driverId) ?? 0;
+              if (Math.abs(latBack - latFront) >= 1.35) continue;
+
+              let deltaU = front.effU - uBack;
+              if (deltaU > 0.5) deltaU -= 1;
+              if (deltaU < -0.5) deltaU += 1;
+
+              if (deltaU >= -0.003 && deltaU < MIN_U_GAP) {
+                let clampedU = front.effU - MIN_U_GAP;
+                if (clampedU < 0) clampedU += 1;
+                uBack = clampedU % 1;
+              }
+            }
+
+            let corrU = uBack - entry.rawU;
+            if (corrU > 0.5) corrU -= 1;
+            if (corrU < -0.5) corrU += 1;
+            if (corrU < 0 && entry.car.trackProgress + corrU >= 0) {
+              entry.car.trackProgress += corrU;
+            }
+            entry.effU = uBack;
+            visualUMap.set(entry.car.driverId, uBack);
+            resolvedAhead.push(entry);
           }
         } else if (count === 1) {
           const only = activeEntries[0];
@@ -3795,27 +3815,16 @@ function RaceCircuit3D({
         if (isPreStartGrid) {
           pitMotionMap.delete(car.driverId);
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
-          const fallbackU = (((-(gridSlot + 1) * gridUPitch) % 1) + 1) % 1;
-          const uGrid = gridSlotU[gridSlot] ?? fallbackU;
+          const uGrid = (((-(gridSlot + 1) * gridUPitch) % 1) + 1) % 1;
           const gridSideOffset = (gridSlot % 2 === 0 ? -1 : 1) * gridLatMag;
 
           activeCurve.getPointAt(uGrid, _pt);
           activeCurve.getTangentAt(uGrid, _tan).normalize();
-          const fwdLenXZ = Math.hypot(_tan.x, _tan.z) || 1;
-          _gridFwdXZ.set(_tan.x / fwdLenXZ, 0, _tan.z / fwdLenXZ);
-          _side.crossVectors(_up, _gridFwdXZ).normalize();
-
-          const activeCarScale = activeGlb ? 0.68 : CAR_SCALE;
-          const noseTipDist = 2.74 * activeCarScale;
-          const noseClearance = 0.08;
-          const centerShiftFwd = gridFrontInnerZ - noseClearance - noseTipDist;
+          _side.crossVectors(_up, _tan).normalize();
 
           car.trackProgress = -(gridSlot + 1) * gridUPitch;
           car.smoothLateral = gridSideOffset;
-          _carPos
-            .copy(_pt)
-            .addScaledVector(_side, gridSideOffset)
-            .addScaledVector(_gridFwdXZ, centerShiftFwd);
+          _carPos.copy(_pt).addScaledVector(_side, gridSideOffset);
           _carPos.y = activeGlb ? _pt.y : Y_CARS;
         } else if (car.inPitLane) {
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
@@ -4972,7 +4981,7 @@ function RaceCircuit3D({
         lookAhead: number,
         lookY: number
       ) => {
-        // Anchor camera longitudinal position directly to car progress while smoothing only track-center tangent
+        // Anchor on-track broadcast camera strictly to track centerline & smoothed forward tangent (zero lateral sway)
         const targetCar = cars.find((c) => c.driverId === drvId);
         const uCenter =
           ((visualUMap.get(drvId) ?? targetCar?.trackProgress ?? 0) % 1 + 1) % 1;
@@ -4984,14 +4993,16 @@ function RaceCircuit3D({
 
         if (!smoothCamForwardInit || !smoothCamCenterInit || lastSmoothCamDriverId !== drvId) {
           _smoothCamForward.copy(_camForward);
+          _smoothCamCenterPt.copy(_camCenterPt);
           smoothCamForwardInit = true;
           smoothCamCenterInit = true;
           lastSmoothCamDriverId = drvId;
         } else {
           const fwdAlpha = 1 - Math.exp(-3.5 * frameDelta);
+          const posAlpha = 1 - Math.exp(-5.0 * frameDelta);
           _smoothCamForward.lerp(_camForward, fwdAlpha).normalize();
+          _smoothCamCenterPt.lerp(_camCenterPt, posAlpha);
         }
-        _smoothCamCenterPt.copy(_camCenterPt);
 
         const fx = _smoothCamForward.x;
         const fz = _smoothCamForward.z;
@@ -5003,9 +5014,9 @@ function RaceCircuit3D({
           _smoothCamCenterPt.z - fz * backDist + rz * rightDist
         );
         _lookTarget.set(
-          obj.position.x + fx * lookAhead,
-          (activeGlb ? obj.position.y : centerY) + lookY,
-          obj.position.z + fz * lookAhead
+          _smoothCamCenterPt.x + fx * lookAhead,
+          (activeGlb ? _smoothCamCenterPt.y : centerY) + lookY,
+          _smoothCamCenterPt.z + fz * lookAhead
         );
       };
 
@@ -5130,8 +5141,9 @@ function RaceCircuit3D({
           _currentLook.lerp(_lookTarget, exitAlpha);
           camera.lookAt(_currentLook);
         } else if (followedObj) {
-          camera.position.copy(_desiredCamPos);
-          _currentLook.copy(_lookTarget);
+          const camInertiaAlpha = 1 - Math.exp(-5.0 * frameDelta);
+          camera.position.lerp(_desiredCamPos, camInertiaAlpha);
+          _currentLook.lerp(_lookTarget, camInertiaAlpha);
           camera.lookAt(_currentLook);
         } else {
           camera.position.lerp(_desiredCamPos, 1 - Math.exp(-7.5 * frameDelta));
