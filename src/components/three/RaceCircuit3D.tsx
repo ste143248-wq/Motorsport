@@ -14,7 +14,7 @@ import {
   RaceSimulationContext,
   stepRaceSimulationTick,
 } from '../../utils/raceSimulation';
-import { getPitConfigForTrack } from '../../data/customPitConfigs';
+import { DEFAULT_TRACK_PIT_CONFIGS, getPitConfigForTrack } from '../../data/customPitConfigs';
 import { GlbTrackDefinition } from '../../data/glbTracks';
 import {
   GlbLoadStatus,
@@ -1513,10 +1513,28 @@ function RaceCircuit3D({
     let customDrawnPit: CustomDrawnPitLane | null = null;
     const loadCustomDrawnPit = (trackKey: string): CustomDrawnPitLane | null => {
       try {
-        const raw = window.localStorage.getItem('apex_custom_pit_points');
-        if (!raw) return null;
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        const arr = parsed[trackKey];
+        let arr: unknown = null;
+        try {
+          const raw = window.localStorage.getItem('apex_custom_pit_points');
+          if (raw) {
+            const parsed = JSON.parse(raw) as Record<string, unknown>;
+            const localVal = parsed[trackKey];
+            if (Array.isArray(localVal) && localVal.length >= 2) {
+              arr = localVal;
+            }
+          }
+        } catch {
+          arr = null;
+        }
+        // Permanent built-in calibrated pit lanes for all 15 circuits (works on new devices/APKs with empty localStorage)
+        if (!arr) {
+          const builtIn =
+            DEFAULT_TRACK_PIT_CONFIGS[trackKey as keyof typeof DEFAULT_TRACK_PIT_CONFIGS]
+              ?.customPitPoints;
+          if (Array.isArray(builtIn) && builtIn.length >= 2) {
+            arr = builtIn;
+          }
+        }
         if (!Array.isArray(arr) || arr.length < 2) return null;
         const isVec3 = (p: unknown): p is [number, number, number] =>
           Array.isArray(p) &&

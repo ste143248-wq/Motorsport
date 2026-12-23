@@ -19,6 +19,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   DEFAULT_PIT_CONFIG_FALLBACK,
+  DEFAULT_TRACK_PIT_CONFIGS,
   generateCustomPitConfigsTs,
   loadCustomPitConfigs,
   saveCustomPitConfig,
@@ -167,18 +168,24 @@ function parseSavedPitPointsArray(rawArr: unknown): CustomPitPoint[] {
 }
 
 function loadCustomPitPoints(): CustomPitPointsMap {
+  const out: CustomPitPointsMap = {};
+  for (const key of GLB_TRACK_ORDER) {
+    const builtIn = DEFAULT_TRACK_PIT_CONFIGS[key]?.customPitPoints;
+    if (Array.isArray(builtIn) && builtIn.length > 0) {
+      out[key] = builtIn.map((p) => ({ pos: [p.pos[0], p.pos[1], p.pos[2]], phase: p.phase }));
+    }
+  }
   try {
     const raw = window.localStorage.getItem(CUSTOM_PIT_POINTS_STORAGE_KEY);
-    if (!raw) return {};
+    if (!raw) return out;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const out: CustomPitPointsMap = {};
     for (const key of GLB_TRACK_ORDER) {
       const clean = parseSavedPitPointsArray(parsed[key]);
       if (clean.length > 0) out[key] = clean;
     }
     return out;
   } catch {
-    return {};
+    return out;
   }
 }
 
