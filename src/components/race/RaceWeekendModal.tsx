@@ -12,6 +12,7 @@ import {
   Fuel,
   Gauge,
   Laugh,
+  Lock,
   Meh,
   Moon,
   Pause,
@@ -44,10 +45,10 @@ import {
   getPlayerTeam,
   isGmaRuleActive,
   POINTS_TABLE,
-  simulateQualifyingGrid,
 } from '../../utils/careerEngine';
 import {
   BASE_LAP_SECONDS,
+  computePracticeQualiLapTime,
   createInitialRaceCars,
   estimateFuelTelemetry,
   estimateTireLifeTelemetry,
@@ -74,8 +75,23 @@ interface RaceWeekendModalProps {
 }
 
 type Phase = 'PRACTICE' | 'QUALIFYING' | 'RACE_3D' | 'PODIUM';
+type QualiStage = 'Q1' | 'Q2' | 'Q3' | 'FINISHED';
 type DriverPanelTab = 'BOX' | 'CONDITION' | 'STRATEGY' | 'SETUP' | null;
 type RaceSpeed = 0 | 1 | 2 | 4 | 12;
+
+const PRACTICE_DURATION_SEC = 30 * 60; // 30:00
+const QUALI_STAGE_DURATIONS: Record<'Q1' | 'Q2' | 'Q3', number> = {
+  Q1: 18 * 60, // 18:00
+  Q2: 15 * 60, // 15:00
+  Q3: 12 * 60, // 12:00
+};
+
+function formatCountdownMMSS(secondsLeft: number): string {
+  const clamped = Math.max(0, Math.ceil(secondsLeft));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 const PART_LIST: PartType[] = [
   PartType.MOTORE,
@@ -149,6 +165,22 @@ function weatherGripPct(w: WeatherCondition, leaderLap: number, totalLaps: numbe
   if (w === WeatherCondition.HEAVY_RAIN) return Math.max(38, 44 + Math.round(rubber * 0.2));
   if (w === WeatherCondition.LIGHT_RAIN) return Math.max(58, 62 + Math.round(rubber * 0.35));
   return Math.min(100, 76 + rubber);
+}
+
+function estimateLapWaterPct(
+  targetLap: number,
+  totalLaps: number,
+  forecast: WeatherCondition[]
+): number {
+  const ratio = Math.max(0, Math.min(1, (targetLap - 1) / Math.max(1, totalLaps)));
+  const scaled = ratio * 4;
+  const idx = Math.min(3, Math.floor(scaled));
+  const localFrac = scaled - idx;
+  const curW = weatherWaterPct(forecast[idx] ?? forecast[0]);
+  const nextW = weatherWaterPct(forecast[Math.min(3, idx + 1)] ?? forecast[idx] ?? forecast[0]);
+  // Smooth pre-transition ramp in the last 35% of each race quarter
+  const blend = localFrac > 0.65 && idx < 3 ? (localFrac - 0.65) / 0.35 : 0;
+  return Math.round(curW + (nextW - curW) * blend);
 }
 
 type SmileyTier = {
@@ -245,16 +277,29 @@ export default function RaceWeekendModal({
     carsInitializedRef.current = true;
     const baseCars = createInitialRaceCars(career, weekend, qualiCompound);
     // Start Practice 3D & Qualifying 3D with cars parked inside the real pit stalls
-    carsRef.current = baseCars.map((c) => ({
-      ...c,
-      inPitLane: true,
-      pitPhase: 'STOPPED',
-      trackProgress: 0,
-      smoothLateral: 0,
-      currentSpeed: 0,
-      speedKmh: 0,
-      lap: 1,
-    }));
+    let aiStagger = 0;
+    carsRef.current = baseCars.map((c) => {
+      const staggerSec = c.isPlayer ? 0 : 1.5 + aiStagger++ * 1.1;
+      return {
+        ...c,
+        inPitLane: true,
+        pitPhase: 'STOPPED',
+        pitTimerSec: staggerSec,
+        trackProgress: 0,
+        smoothLateral: 0,
+        currentSpeed: 0,
+        speedKmh: 0,
+        lap: 1,
+        bestLapSec: 0,
+        lastLapSec: 0,
+        qualifyingBestSec: 0,
+        eliminatedInStage: null,
+        onOutLap: false,
+        stintLapsDone: 0,
+        targetRunLaps: 2,
+        finishedFlagLap: false,
+      };
+    });
   }
 
   const safetyCarProgressRef = useRef<number>(0.15);
@@ -263,9 +308,15 @@ export default function RaceWeekendModal({
     scEventsCount: 0,
     crashesCount: 0,
     raceTimeSec: 0,
+    sessionCheckeredFlag: false,
+    playerKnowledge: [weekend.driver1Knowledge, weekend.driver2Knowledge],
   });
+  useEffect(() => {
+    simCtxRef.current.playerKnowledge = [weekend.driver1Knowledge, weekend.driver2Knowledge];
+  }, [weekend.driver1Knowledge, weekend.driver2Knowledge]);
+
   const [hudTick, setHudTick] = useState(0);
-  const [raceSpeed, setRaceSpeed] = useState<RaceSpeed>(1);
+  const [raceSpeed, setRaceSpeed] = useState<RaceSpeed>(0);
   const [cameraMode, setCameraMode] = useState<BroadcastCameraMode>('P1');
   const [activeFollowSlot, setActiveFollowSlot] = useState<1 | 2>(1);
   const [isCircuitReady, setIsCircuitReady] = useState(false);
@@ -279,10 +330,44 @@ export default function RaceWeekendModal({
   const [p1Panel, setP1Panel] = useState<DriverPanelTab>(null);
   const [p2Panel, setP2Panel] = useState<DriverPanelTab>(null);
   const [timingCollapsed, setTimingCollapsed] = useState(false);
+  const [weatherCollapsed, setWeatherCollapsed] = useState(false);
   const [startLights, setStartLights] = useState<{ lit: number; started: boolean }>({
     lit: 0,
     started: false,
   });
+
+  // Session Countdown Timer & 3-Stage F1 Qualifying State (Q1 -> Q2 -> Q3)
+  const [qualiStage, setQualiStage] = useState<QualiStage>('Q1');
+  const [sessionElapsedSec, setSessionElapsedSec] = useState(0);
+  const [checkeredFlag, setCheckeredFlag] = useState(false);
+  const [q1Times, setQ1Times] = useState<Record<string, number>>({});
+  const [q2Times, setQ2Times] = useState<Record<string, number>>({});
+  const [q3Times, setQ3Times] = useState<Record<string, number>>({});
+  const [eliminatedQ1, setEliminatedQ1] = useState<string[]>([]);
+  const [eliminatedQ2, setEliminatedQ2] = useState<string[]>([]);
+  const [finalGridOrder, setFinalGridOrder] = useState<string[]>([]);
+
+  const qualiStageRef = useRef<QualiStage>(qualiStage);
+  const q1TimesRef = useRef<Record<string, number>>(q1Times);
+  const q2TimesRef = useRef<Record<string, number>>(q2Times);
+  const q3TimesRef = useRef<Record<string, number>>(q3Times);
+  const eliminatedQ1Ref = useRef<string[]>(eliminatedQ1);
+  const eliminatedQ2Ref = useRef<string[]>(eliminatedQ2);
+  const finalGridOrderRef = useRef<string[]>(finalGridOrder);
+  const currentWeatherRef = useRef<WeatherCondition>(currentWeather);
+  const qualiCompoundRef = useRef<TireCompound>(qualiCompound);
+  const weekendRef = useRef<RaceWeekendSetupState>(weekend);
+
+  qualiStageRef.current = qualiStage;
+  q1TimesRef.current = q1Times;
+  q2TimesRef.current = q2Times;
+  q3TimesRef.current = q3Times;
+  eliminatedQ1Ref.current = eliminatedQ1;
+  eliminatedQ2Ref.current = eliminatedQ2;
+  finalGridOrderRef.current = finalGridOrder;
+  currentWeatherRef.current = currentWeather;
+  qualiCompoundRef.current = qualiCompound;
+  weekendRef.current = weekend;
 
   // Real GLB track mapping, local Cache API download progress, and device RAM quality selector
   const glbTrack = useMemo(
@@ -436,60 +521,382 @@ export default function RaceWeekendModal({
     });
   };
 
-  const runQualifying = () => {
-    setWeekend((prev) => simulateQualifyingGrid(career, prev));
+  const sortDriversByTimes = (
+    driverIds: string[],
+    timesMap: Record<string, number>,
+    fallbackOrder: string[]
+  ): string[] => {
+    return [...driverIds].sort((a, b) => {
+      const ta = timesMap[a];
+      const tb = timesMap[b];
+      const hasA = typeof ta === 'number' && ta > 0;
+      const hasB = typeof tb === 'number' && tb > 0;
+      if (hasA && hasB) return ta - tb;
+      if (hasA) return -1;
+      if (hasB) return 1;
+      return fallbackOrder.indexOf(a) - fallbackOrder.indexOf(b);
+    });
   };
 
-  const resetCarsForTrackSession = (compound: TireCompound) => {
-    const baseCars = createInitialRaceCars(career, weekend, compound);
-    // Start Practice 3D & Qualifying 3D with cars stationary in the garage stalls
-    carsRef.current = baseCars.map((c) => ({
+  const resetCarsForTrackSession = (
+    compound: TireCompound,
+    mode: 'PRACTICE' | 'QUALIFYING',
+    elimQ1Ids: string[] = [],
+    elimQ2Ids: string[] = []
+  ) => {
+    const elim1Set = new Set(elimQ1Ids);
+    const elim2Set = new Set(elimQ2Ids);
+    const baseCars = createInitialRaceCars(career, weekendRef.current, compound);
+    let aiStagger = 0;
+    carsRef.current = baseCars.map((c) => {
+      const elimStage: 'Q1' | 'Q2' | null = elim1Set.has(c.driverId)
+        ? 'Q1'
+        : elim2Set.has(c.driverId)
+          ? 'Q2'
+          : null;
+      const staggerSec = c.isPlayer || elimStage ? 0 : 1.4 + aiStagger++ * 1.05;
+      return {
+        ...c,
+        inPitLane: true,
+        pitPhase: 'STOPPED',
+        pitTimerSec: elimStage ? 9999 : staggerSec,
+        pitRequested: false,
+        trackProgress: 0,
+        smoothLateral: 0,
+        currentSpeed: 0,
+        speedKmh: 0,
+        lap: 1,
+        bestLapSec: 0,
+        lastLapSec: 0,
+        qualifyingBestSec: 0,
+        eliminatedInStage: elimStage,
+        onOutLap: false,
+        stintLapsDone: 0,
+        targetRunLaps: mode === 'QUALIFYING' ? 1 : 2,
+        finishedFlagLap: false,
+      };
+    });
+    simCtxRef.current = {
+      ...simCtxRef.current,
+      raceTimeSec: 0,
+      sessionCheckeredFlag: false,
+      playerKnowledge: [weekendRef.current.driver1Knowledge, weekendRef.current.driver2Knowledge],
+    };
+    setSessionElapsedSec(0);
+    setCheckeredFlag(false);
+    setHudTick((t) => t + 1);
+  };
+
+  const resetQualifyingToQ1 = (openChoiceModal: boolean) => {
+    qualiStageRef.current = 'Q1';
+    q1TimesRef.current = {};
+    q2TimesRef.current = {};
+    q3TimesRef.current = {};
+    eliminatedQ1Ref.current = [];
+    eliminatedQ2Ref.current = [];
+    finalGridOrderRef.current = [];
+    setQualiStage('Q1');
+    setQ1Times({});
+    setQ2Times({});
+    setQ3Times({});
+    setEliminatedQ1([]);
+    setEliminatedQ2([]);
+    setFinalGridOrder([]);
+    resetCarsForTrackSession(qualiCompoundRef.current, 'QUALIFYING', [], []);
+    setRaceSpeed(openChoiceModal ? 0 : 1);
+  };
+
+  const collectStageTimesFromCars = (baseTimes: Record<string, number>): Record<string, number> => {
+    const next = { ...baseTimes };
+    carsRef.current.forEach((c) => {
+      if (c.qualifyingBestSec && c.qualifyingBestSec > 0) {
+        const prev = next[c.driverId];
+        if (!prev || c.qualifyingBestSec < prev) {
+          next[c.driverId] = c.qualifyingBestSec;
+        }
+      }
+    });
+    return next;
+  };
+
+  const fillMissingTimes = (
+    driverIds: string[],
+    timesMap: Record<string, number>,
+    includePlayers: boolean
+  ): Record<string, number> => {
+    const next = { ...timesMap };
+    const wCond = currentWeatherRef.current;
+    const comp = qualiCompoundRef.current;
+    const wk = weekendRef.current;
+    driverIds.forEach((id) => {
+      if (next[id] && next[id] > 0) return;
+      const car = carsRef.current.find((c) => c.driverId === id);
+      if (car?.isPlayer && !includePlayers) return;
+      const slotFeel = car?.isPlayer
+        ? car.playerSlot === 1
+          ? wk.driver1Knowledge
+          : wk.driver2Knowledge
+        : undefined;
+      const dryOrWetComp = car?.isPlayer
+        ? comp
+        : wCond === WeatherCondition.HEAVY_RAIN
+          ? TireCompound.WET
+          : wCond === WeatherCondition.LIGHT_RAIN
+            ? TireCompound.INTERMEDIATE
+            : TireCompound.SOFT;
+      next[id] = computePracticeQualiLapTime(
+        career,
+        id,
+        dryOrWetComp,
+        wCond,
+        slotFeel,
+        'ATTACCO',
+        'SORPASSO'
+      );
+    });
+    return next;
+  };
+
+  const advanceQualifyingStage = (simulateUnsetPlayers = false) => {
+    const stage = qualiStageRef.current;
+    const fallbackOrder = weekendRef.current.gridOrder;
+    const allIds = carsRef.current.map((c) => c.driverId);
+
+    if (stage === 'Q1') {
+      const mergedQ1 = fillMissingTimes(
+        allIds,
+        collectStageTimesFromCars(q1TimesRef.current),
+        simulateUnsetPlayers
+      );
+      const sorted20 = sortDriversByTimes(allIds, mergedQ1, fallbackOrder);
+      const elim1 = sorted20.slice(15, 20);
+      q1TimesRef.current = mergedQ1;
+      eliminatedQ1Ref.current = elim1;
+      qualiStageRef.current = 'Q2';
+      q2TimesRef.current = {};
+      setQ1Times(mergedQ1);
+      setEliminatedQ1(elim1);
+      setQ2Times({});
+      setQualiStage('Q2');
+      setWeekend((prev) => ({
+        ...prev,
+        gridOrder: sorted20,
+        qualifyingTimes: { ...mergedQ1 },
+      }));
+      resetCarsForTrackSession(qualiCompoundRef.current, 'QUALIFYING', elim1, []);
+      return;
+    }
+
+    if (stage === 'Q2') {
+      const elim1 = eliminatedQ1Ref.current;
+      const q2Pool = allIds.filter((id) => !elim1.includes(id));
+      const mergedQ2 = fillMissingTimes(
+        q2Pool,
+        collectStageTimesFromCars(q2TimesRef.current),
+        simulateUnsetPlayers
+      );
+      const sorted15 = sortDriversByTimes(q2Pool, mergedQ2, fallbackOrder);
+      const elim2 = sorted15.slice(10, 15);
+      q2TimesRef.current = mergedQ2;
+      eliminatedQ2Ref.current = elim2;
+      qualiStageRef.current = 'Q3';
+      q3TimesRef.current = {};
+      setQ2Times(mergedQ2);
+      setEliminatedQ2(elim2);
+      setQ3Times({});
+      setQualiStage('Q3');
+      setWeekend((prev) => ({
+        ...prev,
+        gridOrder: [...sorted15, ...elim1],
+        qualifyingTimes: { ...q1TimesRef.current, ...mergedQ2 },
+      }));
+      resetCarsForTrackSession(qualiCompoundRef.current, 'QUALIFYING', elim1, elim2);
+      return;
+    }
+
+    if (stage === 'Q3') {
+      const elim1 = eliminatedQ1Ref.current;
+      const elim2 = eliminatedQ2Ref.current;
+      const q3Pool = allIds.filter((id) => !elim1.includes(id) && !elim2.includes(id));
+      const mergedQ3 = fillMissingTimes(
+        q3Pool,
+        collectStageTimesFromCars(q3TimesRef.current),
+        simulateUnsetPlayers
+      );
+      const sorted10 = sortDriversByTimes(q3Pool, mergedQ3, fallbackOrder);
+      const officialGrid = [...sorted10, ...elim2, ...elim1];
+      const finalTimes: Record<string, number> = {};
+      elim1.forEach((id) => {
+        if (q1TimesRef.current[id]) finalTimes[id] = q1TimesRef.current[id];
+      });
+      elim2.forEach((id) => {
+        if (q2TimesRef.current[id]) finalTimes[id] = q2TimesRef.current[id];
+      });
+      sorted10.forEach((id) => {
+        if (mergedQ3[id]) finalTimes[id] = mergedQ3[id];
+      });
+
+      q3TimesRef.current = mergedQ3;
+      finalGridOrderRef.current = officialGrid;
+      qualiStageRef.current = 'FINISHED';
+      setQ3Times(mergedQ3);
+      setFinalGridOrder(officialGrid);
+      setQualiStage('FINISHED');
+      setCheckeredFlag(false);
+      setRaceSpeed(0);
+      setWeekend((prev) => ({
+        ...prev,
+        qualifyingDone: true,
+        gridOrder: officialGrid,
+        qualifyingTimes: finalTimes,
+      }));
+      carsRef.current = carsRef.current.map((c) => ({
+        ...c,
+        inPitLane: true,
+        pitPhase: 'STOPPED',
+        pitRequested: false,
+        currentSpeed: 0,
+        speedKmh: 0,
+        eliminatedInStage: elim1.includes(c.driverId)
+          ? 'Q1'
+          : elim2.includes(c.driverId)
+            ? 'Q2'
+            : null,
+      }));
+      setHudTick((t) => t + 1);
+    }
+  };
+
+  const simulateFullQualifying = (): RaceWeekendSetupState => {
+    const fallbackOrder = weekendRef.current.gridOrder;
+    const allIds = carsRef.current.map((c) => c.driverId);
+    const stage = qualiStageRef.current;
+
+    let resQ1 = { ...q1TimesRef.current };
+    let elim1 = [...eliminatedQ1Ref.current];
+    if (stage === 'Q1') {
+      resQ1 = fillMissingTimes(allIds, collectStageTimesFromCars(resQ1), true);
+      const sorted20 = sortDriversByTimes(allIds, resQ1, fallbackOrder);
+      elim1 = sorted20.slice(15, 20);
+    }
+
+    const q2Pool = allIds.filter((id) => !elim1.includes(id));
+    let resQ2 = { ...q2TimesRef.current };
+    let elim2 = [...eliminatedQ2Ref.current];
+    if (stage === 'Q1' || stage === 'Q2') {
+      const liveQ2 = stage === 'Q2' ? collectStageTimesFromCars(resQ2) : {};
+      resQ2 = fillMissingTimes(q2Pool, { ...resQ2, ...liveQ2 }, true);
+      const sorted15 = sortDriversByTimes(q2Pool, resQ2, fallbackOrder);
+      elim2 = sorted15.slice(10, 15);
+    }
+
+    const q3Pool = allIds.filter((id) => !elim1.includes(id) && !elim2.includes(id));
+    let resQ3 = { ...q3TimesRef.current };
+    const liveQ3 = stage === 'Q3' ? collectStageTimesFromCars(resQ3) : {};
+    resQ3 = fillMissingTimes(q3Pool, { ...resQ3, ...liveQ3 }, true);
+    const sorted10 = sortDriversByTimes(q3Pool, resQ3, fallbackOrder);
+
+    const officialGrid =
+      stage === 'FINISHED' && finalGridOrderRef.current.length === allIds.length
+        ? finalGridOrderRef.current
+        : [...sorted10, ...elim2, ...elim1];
+
+    const finalTimes: Record<string, number> = {};
+    elim1.forEach((id) => {
+      if (resQ1[id]) finalTimes[id] = resQ1[id];
+    });
+    elim2.forEach((id) => {
+      if (resQ2[id]) finalTimes[id] = resQ2[id];
+    });
+    sorted10.forEach((id) => {
+      if (resQ3[id]) finalTimes[id] = resQ3[id];
+    });
+
+    q1TimesRef.current = resQ1;
+    q2TimesRef.current = resQ2;
+    q3TimesRef.current = resQ3;
+    eliminatedQ1Ref.current = elim1;
+    eliminatedQ2Ref.current = elim2;
+    finalGridOrderRef.current = officialGrid;
+    qualiStageRef.current = 'FINISHED';
+
+    setQ1Times(resQ1);
+    setQ2Times(resQ2);
+    setQ3Times(resQ3);
+    setEliminatedQ1(elim1);
+    setEliminatedQ2(elim2);
+    setFinalGridOrder(officialGrid);
+    setQualiStage('FINISHED');
+    setCheckeredFlag(false);
+    setRaceSpeed(0);
+
+    const updatedWeekend: RaceWeekendSetupState = {
+      ...weekendRef.current,
+      qualifyingDone: true,
+      gridOrder: officialGrid,
+      qualifyingTimes: finalTimes,
+    };
+    setWeekend(updatedWeekend);
+
+    carsRef.current = carsRef.current.map((c) => ({
       ...c,
       inPitLane: true,
       pitPhase: 'STOPPED',
-      trackProgress: 0,
-      smoothLateral: 0,
+      pitRequested: false,
       currentSpeed: 0,
       speedKmh: 0,
-      lap: 1,
+      eliminatedInStage: elim1.includes(c.driverId)
+        ? 'Q1'
+        : elim2.includes(c.driverId)
+          ? 'Q2'
+          : null,
     }));
     setHudTick((t) => t + 1);
+    return updatedWeekend;
   };
 
   const enterQualifying = () => {
     runPracticeStint();
-    runQualifying();
-    resetCarsForTrackSession(qualiCompound);
     setP1Panel(null);
     setP2Panel(null);
     setSetupModalSlot(null);
-    setRaceSpeed(1);
+    resetQualifyingToQ1(true);
     setPhase('QUALIFYING');
     setSessionChoice('QUALIFYING');
   };
 
   const enterPractice = () => {
-    resetCarsForTrackSession(qualiCompound);
+    resetCarsForTrackSession(qualiCompoundRef.current, 'PRACTICE');
     setP1Panel(null);
     setP2Panel(null);
     setSetupModalSlot(null);
     setRaceSpeed(1);
     setPhase('PRACTICE');
-    setSessionChoice('PRACTICE');
+    setSessionChoice(null);
   };
 
   const sendCarOutFromBox = (slot: 1 | 2) => {
-    updatePlayerCar(slot, (c) => ({
-      ...c,
-      compound: c.nextCompound,
-      tireWear: 100,
-      tireTemp: 74,
-      inPitLane: true,
-      pitPhase: 'EXITING',
-      trackProgress: 0.01,
-      currentSpeed: 12,
-      speedKmh: 80,
-    }));
+    updatePlayerCar(slot, (c) => {
+      if (c.eliminatedInStage || (phaseRef.current === 'QUALIFYING' && qualiStageRef.current === 'FINISHED')) {
+        return c;
+      }
+      return {
+        ...c,
+        compound: c.nextCompound,
+        tireWear: 100,
+        tireTemp: 74,
+        inPitLane: true,
+        pitPhase: 'EXITING',
+        pitRequested: false,
+        onOutLap: true,
+        stintLapsDone: 0,
+        targetRunLaps: phaseRef.current === 'QUALIFYING' ? 1 : 2,
+        finishedFlagLap: false,
+        trackProgress: 0.01,
+        currentSpeed: 12,
+        speedKmh: 80,
+      };
+    });
   };
 
   const callCarToBoxImmediate = (slot: 1 | 2) => {
@@ -499,6 +906,8 @@ export default function RaceWeekendModal({
       tireWear: 100,
       inPitLane: true,
       pitPhase: 'STOPPED',
+      pitRequested: false,
+      onOutLap: false,
       trackProgress: 0,
       currentSpeed: 0,
       speedKmh: 0,
@@ -506,18 +915,26 @@ export default function RaceWeekendModal({
   };
 
   const startRace3D = () => {
-    const startWeather = weekend.forecast[0];
-    carsRef.current = createInitialRaceCars(career, weekend, qualiCompound);
+    const weekendForRace =
+      qualiStageRef.current === 'FINISHED' && weekendRef.current.qualifyingDone
+        ? weekendRef.current
+        : simulateFullQualifying();
+    const startWeather = weekendForRace.forecast[0];
+    carsRef.current = createInitialRaceCars(career, weekendForRace, qualiCompoundRef.current);
     simCtxRef.current = {
       scLapsRemaining: 0,
       scEventsCount: 0,
       crashesCount: 0,
       raceTimeSec: 0,
+      sessionCheckeredFlag: false,
+      playerKnowledge: [weekendForRace.driver1Knowledge, weekendForRace.driver2Knowledge],
     };
     setCurrentWeather(startWeather);
     setSafetyCarLaps(0);
     setLeaderLap(1);
     setRaceTimeSec(0);
+    setSessionElapsedSec(0);
+    setCheckeredFlag(false);
     setRaceSpeed(1);
     setCameraMode('P1');
     setActiveFollowSlot(1);
@@ -531,6 +948,9 @@ export default function RaceWeekendModal({
 
   // React HUD snapshot callback invoked by RaceCircuit3D every 500ms (decoupled from 60 FPS WebGL loop)
   const handleHudSync = (snap: RaceHudSnapshot) => {
+    const baseRealLap = 74 + circuit.lengthKm * 2.2;
+    const timerScale = baseRealLap / BASE_LAP_SECONDS;
+
     if (phaseRef.current === 'RACE_3D') {
       setCurrentWeather(snap.activeWeather);
       setSafetyCarLaps(snap.scLapsRemaining);
@@ -542,6 +962,54 @@ export default function RaceWeekendModal({
         setRaceSpeed(0);
         setPhase('PODIUM');
         return;
+      }
+    } else if (phaseRef.current === 'PRACTICE') {
+      const elapsed = snap.raceTimeSec * timerScale;
+      setCurrentWeather(snap.activeWeather);
+      setSessionElapsedSec(elapsed);
+      if (elapsed >= PRACTICE_DURATION_SEC && !simCtxRef.current.sessionCheckeredFlag) {
+        simCtxRef.current.sessionCheckeredFlag = true;
+        setCheckeredFlag(true);
+      }
+    } else if (phaseRef.current === 'QUALIFYING') {
+      const stage = qualiStageRef.current;
+      if (stage !== 'FINISHED') {
+        const duration = QUALI_STAGE_DURATIONS[stage];
+        const elapsed = snap.raceTimeSec * timerScale;
+        setCurrentWeather(snap.activeWeather);
+        setSessionElapsedSec(elapsed);
+
+        if (stage === 'Q1') {
+          const updated = collectStageTimesFromCars(q1TimesRef.current);
+          q1TimesRef.current = updated;
+          setQ1Times(updated);
+        } else if (stage === 'Q2') {
+          const updated = collectStageTimesFromCars(q2TimesRef.current);
+          q2TimesRef.current = updated;
+          setQ2Times(updated);
+        } else if (stage === 'Q3') {
+          const updated = collectStageTimesFromCars(q3TimesRef.current);
+          q3TimesRef.current = updated;
+          setQ3Times(updated);
+        }
+
+        if (elapsed >= duration) {
+          if (!simCtxRef.current.sessionCheckeredFlag) {
+            simCtxRef.current.sessionCheckeredFlag = true;
+            setCheckeredFlag(true);
+          }
+          const allActiveFinished = carsRef.current.every(
+            (c) =>
+              c.retired ||
+              Boolean(c.eliminatedInStage) ||
+              c.inPitLane ||
+              Boolean(c.finishedFlagLap)
+          );
+          if (allActiveFinished || elapsed >= duration + 160) {
+            advanceQualifyingStage(false);
+            return;
+          }
+        }
       }
     }
 
@@ -651,6 +1119,23 @@ export default function RaceWeekendModal({
     : 1;
   const waterPct = weatherWaterPct(currentWeather);
   const gripPct = weatherGripPct(currentWeather, leaderLap, circuit.laps);
+  const weatherCenterLevel =
+    career.buildings.find((b) => b.name.toLowerCase().includes('meteo'))?.level ??
+    getBuildingLevel(career, 'centroTelemetria');
+  const visibleForecastHorizon =
+    weatherCenterLevel <= 1
+      ? 3
+      : weatherCenterLevel === 2
+        ? 6
+        : weatherCenterLevel === 3
+          ? 10
+          : circuit.laps;
+  const baseForecastLap = phase === 'RACE_3D' ? Math.max(1, leaderLap) : 0;
+  const remainingForecastLaps = Math.max(1, circuit.laps - baseForecastLap);
+  const totalChartLaps =
+    weatherCenterLevel >= 4
+      ? remainingForecastLaps
+      : Math.min(remainingForecastLaps, Math.max(visibleForecastHorizon + 5, 12));
 
   const renderDriverCard = (
     slot: 1 | 2,
@@ -1094,22 +1579,50 @@ export default function RaceWeekendModal({
                   <SlidersHorizontal className="w-2.5 h-2.5 shrink-0" />
                   <span>Strategia</span>
                 </button>
-                <button
-                  onClick={() => {
-                    if (car.inPitLane && car.pitPhase === 'STOPPED') {
-                      sendCarOutFromBox(slot);
-                    } else {
-                      callCarToBoxImmediate(slot);
-                    }
-                  }}
-                  className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer border whitespace-nowrap ${
-                    car.inPitLane && car.pitPhase === 'STOPPED'
-                      ? 'bg-emerald-600/35 border-emerald-500 text-emerald-200'
-                      : 'bg-zinc-900 border-white/10 text-zinc-200 hover:bg-zinc-800'
-                  }`}
-                >
-                  {car.inPitLane && car.pitPhase === 'STOPPED' ? 'Esci Box' : 'BOX'}
-                </button>
+                {(() => {
+                  const playerElimStage =
+                    phase === 'QUALIFYING'
+                      ? car.eliminatedInStage ??
+                        (eliminatedQ1.includes(car.driverId)
+                          ? 'Q1'
+                          : eliminatedQ2.includes(car.driverId)
+                            ? 'Q2'
+                            : null)
+                      : null;
+                  const qualiFinished = phase === 'QUALIFYING' && qualiStage === 'FINISHED';
+                  if (playerElimStage) {
+                    return (
+                      <span className="px-2 py-1 rounded-md text-[10px] font-black border border-rose-500/60 bg-rose-950/85 text-rose-300 whitespace-nowrap">
+                        OUT {playerElimStage}
+                      </span>
+                    );
+                  }
+                  if (qualiFinished) {
+                    return (
+                      <span className="px-2 py-1 rounded-md text-[10px] font-bold border border-white/10 bg-zinc-900 text-zinc-400 whitespace-nowrap">
+                        GRIGLIA
+                      </span>
+                    );
+                  }
+                  return (
+                    <button
+                      onClick={() => {
+                        if (car.inPitLane && car.pitPhase === 'STOPPED') {
+                          sendCarOutFromBox(slot);
+                        } else {
+                          callCarToBoxImmediate(slot);
+                        }
+                      }}
+                      className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer border whitespace-nowrap ${
+                        car.inPitLane && car.pitPhase === 'STOPPED'
+                          ? 'bg-emerald-600/35 border-emerald-500 text-emerald-200'
+                          : 'bg-zinc-900 border-white/10 text-zinc-200 hover:bg-zinc-800'
+                      }`}
+                    >
+                      {car.inPitLane && car.pitPhase === 'STOPPED' ? 'Esci Box' : 'BOX'}
+                    </button>
+                  );
+                })()}
               </>
             ) : (
               <>
@@ -1309,15 +1822,23 @@ export default function RaceWeekendModal({
           <div className="min-w-0">
             <div className="font-display text-xs font-bold text-white leading-tight truncate">
               {phase === 'PRACTICE'
-                ? `1. Libere · ${circuit.name}`
+                ? `Libere · ${circuit.name}`
                 : phase === 'QUALIFYING'
-                  ? `2. Quali · ${circuit.name}`
+                  ? `${qualiStage === 'FINISHED' ? 'Griglia' : qualiStage} · ${circuit.name}`
                   : circuit.name}
             </div>
             <div className="text-[10px] font-mono-tabular text-rose-400 leading-tight mt-0.5 truncate">
               {phase === 'RACE_3D'
                 ? `GIRO ${leaderLap}/${circuit.laps} · ${Math.floor(raceTimeSec)}s`
-                : `${circuit.country} · ${circuit.laps}g`}
+                : phase === 'QUALIFYING'
+                  ? qualiStage === 'Q1'
+                    ? 'Q1 · Top 15 avanzano'
+                    : qualiStage === 'Q2'
+                      ? 'Q2 · Top 10 avanzano'
+                      : qualiStage === 'Q3'
+                        ? 'Q3 · Lotta Pole P1–P10'
+                        : 'Griglia Ufficiale P1–P20'
+                  : `${circuit.country} · ${circuit.laps}g`}
             </div>
           </div>
 
@@ -1330,8 +1851,95 @@ export default function RaceWeekendModal({
         </div>
       </div>
 
-      {/* TOP-CENTER SESSION & QUALITY CONTROLS BAR (centered z-30, zero overlap with left timing tower or right minimap) */}
+      {/* TOP-CENTER SESSION TIMER, STAGE INDICATOR, CONTROLS & QUALITY BAR */}
       <div className="absolute top-2.5 left-[194px] right-[194px] z-30 flex flex-wrap items-center justify-center gap-1.5 pointer-events-auto">
+        {/* Session Countdown Timer & Progress Bar (Practice & Qualifying Q1/Q2/Q3) */}
+        {(phase === 'PRACTICE' || phase === 'QUALIFYING') &&
+          (() => {
+            const totalDur =
+              phase === 'PRACTICE'
+                ? PRACTICE_DURATION_SEC
+                : qualiStage === 'FINISHED'
+                  ? 1
+                  : QUALI_STAGE_DURATIONS[qualiStage];
+            const remSec =
+              qualiStage === 'FINISHED' ? 0 : Math.max(0, totalDur - sessionElapsedSec);
+            const pctLeft =
+              qualiStage === 'FINISHED'
+                ? 0
+                : Math.max(0, Math.min(100, (remSec / totalDur) * 100));
+            const isUnder1Min = remSec > 0 && remSec <= 60;
+            const isUnder3Min = remSec > 60 && remSec <= 180;
+            const barColor =
+              remSec <= 0
+                ? 'bg-zinc-600'
+                : isUnder1Min
+                  ? 'bg-rose-500 animate-pulse'
+                  : isUnder3Min
+                    ? 'bg-amber-400'
+                    : 'bg-emerald-500';
+            const timeTextColor =
+              remSec <= 0
+                ? 'text-zinc-300'
+                : isUnder1Min
+                  ? 'text-rose-400 animate-pulse'
+                  : isUnder3Min
+                    ? 'text-amber-300'
+                    : 'text-emerald-300';
+            const stageTag =
+              phase === 'PRACTICE'
+                ? 'FP'
+                : qualiStage === 'FINISHED'
+                  ? 'FINE Q3'
+                  : qualiStage;
+
+            return (
+              <div className="bg-[#0c0f14]/94 border border-white/15 rounded-xl px-2.5 py-1 flex items-center gap-2 shadow-lg">
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-black tracking-wide whitespace-nowrap ${
+                    phase === 'PRACTICE'
+                      ? 'bg-sky-600/30 border border-sky-500/60 text-sky-300'
+                      : qualiStage === 'Q3'
+                        ? 'bg-violet-600/35 border border-violet-400/70 text-violet-200'
+                        : qualiStage === 'FINISHED'
+                          ? 'bg-emerald-600/35 border border-emerald-500/60 text-emerald-300'
+                          : 'bg-rose-600/30 border border-rose-500/60 text-rose-300'
+                  }`}
+                >
+                  {stageTag}
+                </span>
+
+                <div className="flex flex-col gap-0.5 min-w-[92px]">
+                  <div className="flex items-center justify-between gap-2 leading-none">
+                    <span className={`font-mono-tabular text-xs font-black ${timeTextColor}`}>
+                      {qualiStage === 'FINISHED' ? '00:00' : formatCountdownMMSS(remSec)}
+                    </span>
+                    <span className="text-[9px] text-zinc-400 font-semibold whitespace-nowrap">
+                      {phase === 'PRACTICE'
+                        ? 'Prove'
+                        : qualiStage === 'FINISHED'
+                          ? 'Griglia'
+                          : 'Tempo'}
+                    </span>
+                  </div>
+                  <div className="w-24 sm:w-28 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                      style={{ width: `${pctLeft}%` }}
+                    />
+                  </div>
+                </div>
+
+                {(checkeredFlag || (remSec <= 0 && qualiStage !== 'FINISHED')) && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-zinc-100 text-zinc-950 text-[9px] font-black tracking-wide flex items-center gap-1 whitespace-nowrap">
+                    <Flag className="w-2.5 h-2.5" />
+                    BANDIERA A SCACCHI
+                  </span>
+                )}
+              </div>
+            );
+          })()}
+
         {/* Compact 3D Quality Selector (defaults to Alta on > 4GB RAM) */}
         <div
           className="bg-[#0c0f14]/92 border border-white/15 rounded-xl p-1 flex items-center gap-0.5 text-[10px]"
@@ -1388,64 +1996,102 @@ export default function RaceWeekendModal({
         )}
 
         {/* Qualifying Session Actions */}
-        {phase === 'QUALIFYING' && (
-          <div className="flex flex-wrap items-center justify-center gap-1.5">
-            <div className="bg-[#0c0f14]/92 border border-white/15 rounded-xl p-1 flex items-center gap-0.5">
-              {(
-                [
-                  TireCompound.SOFT,
-                  TireCompound.MEDIUM,
-                  TireCompound.HARD,
-                  TireCompound.INTERMEDIATE,
-                  TireCompound.WET,
-                ] as TireCompound[]
-              ).map((tc) => (
+        {phase === 'QUALIFYING' &&
+          (() => {
+            const playerCarsInBoxWithTime = [p1Car, p2Car]
+              .filter((c) => c && !c.eliminatedInStage)
+              .every(
+                (c) =>
+                  Boolean(c?.inPitLane && c.pitPhase === 'STOPPED') &&
+                  Boolean(c?.qualifyingBestSec && c.qualifyingBestSec > 0)
+              );
+
+            return (
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                {qualiStage !== 'FINISHED' && (
+                  <div className="bg-[#0c0f14]/92 border border-white/15 rounded-xl p-1 flex items-center gap-0.5">
+                    {(
+                      [
+                        TireCompound.SOFT,
+                        TireCompound.MEDIUM,
+                        TireCompound.HARD,
+                        TireCompound.INTERMEDIATE,
+                        TireCompound.WET,
+                      ] as TireCompound[]
+                    ).map((tc) => (
+                      <button
+                        key={tc}
+                        onClick={() => setQualiCompound(tc)}
+                        title={`Mescola partenza: ${compoundLabel(tc)}`}
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer flex items-center gap-1 ${
+                          qualiCompound === tc
+                            ? 'bg-zinc-800 border-white text-white'
+                            : 'border-transparent text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full"
+                          style={{ backgroundColor: getTireCompoundColor(tc) }}
+                        />
+                        {compoundShort(tc)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {qualiStage !== 'FINISHED' && (
+                  <button
+                    onClick={() => advanceQualifyingStage(false)}
+                    className={`px-2.5 py-1.5 rounded-xl text-white text-[10px] font-black cursor-pointer whitespace-nowrap shadow-md ${
+                      playerCarsInBoxWithTime
+                        ? 'bg-emerald-600 hover:bg-emerald-500 ring-1 ring-emerald-300/60'
+                        : 'bg-sky-600 hover:bg-sky-500'
+                    }`}
+                  >
+                    {qualiStage === 'Q1'
+                      ? 'Passa a Q2 →'
+                      : qualiStage === 'Q2'
+                        ? 'Passa a Q3 →'
+                        : 'Concludi Q3 →'}
+                  </button>
+                )}
+
+                {qualiStage !== 'FINISHED' && (
+                  <button
+                    onClick={() => simulateFullQualifying()}
+                    className="px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold cursor-pointer flex items-center gap-1 whitespace-nowrap shadow-md"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    Simula Sessione
+                  </button>
+                )}
+
                 <button
-                  key={tc}
-                  onClick={() => setQualiCompound(tc)}
-                  title={`Mescola partenza: ${compoundLabel(tc)}`}
-                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer flex items-center gap-1 ${
-                    qualiCompound === tc
-                      ? 'bg-zinc-800 border-white text-white'
-                      : 'border-transparent text-zinc-400 hover:text-white'
+                  onClick={enterPractice}
+                  className="px-2 py-1.5 rounded-xl bg-zinc-900/95 hover:bg-zinc-800 border border-white/10 text-[10px] text-zinc-200 cursor-pointer whitespace-nowrap"
+                >
+                  ← Libere
+                </button>
+                <button
+                  onClick={startRace3D}
+                  className={`px-3 py-1.5 rounded-xl text-white text-[10px] font-black cursor-pointer flex items-center gap-1 whitespace-nowrap shadow-md ${
+                    qualiStage === 'FINISHED'
+                      ? 'bg-emerald-600 hover:bg-emerald-500 ring-1 ring-emerald-300/60'
+                      : 'bg-rose-600 hover:bg-rose-500'
                   }`}
                 >
-                  <span
-                    className="w-2.5 h-2.5 rounded-full"
-                    style={{ backgroundColor: getTireCompoundColor(tc) }}
-                  />
-                  {compoundShort(tc)}
+                  <Flag className="w-3 h-3" />
+                  Avvia Gara 3D →
                 </button>
-              ))}
-            </div>
-            <button
-              onClick={runQualifying}
-              className="px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold cursor-pointer flex items-center gap-1 whitespace-nowrap shadow-md"
-            >
-              <Sparkles className="w-3 h-3" />
-              Simula Sessione
-            </button>
-            <button
-              onClick={enterPractice}
-              className="px-2 py-1.5 rounded-xl bg-zinc-900/95 hover:bg-zinc-800 border border-white/10 text-[10px] text-zinc-200 cursor-pointer whitespace-nowrap"
-            >
-              ← Libere
-            </button>
-            <button
-              onClick={startRace3D}
-              className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-black cursor-pointer flex items-center gap-1 whitespace-nowrap shadow-md"
-            >
-              <Flag className="w-3 h-3" />
-              Avvia Gara 3D →
-            </button>
-            <button
-              onClick={onAbortToHQ}
-              className="px-2 py-1.5 rounded-xl bg-zinc-900/95 hover:bg-zinc-800 border border-white/10 text-[10px] text-zinc-300 cursor-pointer whitespace-nowrap"
-            >
-              Sede
-            </button>
-          </div>
-        )}
+                <button
+                  onClick={onAbortToHQ}
+                  className="px-2 py-1.5 rounded-xl bg-zinc-900/95 hover:bg-zinc-800 border border-white/10 text-[10px] text-zinc-300 cursor-pointer whitespace-nowrap"
+                >
+                  Sede
+                </button>
+              </div>
+            );
+          })()}
 
         {/* Compact GLB Track Status Badge (Race) */}
         {phase === 'RACE_3D' && (
@@ -1472,101 +2118,214 @@ export default function RaceWeekendModal({
         )}
       </div>
 
-      {/* TOP-RIGHT COMPACT VECTOR MINIMAP + SINGLE-ROW WATER/GRIP (NO backdrop-blur) */}
-      <div className="absolute top-2.5 right-2.5 z-20 w-44 bg-[#0c0f14]/92 border border-white/15 rounded-xl p-1.5 pointer-events-auto">
-        <div className="flex items-center justify-between text-[10px] mb-1">
-          <span className="flex items-center gap-1 font-semibold text-zinc-200">
-            {currentWeather === WeatherCondition.LIGHT_RAIN ||
-            currentWeather === WeatherCondition.HEAVY_RAIN ? (
-              <CloudRain className="w-3.5 h-3.5 text-sky-400" />
-            ) : currentWeather === WeatherCondition.NIGHT_DRY ? (
-              <Moon className="w-3.5 h-3.5 text-indigo-300" />
-            ) : (
-              <Sun className="w-3.5 h-3.5 text-amber-400" />
-            )}
-            {weatherLabel(currentWeather)}
-          </span>
-          <span className="font-mono-tabular text-zinc-400">Live</span>
-        </div>
-
-        <svg
-          viewBox={`0 0 ${minimapData.size} ${minimapData.size}`}
-          className="w-full h-24 rounded-lg bg-zinc-950/90 border border-white/5"
+      {/* TOP-RIGHT COLLAPSIBLE VECTOR MINIMAP + WEATHER FORECAST GRAPH (NO backdrop-blur) */}
+      {weatherCollapsed ? (
+        <button
+          type="button"
+          onClick={() => setWeatherCollapsed(false)}
+          title="Espandi Meteo e Minimappa"
+          className="absolute top-2.5 right-2.5 z-20 bg-[#0c0f14]/92 hover:bg-zinc-900 border border-white/15 rounded-xl px-2.5 py-1.5 flex items-center gap-2 text-[10px] font-mono-tabular text-zinc-200 pointer-events-auto cursor-pointer transition-colors"
         >
-          <path
-            d={minimapData.pathD}
-            fill="none"
-            stroke="#3f3f46"
-            strokeWidth={5.5}
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          />
-          <path
-            d={minimapData.pathD}
-            fill="none"
-            stroke="#a1a1aa"
-            strokeWidth={1.6}
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          />
-          <circle cx={minimapData.sfPt.x} cy={minimapData.sfPt.y} r={3} fill="#ffffff" />
-
-          {liveCars.map((car) => {
-            if (car.retired) return null;
-            const pt = getCarMinimapCoords(car.trackProgress);
-            const r = car.isPlayer ? 4.4 : 2.6;
-            const fill = car.isPlayer
-              ? car.playerSlot === 1
-                ? '#f97316'
-                : '#0ea5e9'
-              : car.livery.primaryColor;
-            return (
-              <circle
-                key={car.driverId}
-                cx={pt.x}
-                cy={pt.y}
-                r={r}
-                fill={fill}
-                stroke={car.isPlayer ? '#ffffff' : '#09090b'}
-                strokeWidth={car.isPlayer ? 1.4 : 0.7}
-              />
-            );
-          })}
-        </svg>
-
-        <div className="mt-1 space-y-1 text-[10px]">
-          <div className="flex items-center justify-between gap-2 font-mono-tabular">
-            <span className="text-zinc-300 flex items-center gap-0.5 whitespace-nowrap">
-              <Droplets className="w-2.5 h-2.5 text-sky-400 shrink-0" />
-              <span className="text-zinc-400">Acqua</span>{' '}
-              <span className={waterPct > 20 ? 'text-sky-300 font-bold' : 'text-zinc-200 font-semibold'}>
-                {waterPct}%
-              </span>
+          {currentWeather === WeatherCondition.LIGHT_RAIN ||
+          currentWeather === WeatherCondition.HEAVY_RAIN ? (
+            <CloudRain className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          ) : currentWeather === WeatherCondition.NIGHT_DRY ? (
+            <Moon className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+          ) : (
+            <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          )}
+          <span className="font-sans font-semibold text-zinc-100">Meteo</span>
+          <span className="text-zinc-500">·</span>
+          <span className={waterPct > 20 ? 'text-sky-300 font-bold' : 'text-zinc-200 font-semibold'}>
+            Acqua {waterPct}%
+          </span>
+          <span className="text-zinc-500">·</span>
+          <span className="text-emerald-300 font-bold">Grip {gripPct}%</span>
+          <ChevronDown className="w-3.5 h-3.5 text-zinc-400 ml-0.5 shrink-0" />
+        </button>
+      ) : (
+        <div className="absolute top-2.5 right-2.5 z-20 w-52 bg-[#0c0f14]/92 border border-white/15 rounded-xl p-1.5 pointer-events-auto">
+          <div className="flex items-center justify-between text-[10px] mb-1">
+            <span className="flex items-center gap-1 font-semibold text-zinc-200">
+              {currentWeather === WeatherCondition.LIGHT_RAIN ||
+              currentWeather === WeatherCondition.HEAVY_RAIN ? (
+                <CloudRain className="w-3.5 h-3.5 text-sky-400" />
+              ) : currentWeather === WeatherCondition.NIGHT_DRY ? (
+                <Moon className="w-3.5 h-3.5 text-indigo-300" />
+              ) : (
+                <Sun className="w-3.5 h-3.5 text-amber-400" />
+              )}
+              {weatherLabel(currentWeather)}
             </span>
-            <span className="text-zinc-300 whitespace-nowrap">
-              <span className="text-zinc-400">Grip</span>{' '}
-              <span className="text-emerald-300 font-bold">{gripPct}%</span>
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-1 pt-1 border-t border-white/10">
-            {weekend.forecast.map((w, i) => (
-              <span
-                key={i}
-                title={`Fase ${i + 1}: ${weatherLabel(w)}`}
-                className="flex-1 py-0.5 rounded bg-zinc-900 flex items-center justify-center"
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono-tabular text-zinc-400">Live</span>
+              <button
+                type="button"
+                onClick={() => setWeatherCollapsed(true)}
+                title="Comprimi Meteo e Minimappa"
+                className="p-0.5 rounded hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer transition-colors"
               >
-                {w === WeatherCondition.LIGHT_RAIN || w === WeatherCondition.HEAVY_RAIN ? (
-                  <CloudRain className="w-3 h-3 text-sky-400" />
-                ) : w === WeatherCondition.NIGHT_DRY ? (
-                  <Moon className="w-3 h-3 text-indigo-300" />
-                ) : (
-                  <Sun className="w-3 h-3 text-amber-400" />
-                )}
+                <ChevronUp className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <svg
+            viewBox={`0 0 ${minimapData.size} ${minimapData.size}`}
+            className="w-full h-24 rounded-lg bg-zinc-950/90 border border-white/5"
+          >
+            <path
+              d={minimapData.pathD}
+              fill="none"
+              stroke="#3f3f46"
+              strokeWidth={5.5}
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+            <path
+              d={minimapData.pathD}
+              fill="none"
+              stroke="#a1a1aa"
+              strokeWidth={1.6}
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+            <circle cx={minimapData.sfPt.x} cy={minimapData.sfPt.y} r={3} fill="#ffffff" />
+
+            {liveCars.map((car) => {
+              if (car.retired) return null;
+              const pt = getCarMinimapCoords(car.trackProgress);
+              const r = car.isPlayer ? 4.4 : 2.6;
+              const fill = car.isPlayer
+                ? car.playerSlot === 1
+                  ? '#f97316'
+                  : '#0ea5e9'
+                : car.livery.primaryColor;
+              return (
+                <circle
+                  key={car.driverId}
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={r}
+                  fill={fill}
+                  stroke={car.isPlayer ? '#ffffff' : '#09090b'}
+                  strokeWidth={car.isPlayer ? 1.4 : 0.7}
+                />
+              );
+            })}
+          </svg>
+
+          <div className="mt-1 space-y-1 text-[10px]">
+            <div className="flex items-center justify-between gap-2 font-mono-tabular">
+              <span className="text-zinc-300 flex items-center gap-0.5 whitespace-nowrap">
+                <Droplets className="w-2.5 h-2.5 text-sky-400 shrink-0" />
+                <span className="text-zinc-400">Acqua</span>{' '}
+                <span className={waterPct > 20 ? 'text-sky-300 font-bold' : 'text-zinc-200 font-semibold'}>
+                  {waterPct}%
+                </span>
               </span>
-            ))}
+              <span className="text-zinc-300 whitespace-nowrap">
+                <span className="text-zinc-400">Grip</span>{' '}
+                <span className="text-emerald-300 font-bold">{gripPct}%</span>
+              </span>
+            </div>
+
+            {/* Lap-by-lap rain forecast bar chart scaled by HQ Weather/Telemetry Center level */}
+            <div className="pt-1 border-t border-white/10">
+              <div className="flex items-center justify-between text-[8.5px] mb-1">
+                <span className="text-zinc-400 font-semibold uppercase tracking-wide">
+                  Pioggia/Giro
+                </span>
+                <span className="font-mono-tabular text-sky-300 font-semibold">
+                  {weatherCenterLevel >= 4
+                    ? `Lv.${weatherCenterLevel} · Fine`
+                    : `Lv.${weatherCenterLevel} · +${Math.min(visibleForecastHorizon, remainingForecastLaps)}G`}
+                </span>
+              </div>
+
+              <div className="relative h-14 rounded-lg bg-zinc-950/90 border border-white/10 px-1.5 pt-2 pb-1 overflow-hidden">
+                {/* Wet & Inter threshold dashed lines */}
+                <div
+                  className="absolute inset-x-1 border-t border-dashed border-blue-400/50 pointer-events-none"
+                  style={{ bottom: '65%' }}
+                >
+                  <span className="absolute right-0 -top-2.5 text-[7px] font-bold text-blue-300/90 bg-zinc-950/85 px-0.5 rounded">
+                    Wet
+                  </span>
+                </div>
+                <div
+                  className="absolute inset-x-1 border-t border-dashed border-sky-400/50 pointer-events-none"
+                  style={{ bottom: '25%' }}
+                >
+                  <span className="absolute right-0 -top-2.5 text-[7px] font-bold text-sky-300/90 bg-zinc-950/85 px-0.5 rounded">
+                    Inter
+                  </span>
+                </div>
+
+                {/* Vertical forecast bars */}
+                <div className="relative z-10 h-full flex items-end gap-[2px]">
+                  {Array.from({ length: totalChartLaps }, (_, idx) => {
+                    const offset = idx + 1;
+                    const targetLap = Math.min(circuit.laps, baseForecastLap + offset);
+                    const locked = offset > visibleForecastHorizon;
+                    const pct = estimateLapWaterPct(targetLap, circuit.laps, weekend.forecast);
+                    const barHeightPct = locked ? Math.max(18, Math.min(82, 22 + ((idx * 17) % 45))) : Math.max(8, pct);
+                    const barColor = locked
+                      ? 'bg-zinc-700/45'
+                      : pct >= 65
+                        ? 'bg-blue-500'
+                        : pct >= 25
+                          ? 'bg-sky-400'
+                          : pct > 0
+                            ? 'bg-sky-300/60'
+                            : 'bg-zinc-600/75';
+                    return (
+                      <div
+                        key={offset}
+                        title={
+                          locked
+                            ? `G+${offset}: Potenzia Centro Meteo`
+                            : `G+${offset} (Giro ${targetLap}): ${pct}% acqua`
+                        }
+                        className={`flex-1 h-full flex items-end ${locked ? 'opacity-35' : ''}`}
+                      >
+                        <div
+                          className={`w-full rounded-t-[2px] transition-all duration-300 ${barColor}`}
+                          style={{ height: `${barHeightPct}%` }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Locked horizon overlay when level < 4 and more laps remain */}
+                {totalChartLaps > visibleForecastHorizon && (
+                  <div
+                    className="absolute inset-y-0 right-0 z-20 bg-zinc-950/70 border-l border-amber-400/35 flex flex-col items-center justify-center px-1 text-center pointer-events-none"
+                    style={{
+                      left: `${Math.round((visibleForecastHorizon / totalChartLaps) * 100)}%`,
+                    }}
+                  >
+                    <Lock className="w-3 h-3 text-amber-400 mb-0.5 shrink-0" />
+                    <span className="text-[7.5px] leading-tight font-semibold text-amber-200/95">
+                      Potenzia Centro Meteo
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Future lap axis ticks */}
+              <div className="flex items-center justify-between text-[8px] font-mono-tabular text-zinc-400 mt-0.5 px-0.5">
+                <span>G+1</span>
+                {totalChartLaps >= 4 && (
+                  <span>G+{Math.ceil(totalChartLaps / 2)}</span>
+                )}
+                <span>G+{totalChartLaps}</span>
+              </div>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* LEFT COLLAPSIBLE LIVE TIMING TOWER (positioned cleanly below top-left title badge, zero overlap!) */}
       <div
@@ -1582,7 +2341,13 @@ export default function RaceWeekendModal({
             timingCollapsed ? 'py-0.5' : 'pb-1 border-b border-white/10'
           }`}
         >
-          <span>{phase === 'QUALIFYING' ? 'Griglia' : 'Pos · Pilota'}</span>
+          <span>
+            {phase === 'QUALIFYING'
+              ? qualiStage === 'FINISHED'
+                ? 'Griglia'
+                : `${qualiStage} · Pilota`
+              : 'Pos · Pilota'}
+          </span>
           <span className="flex items-center gap-1">
             <span>{phase === 'QUALIFYING' ? 'Tempo' : 'Gap · S'}</span>
             {timingCollapsed ? (
@@ -1595,46 +2360,171 @@ export default function RaceWeekendModal({
         {!timingCollapsed && (
           <div className="flex-1 min-h-0 panel-scroll overflow-y-auto pt-1 space-y-[1px]">
             {phase === 'QUALIFYING'
-              ? weekend.gridOrder.map((drvId, idx) => {
-                  const drv = career.drivers.find((d) => d.id === drvId);
-                  const tm = career.teams.find((t) => t.id === drv?.teamId);
-                  const isP1 = drvId === starter1.id;
-                  const isP2 = drvId === starter2.id;
-                  const time = weekend.qualifyingTimes[drvId] ?? 85;
-                  return (
-                    <div
-                      key={drvId}
-                      onClick={() => {
-                        if (isP1) {
-                          setActiveFollowSlot(1);
-                          setCameraMode('P1');
-                        } else if (isP2) {
-                          setActiveFollowSlot(2);
-                          setCameraMode('P2');
-                        }
-                      }}
-                      className={`px-1 py-[1.5px] rounded flex items-center justify-between text-[9.5px] leading-tight ${
-                        isP1
-                          ? 'bg-orange-500/25 border border-orange-500/70 text-white font-bold cursor-pointer'
-                          : isP2
-                            ? 'bg-sky-500/25 border border-sky-500/70 text-white font-bold cursor-pointer'
-                            : 'text-zinc-200 border border-transparent'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1 min-w-0">
-                        <span className="w-3.5 font-mono-tabular text-zinc-400 text-right">{idx + 1}</span>
-                        <span
-                          className="w-1 h-2.5 rounded-xs shrink-0"
-                          style={{ backgroundColor: tm?.livery.primaryColor ?? '#fff' }}
-                        />
-                        <span className="truncate">{drv?.shortName ?? drv?.name}</span>
+              ? (() => {
+                  const allIds = liveCars.map((c) => c.driverId);
+                  const fallbackOrder = weekend.gridOrder;
+                  let orderedRows: Array<{
+                    driverId: string;
+                    timeSec: number | null;
+                    elimTag: 'Q1' | 'Q2' | null;
+                    inDropZone: boolean;
+                  }> = [];
+
+                  if (qualiStage === 'Q1') {
+                    const sorted = sortDriversByTimes(allIds, q1Times, fallbackOrder);
+                    orderedRows = sorted.map((id, i) => ({
+                      driverId: id,
+                      timeSec: q1Times[id] && q1Times[id] > 0 ? q1Times[id] : null,
+                      elimTag: null,
+                      inDropZone: i >= 15,
+                    }));
+                  } else if (qualiStage === 'Q2') {
+                    const active15 = allIds.filter((id) => !eliminatedQ1.includes(id));
+                    const sorted15 = sortDriversByTimes(active15, q2Times, fallbackOrder);
+                    orderedRows = [
+                      ...sorted15.map((id, i) => ({
+                        driverId: id,
+                        timeSec: q2Times[id] && q2Times[id] > 0 ? q2Times[id] : null,
+                        elimTag: null as 'Q1' | 'Q2' | null,
+                        inDropZone: i >= 10,
+                      })),
+                      ...eliminatedQ1.map((id) => ({
+                        driverId: id,
+                        timeSec: q1Times[id] ?? null,
+                        elimTag: 'Q1' as const,
+                        inDropZone: false,
+                      })),
+                    ];
+                  } else if (qualiStage === 'Q3') {
+                    const active10 = allIds.filter(
+                      (id) => !eliminatedQ1.includes(id) && !eliminatedQ2.includes(id)
+                    );
+                    const sorted10 = sortDriversByTimes(active10, q3Times, fallbackOrder);
+                    orderedRows = [
+                      ...sorted10.map((id) => ({
+                        driverId: id,
+                        timeSec: q3Times[id] && q3Times[id] > 0 ? q3Times[id] : null,
+                        elimTag: null as 'Q1' | 'Q2' | null,
+                        inDropZone: false,
+                      })),
+                      ...eliminatedQ2.map((id) => ({
+                        driverId: id,
+                        timeSec: q2Times[id] ?? null,
+                        elimTag: 'Q2' as const,
+                        inDropZone: false,
+                      })),
+                      ...eliminatedQ1.map((id) => ({
+                        driverId: id,
+                        timeSec: q1Times[id] ?? null,
+                        elimTag: 'Q1' as const,
+                        inDropZone: false,
+                      })),
+                    ];
+                  } else {
+                    const finalList =
+                      finalGridOrder.length === allIds.length ? finalGridOrder : fallbackOrder;
+                    orderedRows = finalList.map((id) => {
+                      const e1 = eliminatedQ1.includes(id);
+                      const e2 = eliminatedQ2.includes(id);
+                      return {
+                        driverId: id,
+                        timeSec: e1
+                          ? q1Times[id] ?? null
+                          : e2
+                            ? q2Times[id] ?? null
+                            : q3Times[id] ?? weekend.qualifyingTimes[id] ?? null,
+                        elimTag: e1 ? 'Q1' : e2 ? 'Q2' : null,
+                        inDropZone: false,
+                      };
+                    });
+                  }
+
+                  const cutoffIdx = qualiStage === 'Q1' ? 15 : qualiStage === 'Q2' ? 10 : -1;
+
+                  return orderedRows.map((row, idx) => {
+                    const drv = career.drivers.find((d) => d.id === row.driverId);
+                    const tm = career.teams.find((t) => t.id === drv?.teamId);
+                    const liveCar = liveCars.find((c) => c.driverId === row.driverId);
+                    const isP1 = row.driverId === starter1.id;
+                    const isP2 = row.driverId === starter2.id;
+                    const onTrack = Boolean(liveCar && !liveCar.inPitLane && !row.elimTag);
+
+                    return (
+                      <div key={row.driverId}>
+                        {idx === cutoffIdx && (
+                          <div className="my-1 flex items-center gap-1 px-0.5">
+                            <div className="h-[1.5px] flex-1 bg-rose-500" />
+                            <span className="text-[7.5px] font-black tracking-wider text-rose-400 uppercase whitespace-nowrap">
+                              ZONA ELIMINAZIONE
+                            </span>
+                            <div className="h-[1.5px] flex-1 bg-rose-500" />
+                          </div>
+                        )}
+                        <div
+                          onClick={() => {
+                            if (isP1) {
+                              setActiveFollowSlot(1);
+                              setCameraMode('P1');
+                            } else if (isP2) {
+                              setActiveFollowSlot(2);
+                              setCameraMode('P2');
+                            }
+                          }}
+                          className={`px-1 py-[1.5px] rounded flex items-center justify-between text-[9.5px] leading-tight ${
+                            row.elimTag ? 'opacity-45' : ''
+                          } ${
+                            isP1
+                              ? 'bg-orange-500/25 border border-orange-500/70 text-white font-bold cursor-pointer'
+                              : isP2
+                                ? 'bg-sky-500/25 border border-sky-500/70 text-white font-bold cursor-pointer'
+                                : row.inDropZone
+                                  ? 'bg-rose-950/35 text-rose-100 border border-transparent'
+                                  : 'text-zinc-200 border border-transparent'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="w-3.5 font-mono-tabular text-zinc-400 text-right">
+                              {idx + 1}
+                            </span>
+                            <span
+                              className="w-1 h-2.5 rounded-xs shrink-0"
+                              style={{ backgroundColor: tm?.livery.primaryColor ?? '#fff' }}
+                            />
+                            <span className="truncate">{drv?.shortName ?? drv?.name}</span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0 font-mono-tabular">
+                            {row.elimTag ? (
+                              <span className="text-[8px] font-black text-rose-400">
+                                OUT {row.elimTag}
+                              </span>
+                            ) : (
+                              <>
+                                {onTrack && (
+                                  <span className="text-[7.5px] font-bold text-sky-400">
+                                    PISTA
+                                  </span>
+                                )}
+                                <span
+                                  className={`text-[9px] ${
+                                    row.timeSec === null
+                                      ? 'text-zinc-500'
+                                      : row.inDropZone
+                                        ? 'text-rose-300'
+                                        : idx === 0 && qualiStage === 'FINISHED'
+                                          ? 'text-violet-300 font-black'
+                                          : 'text-emerald-300'
+                                  }`}
+                                >
+                                  {row.timeSec !== null ? formatLapTime(row.timeSec) : '--:--.---'}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                      <span className="font-mono-tabular text-[9px] text-emerald-300 shrink-0">
-                        {formatLapTime(time)}
-                      </span>
-                    </div>
-                  );
-                })
+                    );
+                  });
+                })()
               : liveCars.map((car, idx) => {
                   const prog = car.lap + car.trackProgress;
                   const gapSec = Math.max(0, (leaderProgress - prog) * BASE_LAP_SECONDS);
@@ -1826,14 +2716,18 @@ export default function RaceWeekendModal({
 
             <div className="text-xs text-zinc-300">
               {sessionChoice === 'PRACTICE'
-                ? 'Scegli se entrare subito ai box in 3D per regolare gli assetti oppure simulare le Prove Libere.'
-                : 'Scegli se scendere in pista ai box in 3D oppure simulare subito la griglia di partenza.'}
+                ? 'Scegli se entrare subito ai box in 3D per regolare gli assetti (30:00) oppure simulare le Prove Libere.'
+                : 'Scegli se disputare in 3D le 3 manche ufficiali (Q1 18:00 · Q2 15:00 · Q3 12:00) oppure simulare subito la griglia.'}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 onClick={() => {
-                  resetCarsForTrackSession(qualiCompound);
+                  if (sessionChoice === 'PRACTICE') {
+                    resetCarsForTrackSession(qualiCompound, 'PRACTICE');
+                  } else {
+                    resetQualifyingToQ1(false);
+                  }
                   setRaceSpeed(1);
                   setCameraMode('P1');
                   setActiveFollowSlot(1);
@@ -1848,12 +2742,11 @@ export default function RaceWeekendModal({
                 onClick={() => {
                   if (sessionChoice === 'PRACTICE') {
                     simulatePractice();
-                    runQualifying();
-                    resetCarsForTrackSession(qualiCompound);
+                    resetQualifyingToQ1(true);
                     setPhase('QUALIFYING');
                     setSessionChoice('QUALIFYING');
                   } else {
-                    runQualifying();
+                    simulateFullQualifying();
                     setSessionChoice(null);
                   }
                 }}
@@ -2057,6 +2950,7 @@ export default function RaceWeekendModal({
                 {/* Footer Actions */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/10">
                   <button
+                    disabled={Boolean(activeCar?.eliminatedInStage)}
                     onClick={() => {
                       if (inBoxNow) {
                         sendCarOutFromBox(activeSlot);
@@ -2064,13 +2958,17 @@ export default function RaceWeekendModal({
                         callCarToBoxImmediate(activeSlot);
                       }
                     }}
-                    className={`px-4 py-2.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                    className={`px-4 py-2.5 rounded-xl text-xs font-bold border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                       inBoxNow
                         ? 'bg-zinc-800 border-amber-500/60 text-amber-300'
                         : 'bg-zinc-900 border-white/15 text-zinc-200 hover:bg-zinc-800'
                     }`}
                   >
-                    {inBoxNow ? 'Stato: Fermo ai Box' : 'Richiama ai Box'}
+                    {activeCar?.eliminatedInStage
+                      ? `Eliminato in ${activeCar.eliminatedInStage}`
+                      : inBoxNow
+                        ? 'Stato: Fermo ai Box'
+                        : 'Richiama ai Box'}
                   </button>
 
                   <div className="flex items-center gap-2.5">
@@ -2081,6 +2979,10 @@ export default function RaceWeekendModal({
                       Aggiorna Feedback
                     </button>
                     <button
+                      disabled={
+                        Boolean(activeCar?.eliminatedInStage) ||
+                        (phase === 'QUALIFYING' && qualiStage === 'FINISHED')
+                      }
                       onClick={() => {
                         runPracticeStint();
                         sendCarOutFromBox(activeSlot);
@@ -2088,10 +2990,12 @@ export default function RaceWeekendModal({
                         setCameraMode(activeSlot === 1 ? 'P1' : 'P2');
                         setSetupModalSlot(null);
                       }}
-                      className="px-6 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-display font-black text-sm tracking-wide cursor-pointer flex items-center gap-2 shadow-lg"
+                      className="px-6 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:bg-zinc-700 disabled:text-zinc-400 disabled:cursor-not-allowed text-white font-display font-black text-sm tracking-wide cursor-pointer flex items-center gap-2 shadow-lg"
                     >
                       <Play className="w-4 h-4 fill-current" />
-                      MANDA IN PISTA
+                      {activeCar?.eliminatedInStage
+                        ? `OUT ${activeCar.eliminatedInStage}`
+                        : 'MANDA IN PISTA'}
                     </button>
                   </div>
                 </div>

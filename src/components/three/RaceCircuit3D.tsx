@@ -607,10 +607,15 @@ const _pitLatDir = new THREE.Vector3();
 const _moveDir = new THREE.Vector3();
 
 // Exact TV Broadcast 3/4 camera constants relative to followed car (forward = tangent, right = (-tangent.z, 0, tangent.x))
-const P_CAM_BACK = 19.5;
+const P1_CAM_BACK = 13.5;
+const P1_CAM_HEIGHT = 7.2;
+const P1_CAM_LOOK_AHEAD = 10.0;
+
+const P2_CAM_BACK = 14.5;
+const P2_CAM_HEIGHT = 9.5;
+const P2_CAM_LOOK_AHEAD = 10.0;
+
 const P_CAM_RIGHT = 3.5;
-const P_CAM_HEIGHT = 6.4;
-const P_CAM_LOOK_AHEAD = 14.0;
 const P_CAM_LOOK_Y = 0.8;
 
 const MEDIA_CAM_BACK = 6.0;
@@ -1407,6 +1412,7 @@ function RaceCircuit3D({
       }
     >();
     const prevCarPosMap = new Map<string, THREE.Vector3>();
+    const visualLagMap = new Map<string, number>();
     const initializedQuatSet = new Set<string>();
     const initializedHeightSet = new Set<string>();
 
@@ -2118,6 +2124,7 @@ function RaceCircuit3D({
       overtakeLaneMap.clear();
       pitMotionMap.clear();
       prevCarPosMap.clear();
+      visualLagMap.clear();
       onStartLightsRef.current?.(0, false);
     };
     resetStartLightsFnRef.current = resetStartLights;
@@ -2326,6 +2333,92 @@ function RaceCircuit3D({
       const gridUPitch = 8.5 / totalTrackLength;
       const gridLatMag = Math.min(2.4, trackHalfWidth * 0.34);
 
+      const avoidAlpha = 1 - Math.exp(-6.0 * frameDelta);
+      const visualUMap = new Map<string, number>();
+      const avoidLatMap = new Map<string, number>();
+      const avoidLatMag = Math.max(1.2, Math.min(2.6, trackHalfWidth - 1.5));
+
+      if (!isPreStartGrid) {
+        const activeEntries = cars
+          .filter((c) => !c.retired && !c.inPitLane)
+          .map((c) => {
+            const rawU = ((c.trackProgress % 1) + 1) % 1;
+            const lagMeters = visualLagMap.get(c.driverId) ?? 0;
+            const effU = ((rawU + lagMeters / totalTrackLength) % 1 + 1) % 1;
+            return { car: c, rawU, lagMeters, effU };
+          })
+          .sort((a, b) => a.effU - b.effU);
+
+        const count = activeEntries.length;
+        if (count > 1) {
+          let leaderIdx = 0;
+          let maxGap = -1;
+          for (let i = 0; i < count; i++) {
+            const next = activeEntries[(i + 1) % count];
+            const gap = ((next.effU - activeEntries[i].effU) % 1 + 1) % 1;
+            if (gap > maxGap) {
+              maxGap = gap;
+              leaderIdx = i;
+            }
+          }
+
+          for (let k = 0; k < count; k++) {
+            const i = (leaderIdx - k + count) % count;
+            const entry = activeEntries[i];
+            const ahead = activeEntries[(i + 1) % count];
+
+            let dU = ahead.effU - entry.rawU;
+            if (dU > 0.5) dU -= 1;
+            if (dU < -0.5) dU += 1;
+            const rawGapMeters = dU * totalTrackLength;
+
+            let curDU = ahead.effU - entry.effU;
+            if (curDU > 0.5) curDU -= 1;
+            if (curDU < -0.5) curDU += 1;
+            const curGapMeters = curDU * totalTrackLength;
+
+            const carLat = entry.car.smoothLateral ?? 0;
+            const aheadLat = ahead.car.smoothLateral ?? 0;
+            const latDiff = Math.abs(carLat - aheadLat);
+
+            if (curGapMeters >= 0 && curGapMeters < 6.0 && latDiff < 2.2) {
+              let laneState = overtakeLaneMap.get(entry.car.driverId);
+              if (!laneState || now > laneState.untilMs) {
+                const gridSlot = gridSlotMap.get(entry.car.driverId) ?? 0;
+                const chosenLane: -1 | 1 =
+                  Math.abs(aheadLat) > 0.35
+                    ? aheadLat > 0
+                      ? -1
+                      : 1
+                    : gridSlot % 2 === 0
+                      ? -1
+                      : 1;
+                laneState = { lane: chosenLane, untilMs: now + 1400 };
+                overtakeLaneMap.set(entry.car.driverId, laneState);
+              }
+              avoidLatMap.set(entry.car.driverId, laneState.lane * avoidLatMag);
+            }
+
+            let desiredLag = 0;
+            if (latDiff < 2.0 && rawGapMeters < 5.5 && rawGapMeters > -6.0) {
+              desiredLag = THREE.MathUtils.clamp(-(5.5 - rawGapMeters), -14.0, 0);
+            }
+
+            const nextLag = THREE.MathUtils.lerp(entry.lagMeters, desiredLag, avoidAlpha);
+            const cleanLag = Math.abs(nextLag) < 0.005 && desiredLag === 0 ? 0 : nextLag;
+            visualLagMap.set(entry.car.driverId, cleanLag);
+            entry.effU = ((entry.rawU + cleanLag / totalTrackLength) % 1 + 1) % 1;
+            visualUMap.set(entry.car.driverId, entry.effU);
+          }
+        } else if (count === 1) {
+          const only = activeEntries[0];
+          const nextLag = THREE.MathUtils.lerp(only.lagMeters, 0, avoidAlpha);
+          const cleanLag = Math.abs(nextLag) < 0.005 ? 0 : nextLag;
+          visualLagMap.set(only.car.driverId, cleanLag);
+          visualUMap.set(only.car.driverId, ((only.rawU + cleanLag / totalTrackLength) % 1 + 1) % 1);
+        }
+      }
+
       cars.forEach((car, idx) => {
         const handle = carHandles.get(car.driverId);
         if (!handle) return;
@@ -2338,6 +2431,7 @@ function RaceCircuit3D({
         }
 
         if (car.retired) {
+          visualLagMap.delete(car.driverId);
           handle.group.visible = false;
           if (badge) badge.sprite.visible = false;
           if (spraySystem.visible && idx < 20) {
@@ -2356,6 +2450,7 @@ function RaceCircuit3D({
 
         if (isPreStartGrid) {
           pitMotionMap.delete(car.driverId);
+          visualLagMap.delete(car.driverId);
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
           const uGrid = (((-(gridSlot + 1) * gridUPitch) % 1) + 1) % 1;
           const gridSideOffset = (gridSlot % 2 === 0 ? -1 : 1) * gridLatMag;
@@ -2369,6 +2464,7 @@ function RaceCircuit3D({
           _carPos.copy(_pt).addScaledVector(_side, gridSideOffset);
           _carPos.y = activeGlb ? _pt.y : Y_CARS;
         } else if (car.inPitLane) {
+          visualLagMap.delete(car.driverId);
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
           const stallIdx = car.isPlayer
             ? car.playerSlot === 1
@@ -2462,6 +2558,7 @@ function RaceCircuit3D({
                   exitSimSec: 0,
                 };
                 pitMotionMap.set(car.driverId, pitMotion);
+                prevCarPosMap.delete(car.driverId);
               }
               pitMotion.exitSimSec += frameDelta * speedScale;
               const prog = car.trackProgress >= 0.5 ? 0 : car.trackProgress;
@@ -2521,24 +2618,36 @@ function RaceCircuit3D({
                 pitMotion.lateral = stallLat;
                 pitMotion.exitSimSec = 0;
               }
-              const wx = pitStraightOrigin.x + pitStraightTan.x * stallAlong + pitStraightRight.x * stallLat;
-              const wz = pitStraightOrigin.z + pitStraightTan.z * stallAlong + pitStraightRight.z * stallLat;
+              const inGarageHidden = curSession !== 'RACE';
+              const targetStallLat = inGarageHidden ? stallLat + pitSide * 5.0 : stallLat;
+              const wx = pitStraightOrigin.x + pitStraightTan.x * stallAlong + pitStraightRight.x * targetStallLat;
+              const wz = pitStraightOrigin.z + pitStraightTan.z * stallAlong + pitStraightRight.z * targetStallLat;
               const basePitY =
                 pitStraightMidY + stallAlong * pitStraightSlopePerUnit + (hasRealGlbPitAsphalt ? 0.34 : PIT_SURFACE_LIFT + 0.34);
               const bakedY = pitStallHeights[stallIdx] ?? basePitY;
               _carPos.set(wx, bakedY, wz);
               _tan.set(pitStraightTan.x, pitStraightSlopePerUnit, pitStraightTan.z).normalize();
               car.smoothLateral = -stallLat;
+              if (inGarageHidden) {
+                handle.group.visible = false;
+              }
             }
           } else {
             const pNorm = Math.min(0.95, Math.max(0.05, 0.1 + (stallIdx / 9) * 0.8));
             pitCurve.getPoint(pNorm, _pt);
             pitCurve.getTangent(pNorm, _tan).normalize();
-            _carPos.set(_pt.x, Y_CARS, _pt.z);
+            const inGarageHidden = curSession !== 'RACE' && car.pitPhase === 'STOPPED';
+            if (inGarageHidden) {
+              _side.crossVectors(_up, _tan).normalize();
+              _carPos.set(_pt.x - _side.x * 5.0, Y_CARS, _pt.z - _side.z * 5.0);
+              handle.group.visible = false;
+            } else {
+              _carPos.set(_pt.x, Y_CARS, _pt.z);
+            }
           }
         } else {
           pitMotionMap.delete(car.driverId);
-          const u = ((car.trackProgress % 1) + 1) % 1;
+          const u = visualUMap.get(car.driverId) ?? ((car.trackProgress % 1) + 1) % 1;
           const uAhead = (u + 0.005) % 1;
           activeCurve.getPointAt(u, _pt);
           activeCurve.getTangentAt(u, _tan).normalize();
@@ -2548,35 +2657,17 @@ function RaceCircuit3D({
 
           // Staggered 2-file grid launch; center racing line during session with smooth overtake lane
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
+          const avoidTargetLat = avoidLatMap.get(car.driverId);
           let targetLateral = 0;
           if (curSession === 'RACE' && (!raceStarted || (car.lap === 1 && car.trackProgress < 0.045))) {
-            targetLateral = (gridSlot % 2 === 0 ? -1 : 1) * gridLatMag;
-          } else {
-            const carAbs = car.lap + car.trackProgress;
-            const aheadCar = idx > 0 ? cars[idx - 1] : null;
-            const behindCar = idx < cars.length - 1 ? cars[idx + 1] : null;
-            const activeAhead =
-              aheadCar && !aheadCar.retired && !aheadCar.inPitLane && Math.abs(aheadCar.lap + aheadCar.trackProgress - carAbs) < 0.015;
-            const activeBehind =
-              behindCar && !behindCar.retired && !behindCar.inPitLane && Math.abs(carAbs - (behindCar.lap + behindCar.trackProgress)) < 0.009;
-
-            if (activeAhead || activeBehind) {
-              let laneState = overtakeLaneMap.get(car.driverId);
-              if (!laneState || now > laneState.untilMs) {
-                const refCar = activeAhead ? aheadCar : behindCar;
-                const refLat = refCar?.smoothLateral ?? 0;
-                const chosenLane: -1 | 1 =
-                  Math.abs(refLat) > 0.2 ? (refLat > 0 ? -1 : 1) : gridSlot % 2 === 0 ? -1 : 1;
-                laneState = { lane: chosenLane, untilMs: now + 1200 };
-                overtakeLaneMap.set(car.driverId, laneState);
-              }
-              targetLateral = laneState.lane * 0.65;
-            }
+            targetLateral = avoidTargetLat ?? (gridSlot % 2 === 0 ? -1 : 1) * gridLatMag;
+          } else if (avoidTargetLat !== undefined) {
+            targetLateral = avoidTargetLat;
           }
 
           const prevLat = car.smoothLateral ?? targetLateral;
           const mergingFromPit = Math.abs(prevLat) > 0.7;
-          const latRate = mergingFromPit ? 2.2 * Math.max(1, speed) : 4.5;
+          const latRate = mergingFromPit ? 2.2 * Math.max(1, speed) : avoidTargetLat !== undefined ? 5.5 : 4.5;
           const latAlpha = 1 - Math.exp(-latRate * frameDelta);
           car.smoothLateral =
             curSession === 'RACE' && !raceStarted
@@ -2629,7 +2720,7 @@ function RaceCircuit3D({
         // Discreet helmet label (max 0.44 units high, visible only from close-up camera distance)
         if (badge) {
           const distToCam = camera.position.distanceTo(_carPos);
-          badge.sprite.visible = distToCam < 48;
+          badge.sprite.visible = handle.group.visible && distToCam < 48;
           if (badge.sprite.visible) {
             badge.update(car.position, car.playerSlot, car.inPitLane);
             badge.sprite.position.set(_carPos.x, _carPos.y + 1.55, _carPos.z);
@@ -2767,10 +2858,10 @@ function RaceCircuit3D({
           setFollowCamFromBasis(
             followedObj,
             followedDriverId,
-            P_CAM_BACK,
+            P1_CAM_BACK,
             P_CAM_RIGHT,
-            P_CAM_HEIGHT,
-            P_CAM_LOOK_AHEAD,
+            P1_CAM_HEIGHT,
+            P1_CAM_LOOK_AHEAD,
             P_CAM_LOOK_Y
           );
         }
@@ -2782,10 +2873,10 @@ function RaceCircuit3D({
           setFollowCamFromBasis(
             followedObj,
             followedDriverId,
-            P_CAM_BACK,
+            P2_CAM_BACK,
             P_CAM_RIGHT,
-            P_CAM_HEIGHT,
-            P_CAM_LOOK_AHEAD,
+            P2_CAM_HEIGHT,
+            P2_CAM_LOOK_AHEAD,
             P_CAM_LOOK_Y
           );
         }

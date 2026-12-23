@@ -23,6 +23,83 @@ export interface RaceSimulationContext {
   scEventsCount: number;
   crashesCount: number;
   raceTimeSec: number;
+  sessionCheckeredFlag?: boolean;
+  playerKnowledge?: [number, number];
+}
+
+export function computePracticeQualiLapTime(
+  career: CareerState,
+  driverId: string,
+  compound: TireCompound,
+  weather: WeatherCondition,
+  setupFeelingPct?: number,
+  paceMode: RaceCarTelemetry['paceMode'] = 'NEUTRO',
+  engineMode: RaceCarTelemetry['engineMode'] = 'NORMALE'
+): number {
+  const team = getPlayerTeam(career);
+  const circuit = getCurrentCircuit(career);
+  const drv = career.drivers.find((d) => d.id === driverId);
+  const drvTeam = career.teams.find((t) => t.id === drv?.teamId) ?? team;
+  const isP = drvTeam.id === team.id;
+  const slot = drv?.role === 'STARTER_1' ? 1 : 2;
+  const carAvg = isP
+    ? getCarRatingForSlot(career, slot)
+    : Math.round(Object.values(drvTeam.carBaseStats).reduce((a, b) => a + b, 0) / 6);
+
+  const drvPace = drv
+    ? (drv.attributes.frenata + drv.attributes.curva + drv.attributes.rettilineo) / 3
+    : 12;
+  const baseLap = 74 + circuit.lengthKm * 2.2;
+  const isWetTrack =
+    weather === WeatherCondition.LIGHT_RAIN || weather === WeatherCondition.HEAVY_RAIN;
+
+  const setupBonus = isP
+    ? ((setupFeelingPct ?? 75) - 75) * 0.048
+    : 0.35;
+  const traitBonus = drv?.traits.includes('Qualificatore Nato') ? 0.38 : 0;
+
+  let compoundBonus = 0;
+  if (!isWetTrack) {
+    if (compound === TireCompound.SOFT) compoundBonus = 0.72;
+    else if (compound === TireCompound.MEDIUM) compoundBonus = 0.24;
+    else if (compound === TireCompound.HARD) compoundBonus = -0.25;
+    else compoundBonus = -4.8;
+  } else if (weather === WeatherCondition.LIGHT_RAIN) {
+    if (compound === TireCompound.INTERMEDIATE) compoundBonus = 0.45;
+    else if (compound === TireCompound.WET) compoundBonus = -0.35;
+    else compoundBonus = -5.5;
+  } else {
+    if (compound === TireCompound.WET) compoundBonus = 0.55;
+    else if (compound === TireCompound.INTERMEDIATE) compoundBonus = -0.65;
+    else compoundBonus = -7.5;
+  }
+
+  const paceBonus =
+    paceMode === 'ATTACCO'
+      ? 0.28
+      : paceMode === 'SPINGI'
+        ? 0.14
+        : paceMode === 'CONSERVATIVO'
+          ? -0.26
+          : 0;
+  const engineBonus =
+    engineMode === 'SORPASSO' ? 0.18 : engineMode === 'RISPARMIO' ? -0.18 : 0;
+
+  const wetTrackPenalty = isWetTrack ? (weather === WeatherCondition.HEAVY_RAIN ? 4.4 : 2.3) : 0;
+  const rand = (Math.random() - 0.5) * 0.52;
+
+  const lapSec =
+    baseLap +
+    wetTrackPenalty -
+    carAvg * 0.08 -
+    drvPace * 0.19 -
+    setupBonus -
+    traitBonus -
+    compoundBonus -
+    paceBonus -
+    engineBonus +
+    rand;
+  return Number(Math.max(52, lapSec).toFixed(3));
 }
 
 export function createInitialRaceCars(
@@ -312,27 +389,68 @@ export function stepRaceSimulationTick(
         car.speedKmh = 80;
         if (car.trackProgress >= 0.995 || car.trackProgress < 0.05) {
           car.pitPhase = 'STOPPED';
-          const reForSlot =
-            car.playerSlot === 1 ? raceEngineers[0] : car.playerSlot === 2 ? raceEngineers[1] : undefined;
-          const reBonus = reForSlot ? (reForSlot.skillStrategy - 10) * 0.025 : 0;
-          const baseStop = car.isPlayer ? Math.max(1.85, Number(pitMetrics.estStopTime) - reBonus) : 2.9;
-          const errorChance = car.isPlayer ? pitMetrics.estErrorPct : 4;
-          const hadError = Math.random() * 100 < errorChance ? 2.1 : 0;
-          const fuelAddSec =
-            refuelingAllowed && car.nextFuelLaps > 0 ? Math.min(2.4, car.nextFuelLaps * 0.14) : 0;
-          const repairDuration = car.isPlayer
-            ? Math.max(1.5, 3.2 - (chassis.repairability - 3) * 0.45)
-            : 3.2;
-          car.pitTimerSec = baseStop + hadError + fuelAddSec + (car.repairInPit ? repairDuration : 0);
+          if (!isRaceMode) {
+            car.pitRequested = false;
+            car.onOutLap = false;
+            car.stintLapsDone = 0;
+            car.pitTimerSec =
+              car.isPlayer || car.eliminatedInStage
+                ? 0
+                : sessionMode === 'QUALIFYING'
+                  ? 14 + Math.random() * 14
+                  : 8 + Math.random() * 10;
+          } else {
+            const reForSlot =
+              car.playerSlot === 1 ? raceEngineers[0] : car.playerSlot === 2 ? raceEngineers[1] : undefined;
+            const reBonus = reForSlot ? (reForSlot.skillStrategy - 10) * 0.025 : 0;
+            const baseStop = car.isPlayer ? Math.max(1.85, Number(pitMetrics.estStopTime) - reBonus) : 2.9;
+            const errorChance = car.isPlayer ? pitMetrics.estErrorPct : 4;
+            const hadError = Math.random() * 100 < errorChance ? 2.1 : 0;
+            const fuelAddSec =
+              refuelingAllowed && car.nextFuelLaps > 0 ? Math.min(2.4, car.nextFuelLaps * 0.14) : 0;
+            const repairDuration = car.isPlayer
+              ? Math.max(1.5, 3.2 - (chassis.repairability - 3) * 0.45)
+              : 3.2;
+            car.pitTimerSec = baseStop + hadError + fuelAddSec + (car.repairInPit ? repairDuration : 0);
+          }
         }
       } else if (car.pitPhase === 'STOPPED') {
         car.currentSpeed = 0;
         car.speedKmh = 0;
         if (isRaceMode) {
           car.pitTimerSec -= dt;
+        } else if (!car.isPlayer && !car.eliminatedInStage && !simCtx.sessionCheckeredFlag) {
+          car.pitTimerSec -= dt;
+          if (car.pitTimerSec <= 0) {
+            const aiDryComp =
+              sessionMode === 'QUALIFYING'
+                ? TireCompound.SOFT
+                : Math.random() < 0.65
+                  ? TireCompound.SOFT
+                  : TireCompound.MEDIUM;
+            const aiComp =
+              activeWeather === WeatherCondition.HEAVY_RAIN
+                ? TireCompound.WET
+                : activeWeather === WeatherCondition.LIGHT_RAIN
+                  ? TireCompound.INTERMEDIATE
+                  : aiDryComp;
+            car.compound = aiComp;
+            car.nextCompound = aiComp;
+            car.tireWear = 100;
+            car.tireTemp = tyreWarmupBan ? 60 : 76;
+            car.pitRequested = false;
+            car.onOutLap = true;
+            car.stintLapsDone = 0;
+            car.targetRunLaps = sessionMode === 'QUALIFYING' ? 1 : 2;
+            car.finishedFlagLap = false;
+            car.pitPhase = 'EXITING';
+            car.trackProgress = 0.01;
+            car.currentSpeed = 12;
+            car.speedKmh = 80;
+          }
         } else {
-          // In Practice/Qualifying, cars remain parked in BOX until sent out manually
-          car.pitTimerSec = Math.max(0, car.pitTimerSec - dt);
+          // Player cars & eliminated drivers stay parked in BOX until sent out manually (or stage ends)
+          car.pitTimerSec = Math.max(0, car.pitTimerSec);
         }
         if (isRaceMode && car.pitTimerSec <= 0) {
           car.compound = car.nextCompound;
@@ -364,6 +482,9 @@ export function stepRaceSimulationTick(
         car.currentSpeed = exitSpeedMs;
         car.trackProgress += (exitSpeedMs * dt) / totalTrackLength;
         car.speedKmh = 80;
+        if (!isRaceMode) {
+          car.onOutLap = true;
+        }
         if (car.trackProgress >= 0.08 && car.trackProgress < 0.5) {
           car.inPitLane = false;
           car.pitPhase = 'NONE';
@@ -552,17 +673,57 @@ export function stepRaceSimulationTick(
     // 3. Lap Completed: record lap time, 6-part wear, mechanical failure check & incident check
     if (car.trackProgress >= 1) {
       car.trackProgress -= 1;
+      car.lap += 1;
+
+      if (!isRaceMode) {
+        if (car.onOutLap) {
+          // Out-lap completed: start flying lap now unless checkered flag already dropped
+          car.onOutLap = false;
+          if (simCtx.sessionCheckeredFlag) {
+            car.pitRequested = true;
+            car.finishedFlagLap = true;
+          }
+        } else {
+          // Flying lap completed: record accurate lap time
+          const playerFeel = car.isPlayer
+            ? car.playerSlot === 1
+              ? simCtx.playerKnowledge?.[0]
+              : simCtx.playerKnowledge?.[1]
+            : undefined;
+          const lapTime = computePracticeQualiLapTime(
+            career,
+            car.driverId,
+            car.compound,
+            activeWeather,
+            playerFeel,
+            car.paceMode,
+            car.engineMode
+          );
+          car.lastLapSec = lapTime;
+          if (car.bestLapSec === 0 || lapTime < car.bestLapSec) {
+            car.bestLapSec = lapTime;
+          }
+          if (sessionMode === 'QUALIFYING') {
+            if (!car.qualifyingBestSec || lapTime < car.qualifyingBestSec) {
+              car.qualifyingBestSec = lapTime;
+            }
+          }
+          car.stintLapsDone = (car.stintLapsDone ?? 0) + 1;
+          if (simCtx.sessionCheckeredFlag) {
+            car.pitRequested = true;
+            car.finishedFlagLap = true;
+          } else if (!car.isPlayer && car.stintLapsDone >= (car.targetRunLaps ?? 1)) {
+            car.pitRequested = true;
+          }
+        }
+        if (car.lap > maxLap) maxLap = car.lap;
+        return;
+      }
+
       const lapTime = baseRealLap / Math.max(0.6, speedFactor) + (Math.random() - 0.5) * 0.35;
       car.lastLapSec = Number(lapTime.toFixed(3));
       if (car.bestLapSec === 0 || car.lastLapSec < car.bestLapSec) {
         car.bestLapSec = car.lastLapSec;
-      }
-      car.lap += 1;
-
-      if (!isRaceMode) {
-        // Keep laps flowing smoothly in Practice / Qualifying without wear/failure/finish
-        if (car.lap > maxLap) maxLap = car.lap;
-        return;
       }
 
       if (car.position === 1 && simCtx.scLapsRemaining > 0) {

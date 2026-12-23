@@ -355,6 +355,12 @@ export interface RaceCarTelemetry {
   retired: boolean;
   retireReason?: string;
   partHealth?: Record<PartType, number>;
+  qualifyingBestSec?: number;
+  eliminatedInStage?: 'Q1' | 'Q2' | null;
+  onOutLap?: boolean;
+  stintLapsDone?: number;
+  targetRunLaps?: number;
+  finishedFlagLap?: boolean;
 }
 
 export interface ChassisProfile {
