@@ -3362,10 +3362,25 @@ function RaceCircuit3D({
       }
 
       // 4 Exact TV Broadcast Cameras relative to followed car basis: forward = tangent, right = (-tangent.z, 0, tangent.x)
+      const selectedMode = cameraModeRef.current;
+      const followedSlotCar = (
+        selectedMode === 'P1'
+          ? p1Car
+          : selectedMode === 'P2'
+          ? p2Car
+          : selectedMode === 'MEDIA'
+          ? activeFollowSlotRef.current === 2
+            ? p2Car
+            : p1Car
+          : null
+      ) as RaceCarTelemetry | null;
+      const followedIsInPit = Boolean(followedSlotCar && followedSlotCar.inPitLane);
       const effectiveMode: BroadcastCameraMode =
-        curSession === 'RACE' && activePitPlayerCar
+        selectedMode === 'PIT_ZOOM' ||
+        followedIsInPit ||
+        (curSession === 'RACE' && selectedMode !== 'OVERVIEW' && activePitPlayerCar)
           ? 'PIT_ZOOM'
-          : cameraModeRef.current;
+          : selectedMode;
       let followedObj: THREE.Object3D | null = null;
       let followedDriverId: string | null = null;
       let targetFov = 40;
@@ -3402,31 +3417,32 @@ function RaceCircuit3D({
       };
 
       if (effectiveMode === 'PIT_ZOOM') {
-        targetFov = 40;
-        const pitCar =
-          (activePitPlayerCar as RaceCarTelemetry | null) ??
-          (activeFollowSlotRef.current === 2 ? p2Car : p1Car);
-        if (pitCar && (pitCar as RaceCarTelemetry).inPitLane) {
-          followedDriverId = (pitCar as RaceCarTelemetry).driverId;
+        targetFov = 42;
+        const pitCar = (
+          followedIsInPit && followedSlotCar
+            ? followedSlotCar
+            : (activePitPlayerCar as RaceCarTelemetry | null) ??
+              (activeFollowSlotRef.current === 2 ? p2Car : p1Car)
+        ) as RaceCarTelemetry | null;
+        if (pitCar) {
+          followedDriverId = pitCar.driverId;
           followedObj = carHandles.get(followedDriverId)?.group ?? null;
         }
-        // Frame the car/garage stall from the track side (-pitSide) so garage walls never block the 3/4 view
+        // Almost-perpendicular overhead angle so garage roofs and pit buildings never occlude the car
         const focusPos = followedObj ? followedObj.position : pitBoxPosition;
-        const fx = pitBoxForward.x;
-        const fz = pitBoxForward.z;
+        const basisTan =
+          (followedDriverId ? carTangents.get(followedDriverId) : null) ?? pitBoxForward;
+        const lenXZ = Math.hypot(basisTan.x, basisTan.z) || 1;
+        const fx = basisTan.x / lenXZ;
+        const fz = basisTan.z / lenXZ;
         const rx = -fz;
         const rz = fx;
-        const trackViewSide = -pitSide;
         _desiredCamPos.set(
-          focusPos.x - fx * 10.5 + rx * trackViewSide * 8.2,
-          focusPos.y + 4.8,
-          focusPos.z - fz * 10.5 + rz * trackViewSide * 8.2
+          focusPos.x - fx * 2.5 + rx * 2.0,
+          focusPos.y + 18.0,
+          focusPos.z - fz * 2.5 + rz * 2.0
         );
-        _lookTarget.set(
-          focusPos.x + fx * 2.0,
-          focusPos.y + 0.7,
-          focusPos.z + fz * 2.0
-        );
+        _lookTarget.set(focusPos.x, focusPos.y + 0.4, focusPos.z);
       } else if (effectiveMode === 'MEDIA') {
         targetFov = 42;
         const mediaTargetCar = activeFollowSlotRef.current === 2 ? p2Car : p1Car;
@@ -3500,10 +3516,14 @@ function RaceCircuit3D({
         camera.updateProjectionMatrix();
       }
 
-      // Smooth camera position & lookAt tracking so cars and camera glide in sync without jitter
-      if (followedObj) {
-        camera.position.lerp(_desiredCamPos, 1 - Math.exp(-14 * frameDelta));
-        _currentLook.lerp(_lookTarget, 1 - Math.exp(-18 * frameDelta));
+      // Smooth camera position & lookAt tracking so transitions into/out of overhead pit view glide naturally
+      if (effectiveMode === 'PIT_ZOOM') {
+        camera.position.lerp(_desiredCamPos, 1 - Math.exp(-6.5 * frameDelta));
+        _currentLook.lerp(_lookTarget, 1 - Math.exp(-9.0 * frameDelta));
+        camera.lookAt(_currentLook);
+      } else if (followedObj) {
+        camera.position.lerp(_desiredCamPos, 1 - Math.exp(-10.5 * frameDelta));
+        _currentLook.lerp(_lookTarget, 1 - Math.exp(-14.0 * frameDelta));
         camera.lookAt(_currentLook);
       } else {
         camera.position.lerp(_desiredCamPos, 1 - Math.exp(-7.5 * frameDelta));
