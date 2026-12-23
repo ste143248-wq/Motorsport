@@ -29,12 +29,10 @@ import {
   TireCompound,
 } from '../../types/game';
 import {
-  CarRadarStats,
   estimateFactoryPartDays,
   estimateTotalFactoryDays,
   formatMoney,
   getBuildingLevel,
-  getCarRadarStats,
   getCarRatingForSlot,
   getMaxMechanicSlots,
   getPartLabel,
@@ -519,106 +517,6 @@ function PartTechnicalSvg({ type, active }: { type: PartType; active: boolean })
   }
 }
 
-function HexRadarSvg({
-  stats1,
-  stats2,
-  color1,
-  color2,
-  label1,
-  label2,
-}: {
-  stats1: CarRadarStats;
-  stats2: CarRadarStats;
-  color1: string;
-  color2: string;
-  label1: string;
-  label2: string;
-}) {
-  const axes: Array<{ key: keyof CarRadarStats; label: string; angleDeg: number }> = [
-    { key: 'velMax', label: 'Vel. Max', angleDeg: -90 },
-    { key: 'accelerazione', label: 'Accel.', angleDeg: -30 },
-    { key: 'frenata', label: 'Frenata', angleDeg: 30 },
-    { key: 'curveLente', label: 'C. Lente', angleDeg: 90 },
-    { key: 'curveMedie', label: 'C. Medie', angleDeg: 150 },
-    { key: 'curveVeloci', label: 'C. Veloci', angleDeg: 210 },
-  ];
-
-  const cx = 120;
-  const cy = 105;
-  const maxR = 68;
-
-  const toPt = (angleDeg: number, normVal: number) => {
-    const rad = (angleDeg * Math.PI) / 180;
-    const r = (normVal / 100) * maxR;
-    return `${(cx + Math.cos(rad) * r).toFixed(1)},${(cy + Math.sin(rad) * r).toFixed(1)}`;
-  };
-
-  const polyPoints = (stats: CarRadarStats) =>
-    axes.map((ax) => toPt(ax.angleDeg, stats[ax.key])).join(' ');
-
-  return (
-    <div className="flex flex-col items-center">
-      <svg viewBox="0 0 240 212" className="w-full max-w-[235px] h-auto">
-        {[35, 65, 100].map((ring) => (
-          <polygon
-            key={ring}
-            points={axes.map((ax) => toPt(ax.angleDeg, ring)).join(' ')}
-            fill="none"
-            stroke="#ffffff1a"
-            strokeWidth="1"
-          />
-        ))}
-        {axes.map((ax) => {
-          const end = toPt(ax.angleDeg, 100);
-          const [ex, ey] = end.split(',').map(Number);
-          const rad = (ax.angleDeg * Math.PI) / 180;
-          const lx = cx + Math.cos(rad) * (maxR + 20);
-          const ly = cy + Math.sin(rad) * (maxR + 15);
-          return (
-            <g key={ax.key}>
-              <line x1={cx} y1={cy} x2={ex} y2={ey} stroke="#ffffff1c" strokeWidth="1" />
-              <text
-                x={lx}
-                y={ly}
-                textAnchor="middle"
-                dominantBaseline="middle"
-                fill="#a1a1aa"
-                fontSize="8.5"
-                fontWeight="600"
-              >
-                {ax.label}
-              </text>
-            </g>
-          );
-        })}
-
-        <polygon
-          points={polyPoints(stats2)}
-          fill={`${color2}28`}
-          stroke={color2}
-          strokeWidth="1.6"
-        />
-        <polygon
-          points={polyPoints(stats1)}
-          fill={`${color1}3a`}
-          stroke={color1}
-          strokeWidth="2"
-        />
-      </svg>
-      <div className="flex items-center gap-4 text-[10px] text-zinc-300 -mt-1">
-        <span className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-xs" style={{ backgroundColor: color1 }} />
-          Auto 1 ({label1})
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-xs" style={{ backgroundColor: color2 }} />
-          Auto 2 ({label2})
-        </span>
-      </div>
-    </div>
-  );
-}
-
 export default function CarSection({
   career,
   activeTab,
@@ -971,9 +869,6 @@ export default function CarSection({
 
   const factoryPriority = career.factoryReliabilityPriority ?? 50;
   const totalFactoryEtaDays = estimateTotalFactoryDays(career);
-
-  const radar1 = getCarRadarStats(career, 1);
-  const radar2 = getCarRadarStats(career, 2);
 
   const sectionTitle =
     activeTab === 'DESIGN' && designScreenOpen
@@ -1538,15 +1433,20 @@ export default function CarSection({
         </div>
       )}
 
-      {/* TAB 2: MONTA COMPONENTI (Top-down 2-Car Schematics + Hexagonal Radar + Inventory) */}
+      {/* TAB 2: MONTA COMPONENTI (All-in-One 3-Column Zero-Scroll Layout: Auto 1 | Inventory | Auto 2) */}
       {activeTab === 'FIT' && (
-        <div className="flex-1 min-h-0 p-3 grid grid-cols-12 gap-3 overflow-hidden">
-          {/* Left: Auto 1 & Auto 2 Top-Down Schematics with Flanking Part Slots */}
-          <div className="col-span-12 lg:col-span-7 grid grid-cols-1 md:grid-cols-2 gap-3 min-h-0 overflow-y-auto panel-scroll pr-1">
-            {[
-              { slot: 1 as const, drv: starter1 },
-              { slot: 2 as const, drv: starter2 },
-            ].map(({ slot, drv }) => {
+        <div className="flex-1 min-h-0 p-2.5 grid grid-cols-1 lg:grid-cols-[1fr_1.45fr_1fr] gap-2.5 overflow-hidden">
+          {(() => {
+            const SLOT_ORDER: PartType[] = [
+              PartType.ALETTONE_ANT,
+              PartType.FRENI,
+              PartType.SOSPENSIONI,
+              PartType.MOTORE,
+              PartType.CAMBIO,
+              PartType.ALETTONE_POST,
+            ];
+
+            const renderCarSlotColumn = (slot: 1 | 2, drv: typeof starter1) => {
               const equippedParts = career.parts.filter((p) => p.equippedOn === slot);
               const avgPerf = equippedParts.length
                 ? Math.round(
@@ -1563,35 +1463,40 @@ export default function CarSection({
               return (
                 <div
                   key={slot}
-                  className={`bg-zinc-950/88 rounded-2xl p-3.5 flex flex-col gap-2.5 border transition-colors ${
+                  className={`h-full min-h-0 bg-zinc-950/90 rounded-2xl p-3 flex flex-col gap-2 border transition-colors overflow-hidden ${
                     isSelectedCar
                       ? slot === 1
-                        ? 'border-orange-500/60 shadow-[0_0_20px_rgba(249,115,22,0.12)]'
-                        : 'border-sky-500/60 shadow-[0_0_20px_rgba(56,189,248,0.12)]'
+                        ? 'border-orange-500/65 shadow-[0_0_20px_rgba(249,115,22,0.12)]'
+                        : 'border-sky-500/65 shadow-[0_0_20px_rgba(56,189,248,0.12)]'
                       : 'border-white/10'
                   }`}
                 >
-                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                    <div>
-                      <div className={`text-[10px] font-semibold ${slot === 1 ? 'text-orange-400' : 'text-sky-400'}`}>
-                        Monoposto {slot} · Morale {drv.morale}%
+                  {/* Header */}
+                  <div className="flex items-center justify-between border-b border-white/10 pb-1.5 shrink-0">
+                    <div className="min-w-0">
+                      <div
+                        className={`text-[10px] font-bold uppercase tracking-wider ${
+                          slot === 1 ? 'text-orange-400' : 'text-sky-400'
+                        }`}
+                      >
+                        Auto {slot} · Morale {drv.morale}%
                       </div>
-                      <div className="text-sm font-bold text-white">{drv.name}</div>
+                      <div className="text-sm font-bold text-white truncate">{drv.name}</div>
                     </div>
-                    <div className="text-right font-mono-tabular">
-                      <div className="text-base font-bold text-white">
+                    <div className="text-right font-mono-tabular shrink-0 pl-2">
+                      <div className="text-lg font-black text-white leading-none">
                         {getCarRatingForSlot(career, slot)}
                       </div>
-                      <div className="text-[10px] text-zinc-400">Rating</div>
+                      <div className="text-[9px] text-zinc-400 uppercase mt-0.5">Rating</div>
                     </div>
                   </div>
 
-                  {/* Performance & Reliability Bars */}
-                  <div className="grid grid-cols-2 gap-2 text-[10px] font-mono-tabular">
+                  {/* Compact Perf & Rel Bars */}
+                  <div className="grid grid-cols-2 gap-2 text-[10px] font-mono-tabular shrink-0">
                     <div>
                       <div className="flex justify-between text-zinc-300">
-                        <span>Prestazioni</span>
-                        <span>{avgPerf}</span>
+                        <span>Prest.</span>
+                        <span className="text-violet-300 font-bold">{avgPerf} pt</span>
                       </div>
                       <div className="w-full h-1.5 bg-zinc-800 rounded-full mt-0.5 overflow-hidden">
                         <div
@@ -1602,8 +1507,8 @@ export default function CarSection({
                     </div>
                     <div>
                       <div className="flex justify-between text-zinc-300">
-                        <span>Affidabilità</span>
-                        <span className={avgRel < 60 ? 'text-amber-400' : 'text-emerald-400'}>
+                        <span>Affid.</span>
+                        <span className={avgRel < 60 ? 'text-amber-400 font-bold' : 'text-emerald-400 font-bold'}>
                           {avgRel}%
                         </span>
                       </div>
@@ -1616,301 +1521,260 @@ export default function CarSection({
                     </div>
                   </div>
 
-                  {/* Central Top-Down Car Silhouette + 6 Flanking Slots */}
-                  <div className="grid grid-cols-12 gap-1.5 items-center py-1">
-                    {/* Left 3 slots */}
-                    <div className="col-span-4 flex flex-col gap-1.5">
-                      {[PartType.ALETTONE_ANT, PartType.SOSPENSIONI, PartType.MOTORE].map((pt) => {
-                        const eq = equippedParts.find((p) => p.type === pt);
-                        const activeExact = fitTypeFilter === pt && fitTargetSlot === slot;
-                        const activeOther = fitTypeFilter === pt && fitTargetSlot !== slot;
-                        return (
-                          <button
-                            key={pt}
-                            onClick={() => {
-                              setFitTypeFilter(pt);
-                              setFitTargetSlot(slot);
-                            }}
-                            className={`p-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
-                              activeExact
-                                ? slot === 1
-                                  ? 'bg-orange-500/25 border-orange-500 text-white'
-                                  : 'bg-sky-500/25 border-sky-400 text-white'
-                                : activeOther
-                                  ? 'bg-zinc-800/90 border-white/30 text-white'
-                                  : 'bg-zinc-900/80 border-white/10 text-zinc-300 hover:border-white/25'
-                            }`}
-                          >
-                            <div className="text-[9px] text-zinc-400 truncate">
-                              {getPartLabel(pt)}
-                            </div>
-                            <div className="text-[11px] font-bold font-mono-tabular text-white">
-                              {eq ? `${eq.performance}` : '--'}{' '}
-                              <span className="text-emerald-400 text-[9px]">
-                                {eq ? `${eq.reliability}%` : ''}
+                  {/* All 6 Slots Fitting in Full Column Height (Zero Scroll) */}
+                  <div className="flex-1 min-h-0 grid grid-rows-6 gap-1.5">
+                    {SLOT_ORDER.map((pt) => {
+                      const eq = equippedParts.find((p) => p.type === pt);
+                      const eqGrade = eq ? getPartGradeBadge(eq) : null;
+                      const isActiveCategory = fitTypeFilter === pt;
+                      const activeExact = isActiveCategory && fitTargetSlot === slot;
+                      return (
+                        <button
+                          key={pt}
+                          type="button"
+                          onClick={() => {
+                            setFitTypeFilter(pt);
+                            setFitTargetSlot(slot);
+                          }}
+                          className={`px-2.5 py-1.5 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 min-h-0 ${
+                            activeExact
+                              ? slot === 1
+                                ? 'bg-orange-500/20 border-orange-500 text-white'
+                                : 'bg-sky-500/20 border-sky-400 text-white'
+                              : isActiveCategory
+                                ? 'bg-zinc-800/90 border-white/30 text-white'
+                                : 'bg-zinc-900/80 border-white/10 text-zinc-300 hover:border-white/25'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] font-bold text-zinc-200 truncate">
+                                {getPartLabel(pt)}
                               </span>
+                              {eqGrade && (
+                                <span
+                                  className={`px-1 py-0 rounded text-[8.5px] font-semibold border shrink-0 ${eqGrade.badgeClass}`}
+                                >
+                                  {eqGrade.label}
+                                </span>
+                              )}
                             </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Top-Down Car SVG scaled proportionally */}
-                    <div className="col-span-4 flex items-center justify-center">
-                      <svg viewBox="0 0 90 180" className="w-24 h-48">
-                        <path
-                          d="M12 12 L78 12 L74 24 L16 24 Z"
-                          fill={team.livery.secondaryColor}
-                          stroke="#ffffff33"
-                        />
-                        <rect x="14" y="30" width="12" height="24" rx="3" fill="#18181b" stroke="#52525b" />
-                        <rect x="64" y="30" width="12" height="24" rx="3" fill="#18181b" stroke="#52525b" />
-                        <path
-                          d="M39 18 L51 18 L55 56 L66 72 L64 134 L54 156 L36 156 L26 134 L24 72 L35 56 Z"
-                          fill={team.livery.primaryColor}
-                          stroke="#ffffff40"
-                        />
-                        <ellipse cx="45" cy="82" rx="6" ry="12" fill="#09090b" />
-                        <circle cx="45" cy="85" r="4.5" fill={team.livery.accentColor} />
-                        <rect x="12" y="128" width="14" height="28" rx="3" fill="#18181b" stroke="#52525b" />
-                        <rect x="64" y="128" width="14" height="28" rx="3" fill="#18181b" stroke="#52525b" />
-                        <rect
-                          x="18"
-                          y="160"
-                          width="54"
-                          height="12"
-                          rx="2"
-                          fill={team.livery.secondaryColor}
-                          stroke="#ffffff33"
-                        />
-                      </svg>
-                    </div>
-
-                    {/* Right 3 slots */}
-                    <div className="col-span-4 flex flex-col gap-1.5">
-                      {[PartType.FRENI, PartType.CAMBIO, PartType.ALETTONE_POST].map((pt) => {
-                        const eq = equippedParts.find((p) => p.type === pt);
-                        const activeExact = fitTypeFilter === pt && fitTargetSlot === slot;
-                        const activeOther = fitTypeFilter === pt && fitTargetSlot !== slot;
-                        return (
-                          <button
-                            key={pt}
-                            onClick={() => {
-                              setFitTypeFilter(pt);
-                              setFitTargetSlot(slot);
-                            }}
-                            className={`p-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
-                              activeExact
-                                ? slot === 1
-                                  ? 'bg-orange-500/25 border-orange-500 text-white'
-                                  : 'bg-sky-500/25 border-sky-400 text-white'
-                                : activeOther
-                                  ? 'bg-zinc-800/90 border-white/30 text-white'
-                                  : 'bg-zinc-900/80 border-white/10 text-zinc-300 hover:border-white/25'
-                            }`}
-                          >
-                            <div className="text-[9px] text-zinc-400 truncate">
-                              {getPartLabel(pt)}
+                            <div className="text-[10px] text-zinc-400 truncate mt-0.5">
+                              {eq ? eq.name : 'Nessun componente'}
                             </div>
-                            <div className="text-[11px] font-bold font-mono-tabular text-white">
-                              {eq ? `${eq.performance}` : '--'}{' '}
-                              <span className="text-emerald-400 text-[9px]">
-                                {eq ? `${eq.reliability}%` : ''}
-                              </span>
+                          </div>
+                          <div className="text-right font-mono-tabular shrink-0">
+                            <div className="text-xs font-black text-white leading-none">
+                              {eq ? `${eq.performance} pt` : '--'}
                             </div>
-                          </button>
-                        );
-                      })}
-                    </div>
+                            <div
+                              className={`text-[10px] font-bold mt-0.5 ${
+                                !eq
+                                  ? 'text-zinc-500'
+                                  : eq.reliability < 60
+                                    ? 'text-amber-400'
+                                    : 'text-emerald-400'
+                              }`}
+                            >
+                              {eq ? `${eq.reliability}%` : ''}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               );
-            })}
-          </div>
+            };
 
-          {/* Right: Hexagonal Radar Chart + Component Swap Inventory */}
-          <div className="col-span-12 lg:col-span-5 flex flex-col gap-3 min-h-0">
-            <div className="bg-zinc-950/88 border border-white/10 rounded-2xl p-3.5 shrink-0">
-              <div className="text-xs font-semibold text-zinc-300 mb-1">
-                Radar Dinamica Veicolo (Auto 1 vs Auto 2)
-              </div>
-              <HexRadarSvg
-                stats1={radar1}
-                stats2={radar2}
-                color1="#f97316"
-                color2="#38bdf8"
-                label1={starter1.shortName}
-                label2={starter2.shortName}
-              />
-            </div>
+            return (
+              <>
+                {/* Left Column: Auto 1 */}
+                {renderCarSlotColumn(1, starter1)}
 
-            <div className="flex-1 min-h-[220px] bg-zinc-950/88 border border-white/10 rounded-2xl p-3.5 flex flex-col">
-              <div className="flex flex-col gap-1.5 pb-2 border-b border-white/10 shrink-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-white truncate">
-                    {getPartLabel(fitTypeFilter)} · <span className={fitTargetSlot === 1 ? 'text-orange-400' : 'text-sky-400'}>Auto {fitTargetSlot} ({fitTargetSlot === 1 ? starter1.shortName : starter2.shortName})</span>
-                  </span>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      onClick={() => setFitTargetSlot(1)}
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer transition-colors ${
-                        fitTargetSlot === 1
-                          ? 'bg-orange-500 border-orange-400 text-zinc-950'
-                          : 'bg-zinc-900 border-white/10 text-zinc-400 hover:text-white'
-                      }`}
-                    >
-                      Auto 1
-                    </button>
-                    <button
-                      onClick={() => setFitTargetSlot(2)}
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer transition-colors ${
-                        fitTargetSlot === 2
-                          ? 'bg-sky-500 border-sky-400 text-zinc-950'
-                          : 'bg-zinc-900 border-white/10 text-zinc-400 hover:text-white'
-                      }`}
-                    >
-                      Auto 2
-                    </button>
+                {/* Center Column: Owned Parts List for Selected Slot with Monta Auto 1 / Monta Auto 2 */}
+                <div className="h-full min-h-0 bg-zinc-950/90 border border-white/10 rounded-2xl p-3 flex flex-col gap-2 overflow-hidden">
+                  <div className="flex flex-col gap-2 pb-2 border-b border-white/10 shrink-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-orange-400">
+                          Magazzino Componenti
+                        </div>
+                        <div className="text-sm font-bold text-white">
+                          {getPartLabel(fitTypeFilter)}
+                        </div>
+                      </div>
+                      <span className="text-[10px] font-mono-tabular text-zinc-400 bg-zinc-900 px-2 py-0.5 rounded border border-white/10">
+                        {career.parts.filter((p) => p.type === fitTypeFilter).length} pezzi
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
+                      {SLOT_ORDER.map((pt) => (
+                        <button
+                          key={pt}
+                          type="button"
+                          onClick={() => setFitTypeFilter(pt)}
+                          className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold truncate cursor-pointer border transition-colors ${
+                            fitTypeFilter === pt
+                              ? 'bg-orange-500 border-orange-400 text-zinc-950 font-bold'
+                              : 'bg-zinc-900 border-white/10 text-zinc-300 hover:text-white hover:border-white/25'
+                          }`}
+                        >
+                          {getPartLabel(pt)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex-1 min-h-0 panel-scroll overflow-y-auto space-y-2 pr-1">
+                    {career.parts
+                      .filter((p) => p.type === fitTypeFilter)
+                      .sort((a, b) => b.performance - a.performance)
+                      .map((part) => {
+                        const gradeInfo = getPartGradeBadge(part);
+                        const mountedLabel =
+                          part.equippedOn === 1
+                            ? `Su Auto 1 (${starter1.shortName})`
+                            : part.equippedOn === 2
+                              ? `Su Auto 2 (${starter2.shortName})`
+                              : 'In Scorta';
+
+                        return (
+                          <div
+                            key={part.id}
+                            className={`rounded-xl p-2.5 border flex flex-col gap-2 transition-colors ${
+                              part.equippedOn === 1
+                                ? 'bg-orange-500/10 border-orange-500/45'
+                                : part.equippedOn === 2
+                                  ? 'bg-sky-500/10 border-sky-500/45'
+                                  : 'bg-zinc-900/78 border-white/10'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-xs font-bold text-white truncate">
+                                    {part.name}
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded text-[9px] font-mono-tabular font-semibold bg-zinc-800 text-zinc-300 border border-white/10">
+                                    Spec {part.specLevel}
+                                  </span>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${gradeInfo.badgeClass}`}
+                                  >
+                                    {gradeInfo.label}
+                                  </span>
+                                  {part.isIllegal && (
+                                    <span className="text-[9px] text-amber-400 font-semibold">
+                                      Rischio {part.illegalRisk}%
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="mt-1 flex items-center flex-wrap gap-x-3 gap-y-0.5 text-[11px] font-mono-tabular">
+                                  <span className="text-violet-300 font-semibold">
+                                    Prestazioni <strong className="text-white">{part.performance} pt</strong>
+                                    <span className="text-zinc-400">/{part.maxPerformance}</span>
+                                  </span>
+                                  <span
+                                    className={
+                                      part.reliability < 60
+                                        ? 'text-amber-400 font-semibold'
+                                        : 'text-emerald-400 font-semibold'
+                                    }
+                                  >
+                                    Affidabilità {part.reliability}%
+                                  </span>
+                                  <span
+                                    className={`text-[10px] font-sans font-semibold ${
+                                      part.equippedOn === 1
+                                        ? 'text-orange-300'
+                                        : part.equippedOn === 2
+                                          ? 'text-sky-300'
+                                          : 'text-zinc-400'
+                                    }`}
+                                  >
+                                    · {mountedLabel}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFitTargetSlot(1);
+                                  onEquipPart(part.id, 1);
+                                }}
+                                disabled={part.equippedOn === 1}
+                                className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold tracking-wide border transition-colors ${
+                                  part.equippedOn === 1
+                                    ? 'bg-orange-500 border-orange-400 text-zinc-950 cursor-default'
+                                    : 'bg-orange-500/18 border-orange-500/60 text-orange-200 hover:bg-orange-500 hover:text-zinc-950 cursor-pointer'
+                                }`}
+                              >
+                                {part.equippedOn === 1
+                                  ? `Su Auto 1 (${starter1.shortName}) ✓`
+                                  : 'Monta Auto 1'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFitTargetSlot(2);
+                                  onEquipPart(part.id, 2);
+                                }}
+                                disabled={part.equippedOn === 2}
+                                className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold tracking-wide border transition-colors ${
+                                  part.equippedOn === 2
+                                    ? 'bg-sky-500 border-sky-400 text-zinc-950 cursor-default'
+                                    : 'bg-sky-500/18 border-sky-400/60 text-sky-200 hover:bg-sky-500 hover:text-zinc-950 cursor-pointer'
+                                }`}
+                              >
+                                {part.equippedOn === 2
+                                  ? `Su Auto 2 (${starter2.shortName}) ✓`
+                                  : 'Monta Auto 2'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                  {partTypes.map((pt) => (
-                    <button
-                      key={pt}
-                      onClick={() => setFitTypeFilter(pt)}
-                      className={`px-2 py-0.5 rounded text-[10px] font-medium whitespace-nowrap cursor-pointer ${
-                        fitTypeFilter === pt
-                          ? 'bg-orange-500 text-zinc-950 font-semibold'
-                          : 'bg-zinc-900 text-zinc-400 hover:text-white'
-                      }`}
-                    >
-                      {getPartLabel(pt)}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex-1 min-h-0 panel-scroll overflow-y-auto pt-2 space-y-2 pr-1">
-                {career.parts
-                  .filter((p) => p.type === fitTypeFilter)
-                  .sort((a, b) => b.performance - a.performance)
-                  .map((part) => {
-                    const gradeInfo = getPartGradeBadge(part);
-                    const mountedOnOther = part.equippedOn !== null && part.equippedOn !== fitTargetSlot;
-                    const mountedLabel =
-                      part.equippedOn === 1
-                        ? `Montato su Auto 1 (${starter1.shortName})`
-                        : part.equippedOn === 2
-                          ? `Montato su Auto 2 (${starter2.shortName})`
-                          : null;
-
-                    return (
-                      <div
-                        key={part.id}
-                        className={`rounded-xl p-2.5 border flex flex-col gap-2 transition-colors ${
-                          part.equippedOn === fitTargetSlot
-                            ? fitTargetSlot === 1
-                              ? 'bg-orange-500/10 border-orange-500/45'
-                              : 'bg-sky-500/10 border-sky-500/45'
-                            : 'bg-zinc-900/75 border-white/10'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-xs font-bold text-white truncate">{part.name}</span>
-                              <span className="px-1.5 py-0.5 rounded text-[9px] font-mono-tabular font-semibold bg-zinc-800 text-zinc-300 border border-white/10">
-                                Spec {part.specLevel}
-                              </span>
-                              <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${gradeInfo.badgeClass}`}>
-                                {gradeInfo.label}
-                              </span>
-                              {part.isIllegal && (
-                                <span className="text-[9px] text-amber-400 font-semibold">
-                                  Rischio {part.illegalRisk}%
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="mt-1 flex items-center flex-wrap gap-x-2.5 gap-y-0.5 text-[11px] font-mono-tabular">
-                              <span className="text-violet-300 font-semibold">
-                                Prest. <strong className="text-white">{part.performance} pt</strong>/{part.maxPerformance}
-                              </span>
-                              <span className={part.reliability < 60 ? 'text-amber-400 font-semibold' : 'text-emerald-400 font-semibold'}>
-                                Affid. {part.reliability}%
-                              </span>
-                              {mountedLabel && (
-                                <span
-                                  className={`text-[10px] font-sans font-semibold ${
-                                    mountedOnOther ? 'text-amber-300' : 'text-zinc-300'
-                                  }`}
-                                >
-                                  · {mountedLabel}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            onClick={() => {
-                              setFitTargetSlot(1);
-                              onEquipPart(part.id, 1);
-                            }}
-                            disabled={part.equippedOn === 1}
-                            className={`flex-1 px-2.5 py-1 rounded-lg text-[10px] font-bold tracking-wide border transition-colors ${
-                              part.equippedOn === 1
-                                ? 'bg-orange-500 border-orange-400 text-zinc-950 cursor-default'
-                                : fitTargetSlot === 1
-                                  ? 'bg-orange-500/20 border-orange-500/70 text-orange-200 hover:bg-orange-500 hover:text-zinc-950 cursor-pointer'
-                                  : 'bg-zinc-800 border-white/10 text-zinc-200 hover:bg-zinc-700 cursor-pointer'
-                            }`}
-                          >
-                            {part.equippedOn === 1 ? `SU AUTO 1 (${starter1.shortName}) ✓` : 'MONTA SU AUTO 1'}
-                          </button>
-                          <button
-                            onClick={() => {
-                              setFitTargetSlot(2);
-                              onEquipPart(part.id, 2);
-                            }}
-                            disabled={part.equippedOn === 2}
-                            className={`flex-1 px-2.5 py-1 rounded-lg text-[10px] font-bold tracking-wide border transition-colors ${
-                              part.equippedOn === 2
-                                ? 'bg-sky-500 border-sky-400 text-zinc-950 cursor-default'
-                                : fitTargetSlot === 2
-                                  ? 'bg-sky-500/20 border-sky-400/70 text-sky-200 hover:bg-sky-500 hover:text-zinc-950 cursor-pointer'
-                                  : 'bg-zinc-800 border-white/10 text-zinc-200 hover:bg-zinc-700 cursor-pointer'
-                            }`}
-                          >
-                            {part.equippedOn === 2 ? `SU AUTO 2 (${starter2.shortName}) ✓` : 'MONTA SU AUTO 2'}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-              </div>
-            </div>
-          </div>
+                {/* Right Column: Auto 2 */}
+                {renderCarSlotColumn(2, starter2)}
+              </>
+            );
+          })()}
         </div>
       )}
 
       {/* TAB 3: MIGLIORA COMPONENTI (6-7 visible rows, Dual Toggles + Interactive Priority Footer) */}
       {activeTab === 'FACTORY' && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* Ultra-Compact Single-Line Info Bar */}
-          <div className="h-8 px-4 border-b border-white/10 bg-zinc-950/75 flex items-center justify-between gap-2 text-xs shrink-0">
-            <div className="flex items-center gap-2 min-w-0 truncate">
-              <Wrench className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-              <span className="font-semibold text-white">Assegnazione Meccanici Fabbrica</span>
-              <span className="text-zinc-400 font-mono-tabular">
-                · Meccanici liberi: <strong className="text-white">{maxMechs - usedMechs}</strong>/{maxMechs}
+          {/* Ultra-Compact Single-Line Info Bar + Clear Guide Strip */}
+          <div className="px-4 py-1.5 border-b border-white/10 bg-zinc-950/75 flex flex-col gap-1 shrink-0">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0 truncate">
+                <Wrench className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                <span className="font-semibold text-white">Assegnazione Meccanici Fabbrica</span>
+                <span className="text-zinc-400 font-mono-tabular">
+                  · Meccanici liberi: <strong className="text-white">{maxMechs - usedMechs}</strong>/{maxMechs}
+                </span>
+              </div>
+              <span className="text-[11px] font-mono-tabular text-zinc-300 bg-zinc-900 px-2 py-0.5 rounded border border-white/10 shrink-0">
+                Fabbrica Lv.{factoryLv}
               </span>
             </div>
-            <span className="text-[11px] font-mono-tabular text-zinc-300 bg-zinc-900 px-2 py-0.5 rounded border border-white/10 shrink-0">
-              Fabbrica Lv.{factoryLv}
-            </span>
+            <div className="text-[11px] text-zinc-400 flex items-center gap-1.5 flex-wrap">
+              <span>Seleziona</span>
+              <span className="text-violet-300 font-semibold">Prestazioni [Viola]</span>
+              <span>e/o</span>
+              <span className="text-emerald-300 font-semibold">Affidabilità [Verde]</span>
+              <span>su uno o più pezzi e assegna i meccanici con + / -</span>
+            </div>
           </div>
 
           {/* Scrollable Dense List: 6-7 component rows clearly visible */}
@@ -2088,21 +1952,21 @@ export default function CarSection({
             })}
           </div>
 
-          {/* Interactive Bottom Bar: Priorità Meccanici Fabbrica (5 Clickable Notches & Presets + Live ETA) */}
-          <div className="min-h-12 px-4 py-1.5 border-t border-white/10 bg-zinc-950/95 flex flex-wrap items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-3 flex-1 min-w-[280px]">
-              <span className="text-xs font-bold text-white whitespace-nowrap">
-                Priorità Meccanici Fabbrica
+          {/* Interactive Bottom Bar: Priorità Meccanici Fabbrica (Clean Single Row, Zero Overlap) */}
+          <div className="min-h-12 px-4 py-2 border-t border-white/10 bg-zinc-950/95 flex flex-wrap lg:flex-nowrap items-center justify-between gap-4 shrink-0">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <span className="text-xs font-bold text-white whitespace-nowrap shrink-0">
+                Priorità Fabbrica
               </span>
 
-              <div className="flex items-center gap-2 flex-1 max-w-md">
+              <div className="flex items-center gap-2 w-44 sm:w-52 shrink-0">
                 <button
                   onClick={() => onSetFactoryPriority(0)}
                   className={`text-[10px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
                     factoryPriority === 0 ? 'text-violet-300 underline' : 'text-violet-400/80 hover:text-violet-300'
                   }`}
                 >
-                  100% Prest.
+                  Prest.
                 </button>
 
                 <div className="relative flex-1 flex items-center justify-between px-1 py-1">
@@ -2120,7 +1984,7 @@ export default function CarSection({
                         key={notch.value}
                         title={notch.label}
                         onClick={() => onSetFactoryPriority(notch.value)}
-                        className={`relative z-10 w-4 h-4 rounded-full border-2 transition-all cursor-pointer ${
+                        className={`relative z-10 w-3.5 h-3.5 rounded-full border-2 transition-all cursor-pointer ${
                           active
                             ? activeColor
                             : 'bg-zinc-900 border-zinc-400 hover:border-white hover:scale-110'
@@ -2136,42 +2000,17 @@ export default function CarSection({
                     factoryPriority === 100 ? 'text-emerald-300 underline' : 'text-emerald-400/80 hover:text-emerald-300'
                   }`}
                 >
-                  100% Affid.
+                  Affid.
                 </button>
               </div>
 
-              {/* Quick clickable ratio pills matching the 5 notches */}
-              <div className="hidden xl:flex items-center gap-1">
-                {PRIORITY_NOTCHES.map((notch) => {
-                  const active = factoryPriority === notch.value;
-                  return (
-                    <button
-                      key={notch.value}
-                      onClick={() => onSetFactoryPriority(notch.value)}
-                      title={notch.label}
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular font-semibold border cursor-pointer transition-colors ${
-                        active
-                          ? notch.value < 50
-                            ? 'bg-violet-500/25 border-violet-400 text-violet-200'
-                            : notch.value > 50
-                              ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
-                              : 'bg-zinc-200/15 border-zinc-300 text-white'
-                          : 'bg-zinc-900 border-white/10 text-zinc-400 hover:text-white'
-                      }`}
-                    >
-                      {notch.shortLabel}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <span className="hidden md:inline text-[11px] font-semibold text-zinc-200 bg-zinc-900 px-2 py-0.5 rounded border border-white/10 whitespace-nowrap">
-                {PRIORITY_NOTCHES.find((n) => n.value === factoryPriority)?.label ?? '50% Prest. / 50% Affid.'}
+              <span className="text-[11px] font-mono-tabular font-semibold text-zinc-200 bg-zinc-900 px-2.5 py-0.5 rounded border border-white/10 whitespace-nowrap shrink-0">
+                {100 - factoryPriority}% Prest. / {factoryPriority}% Affid.
               </span>
             </div>
 
-            <div className="flex items-center gap-3 text-xs font-mono-tabular shrink-0">
-              <span className="text-zinc-400">
+            <div className="flex items-center gap-4 text-xs font-mono-tabular shrink-0 whitespace-nowrap">
+              <span className="text-zinc-300">
                 Assegnati: <strong className="text-white">{usedMechs}/{maxMechs}</strong>
               </span>
               <span className="px-2.5 py-0.5 rounded bg-zinc-900 border border-white/10 text-zinc-200">

@@ -66,6 +66,7 @@ interface RaceCircuit3DProps {
   simCtxRef: React.MutableRefObject<RaceSimulationContext>;
   cameraMode: BroadcastCameraMode;
   activeFollowSlot?: 1 | 2;
+  followDriverId?: string | null;
   sessionMode?: RaceSessionMode;
   weather: WeatherCondition;
   safetyCarActive: boolean;
@@ -646,6 +647,7 @@ function RaceCircuit3D({
   simCtxRef,
   cameraMode,
   activeFollowSlot = 1,
+  followDriverId = null,
   sessionMode = 'RACE',
   weather,
   safetyCarActive,
@@ -661,6 +663,7 @@ function RaceCircuit3D({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const cameraModeRef = useRef<BroadcastCameraMode>(cameraMode);
   const activeFollowSlotRef = useRef<1 | 2>(activeFollowSlot);
+  const followDriverIdRef = useRef<string | null>(followDriverId);
   const sessionModeRef = useRef<RaceSessionMode>(sessionMode);
   const weatherRef = useRef<WeatherCondition>(weather);
   const safetyCarActiveRef = useRef<boolean>(safetyCarActive);
@@ -694,6 +697,7 @@ function RaceCircuit3D({
   // Assign dynamic telemetry/callback props directly to refs during render (zero extra useEffects on HUD ticks)
   cameraModeRef.current = cameraMode;
   activeFollowSlotRef.current = activeFollowSlot;
+  followDriverIdRef.current = followDriverId;
   raceSpeedRef.current = raceSpeed;
   careerRef.current = career;
   forecastRef.current = forecast;
@@ -3495,16 +3499,23 @@ function RaceCircuit3D({
 
       // 4 Exact TV Broadcast Cameras relative to followed car basis: forward = tangent, right = (-tangent.z, 0, tangent.x)
       const selectedMode = cameraModeRef.current;
+      const customFollowCar = followDriverIdRef.current
+        ? ((cars.find((c) => c.driverId === followDriverIdRef.current) as RaceCarTelemetry | undefined) ?? null)
+        : null;
       const followedSlotCar = (
-        selectedMode === 'P1'
-          ? p1Car
-          : selectedMode === 'P2'
-          ? p2Car
-          : selectedMode === 'MEDIA'
-          ? activeFollowSlotRef.current === 2
-            ? p2Car
-            : p1Car
-          : null
+        selectedMode === 'OVERVIEW' || selectedMode === 'PIT_ZOOM'
+          ? null
+          : customFollowCar
+            ? customFollowCar
+            : selectedMode === 'P1'
+              ? p1Car
+              : selectedMode === 'P2'
+                ? p2Car
+                : selectedMode === 'MEDIA'
+                  ? activeFollowSlotRef.current === 2
+                    ? p2Car
+                    : p1Car
+                  : null
       ) as RaceCarTelemetry | null;
       const isCarInPit = (c: RaceCarTelemetry | null | undefined): boolean =>
         Boolean(c && (c.inPitLane || c.pitPhase !== 'NONE'));
@@ -3512,7 +3523,10 @@ function RaceCircuit3D({
       const effectiveMode: BroadcastCameraMode =
         selectedMode === 'PIT_ZOOM' ||
         followedIsInPit ||
-        (curSession === 'RACE' && selectedMode === 'MEDIA' && isCarInPit(activePitPlayerCar))
+        (!customFollowCar &&
+          curSession === 'RACE' &&
+          selectedMode === 'MEDIA' &&
+          isCarInPit(activePitPlayerCar))
           ? 'PIT_ZOOM'
           : selectedMode;
       let followedObj: THREE.Object3D | null = null;
@@ -3579,7 +3593,7 @@ function RaceCircuit3D({
         _lookTarget.set(focusPos.x, focusPos.y, focusPos.z);
       } else if (effectiveMode === 'MEDIA') {
         targetFov = 44;
-        const mediaTargetCar = activeFollowSlotRef.current === 2 ? p2Car : p1Car;
+        const mediaTargetCar = customFollowCar ?? (activeFollowSlotRef.current === 2 ? p2Car : p1Car);
         if (mediaTargetCar) {
           followedDriverId = (mediaTargetCar as RaceCarTelemetry).driverId;
           followedObj = carHandles.get(followedDriverId)?.group ?? null;
@@ -3595,9 +3609,9 @@ function RaceCircuit3D({
             MEDIA_CAM_LOOK_Y
           );
         }
-      } else if (effectiveMode === 'P1' && p1Car) {
+      } else if (effectiveMode === 'P1' && (customFollowCar ?? p1Car)) {
         targetFov = 42;
-        followedDriverId = (p1Car as RaceCarTelemetry).driverId;
+        followedDriverId = ((customFollowCar ?? p1Car) as RaceCarTelemetry).driverId;
         followedObj = carHandles.get(followedDriverId)?.group ?? null;
         if (followedObj && followedDriverId) {
           setFollowCamFromBasis(
@@ -3610,9 +3624,9 @@ function RaceCircuit3D({
             P_CAM_LOOK_Y
           );
         }
-      } else if (effectiveMode === 'P2' && p2Car) {
+      } else if (effectiveMode === 'P2' && (customFollowCar ?? p2Car)) {
         targetFov = 42;
-        followedDriverId = (p2Car as RaceCarTelemetry).driverId;
+        followedDriverId = ((customFollowCar ?? p2Car) as RaceCarTelemetry).driverId;
         followedObj = carHandles.get(followedDriverId)?.group ?? null;
         if (followedObj && followedDriverId) {
           setFollowCamFromBasis(
@@ -3822,6 +3836,7 @@ export default memo(RaceCircuit3D, (prev, next) => {
     prev.raceSpeed === next.raceSpeed &&
     prev.cameraMode === next.cameraMode &&
     prev.activeFollowSlot === next.activeFollowSlot &&
+    prev.followDriverId === next.followDriverId &&
     prev.sessionMode === next.sessionMode &&
     prev.weather === next.weather &&
     prev.safetyCarActive === next.safetyCarActive

@@ -865,17 +865,22 @@ export function getFactoryPriorityMultipliers(priority: 0 | 25 | 50 | 75 | 100 =
 } {
   switch (priority) {
     case 0:
-      return { perfMult: 1.8, relMult: 0.2 };
+      return { perfMult: 1.35, relMult: 0.72 };
     case 25:
-      return { perfMult: 1.4, relMult: 0.6 };
+      return { perfMult: 1.18, relMult: 0.85 };
     case 75:
-      return { perfMult: 0.6, relMult: 1.4 };
+      return { perfMult: 0.85, relMult: 1.18 };
     case 100:
-      return { perfMult: 0.2, relMult: 1.8 };
+      return { perfMult: 0.72, relMult: 1.35 };
     case 50:
     default:
       return { perfMult: 1.0, relMult: 1.0 };
   }
+}
+
+export function getFactoryMechanicScale(assignedMechanics: number): number {
+  if (assignedMechanics <= 0) return 0;
+  return 1 + (assignedMechanics - 1) * 0.62;
 }
 
 export function estimateFactoryPartDays(state: CareerState, part: CarPart): number | null {
@@ -889,34 +894,37 @@ export function estimateFactoryPartDays(state: CareerState, part: CarPart): numb
   const factoryBaseBonus =
     1 +
     (getBuildingLevel(state, 'fabbrica') - 1) * 0.22 +
-    (getBuildingLevel(state, 'centroDesign') - 1) * 0.12;
-  const chiefPerfFactor =
-    (chief ? 1 + (chief.skillDesign - 10) * 0.025 : 1) * (1 + (chassis.improvability - 3) * 0.12);
-  const chiefRelFactor =
-    (chief ? 1 + (chief.skillReliability - 10) * 0.03 : 1) * (1 + (chassis.repairability - 3) * 0.12);
+    (getBuildingLevel(state, 'centroDesign') - 1) * 0.1;
+  const chiefPerfFactor = Math.max(
+    0.85,
+    (chief ? 1 + (chief.skillDesign - 10) * 0.02 : 1) * (1 + (chassis.improvability - 3) * 0.08)
+  );
+  const chiefRelFactor = Math.max(
+    0.85,
+    (chief ? 1 + (chief.skillReliability - 10) * 0.025 : 1) * (1 + (chassis.repairability - 3) * 0.08)
+  );
   const { perfMult, relMult } = getFactoryPriorityMultipliers(state.factoryReliabilityPriority ?? 50);
 
   const isBoth = part.upgradeTarget === 'BOTH';
-  const splitFactor = isBoth ? 0.65 : 1.0;
+  const splitFactor = isBoth ? 0.82 : 1.0;
+  const mechScale = getFactoryMechanicScale(part.assignedMechanics);
 
-  const perfRate =
-    part.assignedMechanics * 0.9 * factoryBaseBonus * chiefPerfFactor * perfMult * splitFactor;
-  const relRate =
-    part.assignedMechanics * 0.9 * factoryBaseBonus * chiefRelFactor * relMult * splitFactor;
+  const perfRate = mechScale * 2.45 * factoryBaseBonus * chiefPerfFactor * perfMult * splitFactor;
+  const relRate = mechScale * 2.45 * factoryBaseBonus * chiefRelFactor * relMult * splitFactor;
 
   if (part.upgradeTarget === 'PERFORMANCE') {
     if (perfRem <= 0) return null;
-    return Math.max(1, Math.ceil(perfRem / Math.max(0.15, perfRate)));
+    return Math.max(1, Math.ceil(perfRem / Math.max(0.5, perfRate)));
   }
 
   if (part.upgradeTarget === 'RELIABILITY') {
     if (relRem <= 0) return null;
-    return Math.max(1, Math.ceil(relRem / Math.max(0.15, relRate)));
+    return Math.max(1, Math.ceil(relRem / Math.max(0.5, relRate)));
   }
 
   // 'BOTH'
-  const perfDays = perfRem > 0 ? Math.max(1, Math.ceil(perfRem / Math.max(0.15, perfRate))) : 0;
-  const relDays = relRem > 0 ? Math.max(1, Math.ceil(relRem / Math.max(0.15, relRate))) : 0;
+  const perfDays = perfRem > 0 ? Math.max(1, Math.ceil(perfRem / Math.max(0.5, perfRate))) : 0;
+  const relDays = relRem > 0 ? Math.max(1, Math.ceil(relRem / Math.max(0.5, relRate))) : 0;
   const combined = Math.max(perfDays, relDays);
   return combined > 0 ? combined : null;
 }
@@ -984,16 +992,23 @@ export function advanceCareerDays(state: CareerState, daysToAdvance: number): Ca
   const factoryBaseBonus =
     1 +
     (getBuildingLevel(next, 'fabbrica') - 1) * 0.22 +
-    (getBuildingLevel(next, 'centroDesign') - 1) * 0.12;
-  const chiefPerfFactor = (chief ? 1 + (chief.skillDesign - 10) * 0.025 : 1) * (1 + (chassis.improvability - 3) * 0.12);
-  const chiefRelFactor = (chief ? 1 + (chief.skillReliability - 10) * 0.03 : 1) * (1 + (chassis.repairability - 3) * 0.12);
+    (getBuildingLevel(next, 'centroDesign') - 1) * 0.1;
+  const chiefPerfFactor = Math.max(
+    0.85,
+    (chief ? 1 + (chief.skillDesign - 10) * 0.02 : 1) * (1 + (chassis.improvability - 3) * 0.08)
+  );
+  const chiefRelFactor = Math.max(
+    0.85,
+    (chief ? 1 + (chief.skillReliability - 10) * 0.025 : 1) * (1 + (chassis.repairability - 3) * 0.08)
+  );
   const { perfMult, relMult } = getFactoryPriorityMultipliers(next.factoryReliabilityPriority ?? 50);
 
   next.parts = next.parts.map((part) => {
     if (!part.upgradeTarget || part.assignedMechanics <= 0) return part;
 
     const isBoth = part.upgradeTarget === 'BOTH';
-    const splitFactor = isBoth ? 0.65 : 1.0;
+    const splitFactor = isBoth ? 0.82 : 1.0;
+    const mechScale = getFactoryMechanicScale(part.assignedMechanics);
 
     let nextPerf = part.performance;
     let nextRel = part.reliability;
@@ -1002,7 +1017,7 @@ export function advanceCareerDays(state: CareerState, daysToAdvance: number): Ca
       if (part.performance < part.maxPerformance) {
         const gainPerf = Math.max(
           1,
-          Math.round(elapsed * part.assignedMechanics * 0.9 * factoryBaseBonus * chiefPerfFactor * perfMult * splitFactor)
+          Math.round(elapsed * mechScale * 2.45 * factoryBaseBonus * chiefPerfFactor * perfMult * splitFactor)
         );
         nextPerf = Math.min(part.maxPerformance, part.performance + gainPerf);
       }
@@ -1012,7 +1027,7 @@ export function advanceCareerDays(state: CareerState, daysToAdvance: number): Ca
       if (part.reliability < 100) {
         const gainRel = Math.max(
           1,
-          Math.round(elapsed * part.assignedMechanics * 0.9 * factoryBaseBonus * chiefRelFactor * relMult * splitFactor)
+          Math.round(elapsed * mechScale * 2.45 * factoryBaseBonus * chiefRelFactor * relMult * splitFactor)
         );
         nextRel = Math.min(100, part.reliability + gainRel);
       }
