@@ -1511,6 +1511,9 @@ function RaceCircuit3D({
       length: number;
     }
     let customDrawnPit: CustomDrawnPitLane | null = null;
+    let pitFastLaneSign: 1 | -1 = -1;
+    let prevFollowedInPit = false;
+    let pitExitBlendRemaining = 0;
     const loadCustomDrawnPit = (trackKey: string): CustomDrawnPitLane | null => {
       try {
         let arr: unknown = null;
@@ -2399,6 +2402,26 @@ function RaceCircuit3D({
             pitLateralDist = Math.max(4, Math.abs(dotRight));
             pitStallLatDist = pitLateralDist;
             pitTransitLatDist = pitLateralDist;
+
+            // Compute exact direction (+1 right / -1 left of pit tangent) that points toward the main track asphalt
+            const nearestTrackPt = new THREE.Vector3();
+            const trackProbe = new THREE.Vector3();
+            let bestDistSq = Infinity;
+            for (let s = 0; s < 240; s++) {
+              activeCurve.getPointAt(s / 240, trackProbe);
+              const dSq =
+                (trackProbe.x - pitBoxPosition.x) * (trackProbe.x - pitBoxPosition.x) +
+                (trackProbe.z - pitBoxPosition.z) * (trackProbe.z - pitBoxPosition.z);
+              if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                nearestTrackPt.copy(trackProbe);
+              }
+            }
+            const toTrackX = nearestTrackPt.x - pitBoxPosition.x;
+            const toTrackZ = nearestTrackPt.z - pitBoxPosition.z;
+            const pitRightX = -pitBoxForward.z;
+            const pitRightZ = pitBoxForward.x;
+            pitFastLaneSign = toTrackX * pitRightX + toTrackZ * pitRightZ >= 0 ? 1 : -1;
           } else if (savedPitCfg) {
             customPitLayout = computePitLaneLayout(
               activeCurve,
@@ -2762,6 +2785,22 @@ function RaceCircuit3D({
 
           if (activeGlb && customDrawnPit) {
             // Manually drawn pit lane path from Editor Box 3D (highest priority)
+            // Fast lane sits +3.0 units toward the track center; cars steer into/out of stalls over 7m
+            const FAST_LANE_OFFSET = 3.0;
+            const STALL_BLEND_M = 7.0;
+            const smooth01 = (v: number) => {
+              const c = THREE.MathUtils.clamp(v, 0, 1);
+              return c * c * (3 - 2 * c);
+            };
+            const applyFastLaneOffset = (offsetMeters: number) => {
+              if (offsetMeters <= 0.001) return;
+              const lenXZ = Math.hypot(_tan.x, _tan.z) || 1;
+              const fastDirX = (-_tan.z / lenXZ) * pitFastLaneSign;
+              const fastDirZ = (_tan.x / lenXZ) * pitFastLaneSign;
+              _carPos.x += fastDirX * offsetMeters;
+              _carPos.z += fastDirZ * offsetMeters;
+            };
+
             const stallT = customDrawnPit.stallTs[stallIdx];
             let pitMotion = pitMotionMap.get(car.driverId);
 
@@ -2801,6 +2840,18 @@ function RaceCircuit3D({
               pitMotion.customS = t;
               customDrawnPit.curve.getPointAt(t, _carPos);
               customDrawnPit.curve.getTangentAt(t, _tan).normalize();
+
+              const distFromEntryM = t * customDrawnPit.length;
+              const distToStopM = Math.max(0, (targetT - t) * customDrawnPit.length);
+              const enterBlend = smooth01(distFromEntryM / 8.0);
+              const stallSteerBlend = smooth01(distToStopM / STALL_BLEND_M);
+              // Keep cars queuing behind a stopped teammate on the fast lane until stall opens
+              const fastOffset =
+                targetQueueMeters > 0.1
+                  ? FAST_LANE_OFFSET * enterBlend
+                  : FAST_LANE_OFFSET * Math.min(enterBlend, stallSteerBlend);
+              applyFastLaneOffset(fastOffset);
+
               if (t >= customDrawnPit.yellowStartT * 0.7) {
                 pitLimiterActiveSet.add(car.driverId);
                 car.speedKmh = 80;
@@ -2835,6 +2886,13 @@ function RaceCircuit3D({
               pitMotion.customS = t;
               customDrawnPit.curve.getPointAt(t, _carPos);
               customDrawnPit.curve.getTangentAt(t, _tan).normalize();
+
+              const distFromStallM = Math.max(0, (t - stallT) * customDrawnPit.length);
+              const distToTrackMergeM = Math.max(0, (1 - t) * customDrawnPit.length);
+              const exitSteerBlend = smooth01(distFromStallM / STALL_BLEND_M);
+              const mergeBlend = smooth01(distToTrackMergeM / 10.0);
+              applyFastLaneOffset(FAST_LANE_OFFSET * Math.min(exitSteerBlend, mergeBlend));
+
               if (t > customDrawnPit.yellowEndT) {
                 pitLimiterActiveSet.delete(car.driverId);
                 const accelT = THREE.MathUtils.clamp(
@@ -2874,6 +2932,9 @@ function RaceCircuit3D({
               pitMotion.customS = t;
               customDrawnPit.curve.getPointAt(t, _carPos);
               customDrawnPit.curve.getTangentAt(t, _tan).normalize();
+              if (pitMotion.queueBackMeters > 0.1) {
+                applyFastLaneOffset(FAST_LANE_OFFSET * smooth01(pitMotion.queueBackMeters / STALL_BLEND_M));
+              }
               pitLimiterActiveSet.add(car.driverId);
               car.smoothLateral = 0;
             }
@@ -3518,19 +3579,35 @@ function RaceCircuit3D({
         camera.updateProjectionMatrix();
       }
 
-      // Smooth camera position & lookAt tracking so transitions into/out of overhead pit view glide naturally
-      if (effectiveMode === 'PIT_ZOOM') {
-        camera.position.lerp(_desiredCamPos, 1 - Math.exp(-6.5 * frameDelta));
-        _currentLook.lerp(_lookTarget, 1 - Math.exp(-9.0 * frameDelta));
-        camera.lookAt(_currentLook);
-      } else if (followedObj) {
-        camera.position.lerp(_desiredCamPos, 1 - Math.exp(-10.5 * frameDelta));
-        _currentLook.lerp(_lookTarget, 1 - Math.exp(-14.0 * frameDelta));
+      // Lock camera directly onto the car center throughout pit lane (zero lerp lag),
+      // then smoothly blend over 1.5s when returning onto the circuit.
+      const currentLockedPitCam = effectiveMode === 'PIT_ZOOM';
+      if (currentLockedPitCam) {
+        prevFollowedInPit = true;
+        pitExitBlendRemaining = 0;
+        camera.position.copy(_desiredCamPos);
+        _currentLook.copy(_lookTarget);
         camera.lookAt(_currentLook);
       } else {
-        camera.position.lerp(_desiredCamPos, 1 - Math.exp(-7.5 * frameDelta));
-        _currentLook.lerp(_lookTarget, 1 - Math.exp(-10.0 * frameDelta));
-        camera.lookAt(_currentLook);
+        if (prevFollowedInPit) {
+          prevFollowedInPit = false;
+          pitExitBlendRemaining = 1.5;
+        }
+        if (pitExitBlendRemaining > 0) {
+          pitExitBlendRemaining = Math.max(0, pitExitBlendRemaining - frameDelta);
+          const exitAlpha = 1 - Math.exp(-5.0 * frameDelta);
+          camera.position.lerp(_desiredCamPos, exitAlpha);
+          _currentLook.lerp(_lookTarget, exitAlpha);
+          camera.lookAt(_currentLook);
+        } else if (followedObj) {
+          camera.position.lerp(_desiredCamPos, 1 - Math.exp(-10.5 * frameDelta));
+          _currentLook.lerp(_lookTarget, 1 - Math.exp(-14.0 * frameDelta));
+          camera.lookAt(_currentLook);
+        } else {
+          camera.position.lerp(_desiredCamPos, 1 - Math.exp(-7.5 * frameDelta));
+          _currentLook.lerp(_lookTarget, 1 - Math.exp(-10.0 * frameDelta));
+          camera.lookAt(_currentLook);
+        }
       }
 
       // Throttled tree occlusion check: run only once every 6 frames for locked 60 FPS
