@@ -1517,33 +1517,49 @@ function RaceCircuit3D({
         if (!raw) return null;
         const parsed = JSON.parse(raw) as Record<string, unknown>;
         const arr = parsed[trackKey];
-        if (!Array.isArray(arr) || arr.length < 4) return null;
-        const pts: THREE.Vector3[] = [];
-        for (let i = 0; i < Math.min(6, arr.length); i++) {
-          const p = arr[i];
+        if (!Array.isArray(arr) || arr.length < 2) return null;
+        const isVec3 = (p: unknown): p is [number, number, number] =>
+          Array.isArray(p) &&
+          p.length === 3 &&
+          typeof p[0] === 'number' &&
+          typeof p[1] === 'number' &&
+          typeof p[2] === 'number' &&
+          Number.isFinite(p[0]) &&
+          Number.isFinite(p[1]) &&
+          Number.isFinite(p[2]);
+        const entryVecs: THREE.Vector3[] = [];
+        const pitVecs: THREE.Vector3[] = [];
+        const exitVecs: THREE.Vector3[] = [];
+        for (let i = 0; i < arr.length; i++) {
+          const item = arr[i] as Record<string, unknown> | unknown[];
           if (
-            Array.isArray(p) &&
-            p.length === 3 &&
-            typeof p[0] === 'number' &&
-            typeof p[1] === 'number' &&
-            typeof p[2] === 'number' &&
-            Number.isFinite(p[0]) &&
-            Number.isFinite(p[1]) &&
-            Number.isFinite(p[2])
+            item &&
+            !Array.isArray(item) &&
+            isVec3(item.pos) &&
+            (item.phase === 'entry' || item.phase === 'pit' || item.phase === 'exit')
           ) {
-            pts.push(new THREE.Vector3(p[0], p[1] + 0.34, p[2]));
+            const v = new THREE.Vector3(item.pos[0], item.pos[1] + 0.34, item.pos[2]);
+            if (item.phase === 'entry') entryVecs.push(v);
+            else if (item.phase === 'pit') pitVecs.push(v);
+            else exitVecs.push(v);
+          } else if (isVec3(item)) {
+            const v = new THREE.Vector3(item[0], item[1] + 0.34, item[2]);
+            if (i === 0) entryVecs.push(v);
+            else if (arr.length >= 4 && i === arr.length - 1) exitVecs.push(v);
+            else pitVecs.push(v);
           }
         }
-        if (pts.length < 4) return null;
+        const pts: THREE.Vector3[] = [...entryVecs, ...pitVecs, ...exitVecs];
+        if (pts.length < 2) return null;
         const drawnCurve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.4);
-        drawnCurve.arcLengthDivisions = 1200;
+        drawnCurve.arcLengthDivisions = Math.max(1200, pts.length * 160);
         drawnCurve.updateArcLengths();
         const findNearestT = (target: THREE.Vector3): number => {
           let bestT = 0;
           let bestDistSq = Infinity;
           const probe = new THREE.Vector3();
-          for (let i = 0; i <= 240; i++) {
-            const t = i / 240;
+          for (let i = 0; i <= 320; i++) {
+            const t = i / 320;
             drawnCurve.getPointAt(t, probe);
             const dSq = probe.distanceToSquared(target);
             if (dSq < bestDistSq) {
@@ -1553,16 +1569,31 @@ function RaceCircuit3D({
           }
           return bestT;
         };
-        let yellowStartT = findNearestT(pts[1]);
-        let yellowEndT = findNearestT(pts[pts.length - 2]);
-        if (yellowEndT < yellowStartT) {
-          const tmp = yellowStartT;
-          yellowStartT = yellowEndT;
-          yellowEndT = tmp;
+        let yellowStartT = 0;
+        let yellowEndT = 1;
+        if (pitVecs.length >= 2) {
+          yellowStartT = findNearestT(pts[entryVecs.length]);
+          yellowEndT = findNearestT(pts[entryVecs.length + pitVecs.length - 1]);
+          if (yellowEndT < yellowStartT) {
+            const tmp = yellowStartT;
+            yellowStartT = yellowEndT;
+            yellowEndT = tmp;
+          }
+        } else if (pitVecs.length === 1) {
+          const singleT = findNearestT(pts[entryVecs.length]);
+          yellowStartT = singleT;
+          yellowEndT = singleT;
+        } else if (entryVecs.length > 0 && exitVecs.length > 0) {
+          const midT =
+            (findNearestT(pts[entryVecs.length - 1]) + findNearestT(pts[entryVecs.length])) * 0.5;
+          yellowStartT = midT;
+          yellowEndT = midT;
         }
         const stallTs: number[] = [];
         for (let i = 0; i < 10; i++) {
-          stallTs.push(THREE.MathUtils.lerp(yellowStartT, yellowEndT, i / 9));
+          stallTs.push(
+            pitVecs.length >= 2 ? THREE.MathUtils.lerp(yellowStartT, yellowEndT, i / 9) : yellowStartT
+          );
         }
         return {
           curve: drawnCurve,

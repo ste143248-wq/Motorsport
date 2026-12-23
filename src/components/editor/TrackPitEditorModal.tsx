@@ -107,20 +107,31 @@ function createNumberSprite(num: number, isPlayerBox: boolean): {
 }
 
 const CUSTOM_PIT_POINTS_STORAGE_KEY = 'apex_custom_pit_points';
-const MAX_CUSTOM_PIT_POINTS = 6;
-type PitPoint3 = [number, number, number];
-type CustomPitPointsMap = Partial<Record<GlbTrackKey, PitPoint3[]>>;
+type PitPointPhase = 'entry' | 'pit' | 'exit';
+type PitVec3Tuple = [number, number, number];
+interface CustomPitPoint {
+  pos: PitVec3Tuple;
+  phase: PitPointPhase;
+}
+type CustomPitPointsMap = Partial<Record<GlbTrackKey, CustomPitPoint[]>>;
 
 interface DrawnPitData {
   curve: THREE.CatmullRomCurve3;
   visualCurve: THREE.CatmullRomCurve3;
+  orderedPoints: CustomPitPoint[];
+  entryCount: number;
+  pitCount: number;
+  exitCount: number;
+  entryEndT: number;
   yellowStartT: number;
   yellowEndT: number;
+  exitStartT: number;
   stallTs: number[];
+  hasPitSpan: boolean;
   length: number;
 }
 
-function isValidPitPoint(p: unknown): p is PitPoint3 {
+function isValidVec3Tuple(p: unknown): p is PitVec3Tuple {
   return (
     Array.isArray(p) &&
     p.length === 3 &&
@@ -133,6 +144,28 @@ function isValidPitPoint(p: unknown): p is PitPoint3 {
   );
 }
 
+function isValidPhase(v: unknown): v is PitPointPhase {
+  return v === 'entry' || v === 'pit' || v === 'exit';
+}
+
+function parseSavedPitPointsArray(rawArr: unknown): CustomPitPoint[] {
+  if (!Array.isArray(rawArr) || rawArr.length === 0) return [];
+  const out: CustomPitPoint[] = [];
+  for (let i = 0; i < rawArr.length; i++) {
+    const item = rawArr[i] as Record<string, unknown> | unknown[];
+    if (item && !Array.isArray(item) && isValidVec3Tuple(item.pos) && isValidPhase(item.phase)) {
+      out.push({ pos: [item.pos[0], item.pos[1], item.pos[2]], phase: item.phase });
+    } else if (isValidVec3Tuple(item)) {
+      // Backwards compatibility with legacy tuple-only format
+      let phase: PitPointPhase = 'pit';
+      if (i === 0) phase = 'entry';
+      else if (rawArr.length >= 4 && i === rawArr.length - 1) phase = 'exit';
+      out.push({ pos: [item[0], item[1], item[2]], phase });
+    }
+  }
+  return out;
+}
+
 function loadCustomPitPoints(): CustomPitPointsMap {
   try {
     const raw = window.localStorage.getItem(CUSTOM_PIT_POINTS_STORAGE_KEY);
@@ -140,11 +173,8 @@ function loadCustomPitPoints(): CustomPitPointsMap {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const out: CustomPitPointsMap = {};
     for (const key of GLB_TRACK_ORDER) {
-      const val = parsed[key];
-      if (Array.isArray(val)) {
-        const clean = val.filter(isValidPitPoint).slice(0, MAX_CUSTOM_PIT_POINTS);
-        if (clean.length > 0) out[key] = clean;
-      }
+      const clean = parseSavedPitPointsArray(parsed[key]);
+      if (clean.length > 0) out[key] = clean;
     }
     return out;
   } catch {
@@ -152,16 +182,17 @@ function loadCustomPitPoints(): CustomPitPointsMap {
   }
 }
 
-function saveCustomPitPoints(trackKey: GlbTrackKey, points: PitPoint3[]): CustomPitPointsMap {
+function saveCustomPitPoints(trackKey: GlbTrackKey, points: CustomPitPoint[]): CustomPitPointsMap {
   const all = loadCustomPitPoints();
-  if (points.length >= 4) {
-    all[trackKey] = points
-      .slice(0, MAX_CUSTOM_PIT_POINTS)
-      .map((p) => [
-        Math.round(p[0] * 100) / 100,
-        Math.round(p[1] * 100) / 100,
-        Math.round(p[2] * 100) / 100,
-      ]);
+  if (points.length >= 2) {
+    all[trackKey] = points.map((p) => ({
+      pos: [
+        Math.round(p.pos[0] * 100) / 100,
+        Math.round(p.pos[1] * 100) / 100,
+        Math.round(p.pos[2] * 100) / 100,
+      ],
+      phase: p.phase,
+    }));
   } else {
     delete all[trackKey];
   }
@@ -173,7 +204,7 @@ function saveCustomPitPoints(trackKey: GlbTrackKey, points: PitPoint3[]): Custom
   return all;
 }
 
-function findClosestCurveT(curve: THREE.CatmullRomCurve3, target: THREE.Vector3, samples = 240): number {
+function findClosestCurveT(curve: THREE.CatmullRomCurve3, target: THREE.Vector3, samples = 320): number {
   let bestT = 0;
   let bestDistSq = Infinity;
   const probe = new THREE.Vector3();
@@ -189,44 +220,95 @@ function findClosestCurveT(curve: THREE.CatmullRomCurve3, target: THREE.Vector3,
   return bestT;
 }
 
-function buildDrawnPitData(points: PitPoint3[]): DrawnPitData | null {
+function buildDrawnPitData(points: CustomPitPoint[]): DrawnPitData | null {
   if (points.length < 2) return null;
-  const carVecs = points.map((p) => new THREE.Vector3(p[0], p[1] + 0.34, p[2]));
-  const visVecs = points.map((p) => new THREE.Vector3(p[0], p[1] + 0.24, p[2]));
+
+  const entryPts = points.filter((p) => p.phase === 'entry');
+  const pitPts = points.filter((p) => p.phase === 'pit');
+  const exitPts = points.filter((p) => p.phase === 'exit');
+  const orderedPoints: CustomPitPoint[] = [...entryPts, ...pitPts, ...exitPts];
+  if (orderedPoints.length < 2) return null;
+
+  const carVecs = orderedPoints.map((p) => new THREE.Vector3(p.pos[0], p.pos[1] + 0.34, p.pos[2]));
+  const visVecs = orderedPoints.map((p) => new THREE.Vector3(p.pos[0], p.pos[1] + 0.24, p.pos[2]));
 
   const curve = new THREE.CatmullRomCurve3(carVecs, false, 'centripetal', 0.4);
-  curve.arcLengthDivisions = 1200;
+  curve.arcLengthDivisions = Math.max(1200, orderedPoints.length * 160);
   curve.updateArcLengths();
 
   const visualCurve = new THREE.CatmullRomCurve3(visVecs, false, 'centripetal', 0.4);
-  visualCurve.arcLengthDivisions = 1200;
+  visualCurve.arcLengthDivisions = Math.max(1200, orderedPoints.length * 160);
   visualCurve.updateArcLengths();
 
+  const entryCount = entryPts.length;
+  const pitCount = pitPts.length;
+  const exitCount = exitPts.length;
+
+  let entryEndT = 0;
   let yellowStartT = 0;
   let yellowEndT = 1;
-  if (points.length >= 3) {
-    const startIdx = 1;
-    const endIdx = points.length >= 4 ? points.length - 2 : 2;
-    yellowStartT = findClosestCurveT(curve, carVecs[startIdx]);
-    yellowEndT = findClosestCurveT(curve, carVecs[endIdx]);
+  let exitStartT = 1;
+  let hasPitSpan = false;
+
+  if (pitCount >= 2) {
+    const firstPitVec = carVecs[entryCount];
+    const lastPitVec = carVecs[entryCount + pitCount - 1];
+    yellowStartT = findClosestCurveT(curve, firstPitVec);
+    yellowEndT = findClosestCurveT(curve, lastPitVec);
     if (yellowEndT < yellowStartT) {
       const tmp = yellowStartT;
       yellowStartT = yellowEndT;
       yellowEndT = tmp;
     }
+    entryEndT = entryCount > 0 ? yellowStartT : 0;
+    exitStartT = exitCount > 0 ? yellowEndT : 1;
+    hasPitSpan = true;
+  } else if (pitCount === 1) {
+    const singlePitT = findClosestCurveT(curve, carVecs[entryCount]);
+    yellowStartT = singlePitT;
+    yellowEndT = singlePitT;
+    entryEndT = entryCount > 0 ? singlePitT : 0;
+    exitStartT = exitCount > 0 ? singlePitT : 1;
+  } else if (entryCount > 0 && exitCount > 0) {
+    const lastEntryT = findClosestCurveT(curve, carVecs[entryCount - 1]);
+    const firstExitT = findClosestCurveT(curve, carVecs[entryCount]);
+    const midT = (lastEntryT + firstExitT) * 0.5;
+    entryEndT = midT;
+    exitStartT = midT;
+    yellowStartT = midT;
+    yellowEndT = midT;
+  } else if (entryCount > 0) {
+    entryEndT = 1;
+    yellowStartT = 1;
+    yellowEndT = 1;
+    exitStartT = 1;
+  } else {
+    entryEndT = 0;
+    yellowStartT = 0;
+    yellowEndT = 0;
+    exitStartT = 0;
   }
 
   const stallTs: number[] = [];
   for (let i = 0; i < 10; i++) {
-    stallTs.push(THREE.MathUtils.lerp(yellowStartT, yellowEndT, i / 9));
+    stallTs.push(
+      hasPitSpan ? THREE.MathUtils.lerp(yellowStartT, yellowEndT, i / 9) : yellowStartT
+    );
   }
 
   return {
     curve,
     visualCurve,
+    orderedPoints,
+    entryCount,
+    pitCount,
+    exitCount,
+    entryEndT,
     yellowStartT,
     yellowEndT,
+    exitStartT,
     stallTs,
+    hasPitSpan,
     length: Math.max(1, curve.getLength()),
   };
 }
@@ -282,7 +364,7 @@ function generateExportTsWithPoints(
   configs: Partial<Record<GlbTrackKey, TrackPitConfig>>,
   allPoints: CustomPitPointsMap
 ): string {
-  const hasAnyPoints = GLB_TRACK_ORDER.some((k) => (allPoints[k]?.length ?? 0) >= 4);
+  const hasAnyPoints = GLB_TRACK_ORDER.some((k) => (allPoints[k]?.length ?? 0) >= 2);
   if (!hasAnyPoints) {
     return generateCustomPitConfigsTs(configs);
   }
@@ -291,8 +373,13 @@ function generateExportTsWithPoints(
     `import { GlbTrackKey } from './glbTracks';`,
     `import { TrackPitConfig } from './customPitConfigs';`,
     '',
+    'export interface CustomPitPoint {',
+    '  pos: [number, number, number];',
+    `  phase: 'entry' | 'pit' | 'exit';`,
+    '}',
+    '',
     'export interface SavedTrackPitExport extends TrackPitConfig {',
-    '  customPitPoints?: [number, number, number][];',
+    '  customPitPoints?: CustomPitPoint[];',
     '}',
     '',
     'export const DEFAULT_TRACK_PIT_CONFIGS: Partial<Record<GlbTrackKey, SavedTrackPitExport>> = {',
@@ -300,7 +387,7 @@ function generateExportTsWithPoints(
   for (const key of GLB_TRACK_ORDER) {
     const cfg = configs[key];
     const pts = allPoints[key];
-    if (!cfg && (!pts || pts.length < 4)) continue;
+    if (!cfg && (!pts || pts.length < 2)) continue;
     const c = cfg ?? DEFAULT_PIT_CONFIG_FALLBACK;
     lines.push(`  ${key}: {`);
     lines.push(`    pitSide: ${c.pitSide},`);
@@ -308,9 +395,12 @@ function generateExportTsWithPoints(
     lines.push(`    pitCenterU: ${c.pitCenterU.toFixed(4)},`);
     lines.push(`    pitLengthU: ${c.pitLengthU.toFixed(4)},`);
     lines.push(`    rampLengthU: ${c.rampLengthU.toFixed(4)},`);
-    if (pts && pts.length >= 4) {
+    if (pts && pts.length >= 2) {
       const formattedPts = pts
-        .map((p) => `[${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${p[2].toFixed(2)}]`)
+        .map(
+          (p) =>
+            `{ pos: [${p.pos[0].toFixed(2)}, ${p.pos[1].toFixed(2)}, ${p.pos[2].toFixed(2)}], phase: '${p.phase}' }`
+        )
         .join(', ');
       lines.push(`    customPitPoints: [${formattedPts}],`);
     }
@@ -366,9 +456,10 @@ export default function TrackPitEditorModal({
   const [config, setConfig] = useState<TrackPitConfig>(
     () => loadCustomPitConfigs()[initialTrackKey] ?? { ...DEFAULT_PIT_CONFIG_FALLBACK }
   );
-  const [customPoints, setCustomPoints] = useState<PitPoint3[]>(
+  const [customPoints, setCustomPoints] = useState<CustomPitPoint[]>(
     () => loadCustomPitPoints()[initialTrackKey] ?? []
   );
+  const [drawPhase, setDrawPhase] = useState<PitPointPhase>('entry');
   const [isDrawMode, setIsDrawMode] = useState(false);
   const [panelOpen, setPanelOpen] = useState(true);
   const [isTestingPit, setIsTestingPit] = useState(false);
@@ -387,14 +478,28 @@ export default function TrackPitEditorModal({
   const savedCount = useMemo(
     () =>
       GLB_TRACK_ORDER.filter(
-        (k) => Boolean(savedConfigs[k]) || (savedPointsMap[k]?.length ?? 0) >= 4
+        (k) => Boolean(savedConfigs[k]) || (savedPointsMap[k]?.length ?? 0) >= 2
       ).length,
     [savedConfigs, savedPointsMap]
   );
 
+  const phaseCounts = useMemo(() => {
+    let entry = 0;
+    let pit = 0;
+    let exit = 0;
+    for (let i = 0; i < customPoints.length; i++) {
+      const ph = customPoints[i].phase;
+      if (ph === 'entry') entry++;
+      else if (ph === 'pit') pit++;
+      else exit++;
+    }
+    return { entry, pit, exit };
+  }, [customPoints]);
+
   const mountRef = useRef<HTMLDivElement | null>(null);
   const configRef = useRef<TrackPitConfig>(config);
-  const customPointsRef = useRef<PitPoint3[]>(customPoints);
+  const customPointsRef = useRef<CustomPitPoint[]>(customPoints);
+  const drawPhaseRef = useRef<PitPointPhase>(drawPhase);
   const isDrawModeRef = useRef<boolean>(isDrawMode);
   const isTestingRef = useRef<boolean>(isTestingPit);
   const controlsRef = useRef<OrbitControls | null>(null);
@@ -409,6 +514,7 @@ export default function TrackPitEditorModal({
 
   configRef.current = config;
   customPointsRef.current = customPoints;
+  drawPhaseRef.current = drawPhase;
   isDrawModeRef.current = isDrawMode;
   isTestingRef.current = isTestingPit;
 
@@ -417,7 +523,9 @@ export default function TrackPitEditorModal({
       setTrackKey(nextKey);
       const nextCfg = savedConfigs[nextKey] ?? { ...DEFAULT_PIT_CONFIG_FALLBACK };
       setConfig(nextCfg);
-      setCustomPoints(savedPointsMap[nextKey] ?? []);
+      const nextPts = savedPointsMap[nextKey] ?? [];
+      setCustomPoints(nextPts);
+      setDrawPhase('entry');
       setIsDrawMode(false);
       setIsTestingPit(false);
       testAnimRef.current = { phase: 'ENTRY', t: 0 };
@@ -501,12 +609,18 @@ export default function TrackPitEditorModal({
     });
   }, []);
 
-  // Toggle OrbitControls rotation/pan when entering/exiting tap-to-draw mode without reloading .glb
+  // Keep 2-finger pan/pinch-zoom active during tap-to-draw while single-tap places points
   useEffect(() => {
     const controls = controlsRef.current;
     if (controls) {
       controls.enableRotate = !isDrawMode;
-      controls.enablePan = !isDrawMode;
+      controls.enableZoom = true;
+      controls.enablePan = true;
+      controls.touches.ONE = isDrawMode ? null : THREE.TOUCH.ROTATE;
+      controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+      controls.mouseButtons.LEFT = isDrawMode ? null : THREE.MOUSE.ROTATE;
+      controls.mouseButtons.MIDDLE = THREE.MOUSE.DOLLY;
+      controls.mouseButtons.RIGHT = THREE.MOUSE.PAN;
     }
     if (rendererDomRef.current) {
       rendererDomRef.current.style.cursor = isDrawMode ? 'crosshair' : 'grab';
@@ -580,7 +694,12 @@ export default function TrackPitEditorModal({
     controls.dampingFactor = 0.08;
     controls.enableRotate = !isDrawModeRef.current;
     controls.enableZoom = true;
-    controls.enablePan = !isDrawModeRef.current;
+    controls.enablePan = true;
+    controls.touches.ONE = isDrawModeRef.current ? null : THREE.TOUCH.ROTATE;
+    controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+    controls.mouseButtons.LEFT = isDrawModeRef.current ? null : THREE.MOUSE.ROTATE;
+    controls.mouseButtons.MIDDLE = THREE.MOUSE.DOLLY;
+    controls.mouseButtons.RIGHT = THREE.MOUSE.PAN;
     controls.minDistance = 6;
     controls.maxDistance = 650;
     controls.maxPolarAngle = Math.PI * 0.49;
@@ -658,7 +777,9 @@ export default function TrackPitEditorModal({
 
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
-    let pointerDownPos = { x: 0, y: 0, active: false };
+    const activePointers = new Set<number>();
+    let hadMultiTouch = false;
+    let pointerDownPos = { x: 0, y: 0, active: false, id: -1 };
     const isTreeLikeMesh = (obj: THREE.Object3D): boolean => {
       let cur: THREE.Object3D | null = obj;
       while (cur) {
@@ -671,15 +792,30 @@ export default function TrackPitEditorModal({
     };
 
     const onPointerDown = (e: PointerEvent) => {
+      activePointers.add(e.pointerId);
+      if (activePointers.size >= 2) {
+        // 2-finger pan/pinch-zoom gesture: cancel single-tap placement
+        hadMultiTouch = true;
+        pointerDownPos.active = false;
+        return;
+      }
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      pointerDownPos = { x: e.clientX, y: e.clientY, active: true };
+      pointerDownPos = { x: e.clientX, y: e.clientY, active: true, id: e.pointerId };
+    };
+
+    const onPointerCancel = (e: PointerEvent) => {
+      activePointers.delete(e.pointerId);
+      pointerDownPos.active = false;
+      if (activePointers.size === 0) hadMultiTouch = false;
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (!pointerDownPos.active) return;
+      activePointers.delete(e.pointerId);
+      const wasMulti = hadMultiTouch;
+      if (activePointers.size === 0) hadMultiTouch = false;
+      if (wasMulti || !pointerDownPos.active || pointerDownPos.id !== e.pointerId) return;
       pointerDownPos.active = false;
       if (!isDrawModeRef.current || !activeGlb) return;
-      if (customPointsRef.current.length >= MAX_CUSTOM_PIT_POINTS) return;
       const distPx = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
       if (distPx > 8) return;
 
@@ -706,20 +842,21 @@ export default function TrackPitEditorModal({
       if (hits.length === 0) return;
 
       const hp = hits[0].point;
-      const nextPt: PitPoint3 = [
-        Math.round(hp.x * 100) / 100,
-        Math.round(hp.y * 100) / 100,
-        Math.round(hp.z * 100) / 100,
-      ];
-      setCustomPoints((prev) => {
-        if (prev.length >= MAX_CUSTOM_PIT_POINTS) return prev;
-        return [...prev, nextPt];
-      });
+      const nextPt: CustomPitPoint = {
+        pos: [
+          Math.round(hp.x * 100) / 100,
+          Math.round(hp.y * 100) / 100,
+          Math.round(hp.z * 100) / 100,
+        ],
+        phase: drawPhaseRef.current,
+      };
+      setCustomPoints((prev) => [...prev, nextPt]);
       setSaveFeedback(false);
     };
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('pointercancel', onPointerCancel);
 
     const rebuildOverlay = (snapCamera = false) => {
       clearOverlay();
@@ -793,30 +930,39 @@ export default function TrackPitEditorModal({
         const drawn = buildDrawnPitData(pts);
         drawnPitDataRef.current = drawn;
 
-        // Sphere markers + labels for each manually tapped point
+        // Sphere markers + labels for each manually tapped point, colored strictly by phase
         const markerGeo = new THREE.SphereGeometry(0.95, 16, 12);
         overlayDisposables.push(markerGeo);
 
+        let eIdx = 0;
+        let pIdx = 0;
+        let xIdx = 0;
+        const totalE = pts.filter((p) => p.phase === 'entry').length;
+        const totalP = pts.filter((p) => p.phase === 'pit').length;
+        const totalX = pts.filter((p) => p.phase === 'exit').length;
+
         for (let i = 0; i < pts.length; i++) {
+          const item = pts[i];
           let colorHex = '#facc15';
           let colorNum = 0xfacc15;
-          let label = `P${i + 1}`;
-          if (i === 0) {
+          let label = '';
+          if (item.phase === 'entry') {
+            eIdx++;
             colorHex = '#22c55e';
             colorNum = 0x22c55e;
-            label = 'ING';
-          } else if (i === 1) {
+            label = totalE === 1 ? 'ING' : `E${eIdx}`;
+          } else if (item.phase === 'pit') {
+            pIdx++;
             colorHex = '#facc15';
             colorNum = 0xfacc15;
-            label = 'BOX 1';
-          } else if (pts.length >= 4 && i === pts.length - 1) {
+            if (pIdx === 1) label = 'BOX 1';
+            else if (pIdx === totalP && totalP >= 2) label = 'BOX 10';
+            else label = `B${pIdx}`;
+          } else {
+            xIdx++;
             colorHex = '#ef4444';
             colorNum = 0xef4444;
-            label = 'USC';
-          } else if ((pts.length >= 4 && i === pts.length - 2) || (pts.length === 3 && i === 2)) {
-            colorHex = '#facc15';
-            colorNum = 0xfacc15;
-            label = 'BOX 10';
+            label = xIdx === totalX && totalX >= 1 ? 'USC' : `U${xIdx}`;
           }
 
           const markerMat = new THREE.MeshStandardMaterial({
@@ -827,12 +973,12 @@ export default function TrackPitEditorModal({
           });
           overlayDisposables.push(markerMat);
           const sphere = new THREE.Mesh(markerGeo, markerMat);
-          sphere.position.set(pts[i][0], pts[i][1] + 0.65, pts[i][2]);
+          sphere.position.set(item.pos[0], item.pos[1] + 0.65, item.pos[2]);
           sphere.renderOrder = 15;
           group.add(sphere);
 
           const tag = createPointBadgeSprite(label, colorHex);
-          tag.sprite.position.set(pts[i][0], pts[i][1] + 4.8, pts[i][2]);
+          tag.sprite.position.set(item.pos[0], item.pos[1] + 4.8, item.pos[2]);
           overlayDisposables.push(tag);
           group.add(tag.sprite);
         }
@@ -846,16 +992,24 @@ export default function TrackPitEditorModal({
             return arr;
           };
 
-          if (pts.length === 2) {
-            addTube(sampleVisualRange(0, 1, 18), 0x22c55e, 0.38);
-          } else {
-            addTube(sampleVisualRange(0, drawn.yellowStartT, 16), 0x22c55e, 0.38);
-            addTube(sampleVisualRange(drawn.yellowStartT, drawn.yellowEndT, 28), 0xfacc15, 0.46);
-            if (pts.length >= 4) {
-              addTube(sampleVisualRange(drawn.yellowEndT, 1, 16), 0xef4444, 0.38);
-            }
+          // Green Entry curve
+          if (drawn.entryEndT > 0.002) {
+            const segSteps = Math.max(14, drawn.entryCount * 10);
+            addTube(sampleVisualRange(0, drawn.entryEndT, segSteps), 0x22c55e, 0.38);
+          }
+          // Yellow Pit Lane curve
+          if (drawn.hasPitSpan && drawn.yellowEndT > drawn.yellowStartT + 0.002) {
+            const segSteps = Math.max(24, drawn.pitCount * 12);
+            addTube(sampleVisualRange(drawn.yellowStartT, drawn.yellowEndT, segSteps), 0xfacc15, 0.46);
+          }
+          // Red Exit curve
+          if (drawn.exitCount > 0 && drawn.exitStartT < 0.998) {
+            const segSteps = Math.max(14, drawn.exitCount * 10);
+            addTube(sampleVisualRange(drawn.exitStartT, 1, segSteps), 0xef4444, 0.38);
+          }
 
-            // 10 numbered team stall pads distributed evenly between Box #1 and Box #10
+          // 10 numbered team stall pads distributed evenly between the first and last yellow pit point
+          if (drawn.hasPitSpan) {
             for (let i = 0; i < drawn.stallTs.length; i++) {
               const t = drawn.stallTs[i];
               const stPos = drawn.curve.getPointAt(t);
@@ -892,7 +1046,7 @@ export default function TrackPitEditorModal({
         scene.add(group);
         overlayGroup = group;
 
-        if (drawn && pts.length >= 3) {
+        if (drawn && drawn.pitCount >= 1) {
           testCar.group.visible = true;
           if (!isTestingRef.current) {
             const st5Pos = drawn.curve.getPointAt(drawn.stallTs[4]);
@@ -1093,7 +1247,8 @@ export default function TrackPitEditorModal({
       if (isTestingRef.current && activeCurve && activeGlb) {
         const anim = testAnimRef.current;
         const drawn = drawnPitDataRef.current;
-        if (drawn && customPointsRef.current.length >= 4) {
+        if (drawn && drawn.orderedPoints.length >= 2) {
+          testCar.group.visible = true;
           const stall5T = drawn.stallTs[4];
           if (anim.phase === 'ENTRY') {
             anim.t += dt / 3.4;
@@ -1216,6 +1371,7 @@ export default function TrackPitEditorModal({
       drawnPitDataRef.current = null;
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('pointercancel', onPointerCancel);
       renderer.domElement.removeEventListener('webglcontextlost', onLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onRestored);
       clearOverlay();
@@ -1254,7 +1410,7 @@ export default function TrackPitEditorModal({
             className="bg-zinc-900 border border-white/20 rounded-lg px-3 py-1.5 text-xs font-medium text-white focus:outline-none focus:border-amber-400 cursor-pointer max-w-[260px]"
           >
             {GLB_TRACK_ORDER.map((key) => {
-              const saved = Boolean(savedConfigs[key]) || (savedPointsMap[key]?.length ?? 0) >= 4;
+              const saved = Boolean(savedConfigs[key]) || (savedPointsMap[key]?.length ?? 0) >= 2;
               return (
                 <option key={key} value={key} className="bg-zinc-950 text-white">
                   {saved ? '✓ ' : ''}
@@ -1325,17 +1481,48 @@ export default function TrackPitEditorModal({
         </div>
       </header>
 
-      {/* Active Draw Mode Hint */}
+      {/* Active Draw Mode Phase Selector (Ingresso / Corsia Box / Uscita) */}
       {isDrawMode && (
-        <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-4 py-2 rounded-lg bg-zinc-950/92 border border-amber-400/70 text-xs font-medium text-white whitespace-nowrap shadow-lg">
-          {customPoints.length === 0 && 'Tocca asfalto: 1° punto Verde (Ingresso Box)'}
-          {customPoints.length === 1 && 'Tocca asfalto: 2° punto Giallo (Inizio Garage #1)'}
-          {customPoints.length === 2 && 'Tocca asfalto: 3° punto Giallo (Fine Garage #10)'}
-          {customPoints.length === 3 && 'Tocca asfalto: 4° punto Rosso (Uscita Box)'}
-          {customPoints.length >= 4 && customPoints.length < MAX_CUSTOM_PIT_POINTS &&
-            `Tracciato pronto (${customPoints.length}/${MAX_CUSTOM_PIT_POINTS}). Puoi aggiungere altri punti o salvare.`}
-          {customPoints.length >= MAX_CUSTOM_PIT_POINTS &&
-            `Limite raggiunto (${MAX_CUSTOM_PIT_POINTS}/${MAX_CUSTOM_PIT_POINTS}). Premi Salva Circuito o Testa Pit Stop.`}
+        <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-2 px-3 py-2 rounded-xl bg-zinc-950/95 border border-white/20 shadow-xl">
+          <button
+            onClick={() => setDrawPhase('entry')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 border transition-colors whitespace-nowrap cursor-pointer ${
+              drawPhase === 'entry'
+                ? 'bg-emerald-600 border-emerald-300 text-white shadow'
+                : 'bg-zinc-900 border-white/15 text-emerald-300 hover:bg-zinc-800'
+            }`}
+          >
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
+            Ingresso ({phaseCounts.entry})
+          </button>
+
+          <button
+            onClick={() => setDrawPhase('pit')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 border transition-colors whitespace-nowrap cursor-pointer ${
+              drawPhase === 'pit'
+                ? 'bg-yellow-500 border-yellow-200 text-zinc-950 shadow'
+                : 'bg-zinc-900 border-white/15 text-yellow-300 hover:bg-zinc-800'
+            }`}
+          >
+            <span className="w-2.5 h-2.5 rounded-full bg-yellow-400" />
+            Corsia Box ({phaseCounts.pit})
+          </button>
+
+          <button
+            onClick={() => setDrawPhase('exit')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 border transition-colors whitespace-nowrap cursor-pointer ${
+              drawPhase === 'exit'
+                ? 'bg-red-600 border-red-300 text-white shadow'
+                : 'bg-zinc-900 border-white/15 text-red-300 hover:bg-zinc-800'
+            }`}
+          >
+            <span className="w-2.5 h-2.5 rounded-full bg-red-400" />
+            Uscita ({phaseCounts.exit})
+          </button>
+
+          <span className="hidden md:inline text-[11px] text-zinc-400 pl-1 whitespace-nowrap">
+            1 dito piazza punti · 2 dita sposta/zoom
+          </span>
         </div>
       )}
 
@@ -1382,8 +1569,8 @@ export default function TrackPitEditorModal({
           </button>
 
           <span className="px-2.5 py-2 rounded-lg bg-zinc-950/88 border border-white/10 text-[11px] font-mono tabular-nums text-zinc-300 whitespace-nowrap">
-            Punti: {customPoints.length}/{MAX_CUSTOM_PIT_POINTS}
-            {customPoints.length >= 4 ? ' ✓' : ''}
+            Punti: {customPoints.length}
+            {phaseCounts.pit >= 2 ? ' ✓' : ''}
           </span>
         </div>
 
