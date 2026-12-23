@@ -905,10 +905,12 @@ export default function TrackPitEditorModal({
 
       const boxGeo = new THREE.BoxGeometry(2.3, 0.16, 4.2);
       const normalPadMat = new THREE.MeshStandardMaterial({
-        color: 0xfacc15,
+        color: 0xffffff,
+        emissive: 0xffffff,
+        emissiveIntensity: 0.18,
         transparent: true,
-        opacity: 0.6,
-        roughness: 0.45,
+        opacity: 0.88,
+        roughness: 0.35,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
@@ -916,10 +918,10 @@ export default function TrackPitEditorModal({
       const playerPadMat = new THREE.MeshStandardMaterial({
         color: 0xf97316,
         emissive: 0xea580c,
-        emissiveIntensity: 0.5,
+        emissiveIntensity: 0.55,
         transparent: true,
-        opacity: 0.85,
-        roughness: 0.35,
+        opacity: 0.94,
+        roughness: 0.3,
         polygonOffset: true,
         polygonOffsetFactor: -3,
         polygonOffsetUnits: -3,
@@ -929,6 +931,10 @@ export default function TrackPitEditorModal({
       if (pts.length > 0) {
         const drawn = buildDrawnPitData(pts);
         drawnPitDataRef.current = drawn;
+
+        const entryVisVecs: THREE.Vector3[] = [];
+        const pitVisVecs: THREE.Vector3[] = [];
+        const exitVisVecs: THREE.Vector3[] = [];
 
         // Sphere markers + labels for each manually tapped point, colored strictly by phase
         const markerGeo = new THREE.SphereGeometry(0.95, 16, 12);
@@ -943,22 +949,26 @@ export default function TrackPitEditorModal({
 
         for (let i = 0; i < pts.length; i++) {
           const item = pts[i];
-          let colorHex = '#facc15';
-          let colorNum = 0xfacc15;
+          const visVec = new THREE.Vector3(item.pos[0], item.pos[1] + 0.32, item.pos[2]);
+          let colorHex = '#eab308';
+          let colorNum = 0xeab308;
           let label = '';
           if (item.phase === 'entry') {
+            entryVisVecs.push(visVec);
             eIdx++;
             colorHex = '#22c55e';
             colorNum = 0x22c55e;
             label = totalE === 1 ? 'ING' : `E${eIdx}`;
           } else if (item.phase === 'pit') {
+            pitVisVecs.push(visVec);
             pIdx++;
-            colorHex = '#facc15';
-            colorNum = 0xfacc15;
+            colorHex = '#eab308';
+            colorNum = 0xeab308;
             if (pIdx === 1) label = 'BOX 1';
             else if (pIdx === totalP && totalP >= 2) label = 'BOX 10';
             else label = `B${pIdx}`;
           } else {
+            exitVisVecs.push(visVec);
             xIdx++;
             colorHex = '#ef4444';
             colorNum = 0xef4444;
@@ -983,46 +993,56 @@ export default function TrackPitEditorModal({
           group.add(tag.sprite);
         }
 
-        if (drawn) {
-          const sampleVisualRange = (t0: number, t1: number, steps: number): THREE.Vector3[] => {
-            const arr: THREE.Vector3[] = [];
-            for (let s = 0; s <= steps; s++) {
-              arr.push(drawn.visualCurve.getPointAt(THREE.MathUtils.lerp(t0, t1, s / steps)));
-            }
-            return arr;
-          };
+        const addSubCurveTube = (subPts: THREE.Vector3[], colorHex: number, radius: number) => {
+          if (subPts.length < 2) return null;
+          const subCurve = new THREE.CatmullRomCurve3(subPts, false, 'centripetal', 0.4);
+          subCurve.arcLengthDivisions = Math.max(400, subPts.length * 100);
+          subCurve.updateArcLengths();
+          const segs = Math.max(24, subPts.length * 14);
+          const geo = new THREE.TubeGeometry(subCurve, segs, radius, 8, false);
+          const mat = new THREE.MeshStandardMaterial({
+            color: colorHex,
+            emissive: colorHex,
+            emissiveIntensity: 0.55,
+            roughness: 0.35,
+            metalness: 0.08,
+            polygonOffset: true,
+            polygonOffsetFactor: -4,
+            polygonOffsetUnits: -4,
+          });
+          overlayDisposables.push(geo, mat);
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.renderOrder = 10;
+          group.add(mesh);
+          return subCurve;
+        };
 
-          // Green Entry curve
-          if (drawn.entryEndT > 0.002) {
-            const segSteps = Math.max(14, drawn.entryCount * 10);
-            addTube(sampleVisualRange(0, drawn.entryEndT, segSteps), 0x22c55e, 0.38);
-          }
-          // Yellow Pit Lane curve
-          if (drawn.hasPitSpan && drawn.yellowEndT > drawn.yellowStartT + 0.002) {
-            const segSteps = Math.max(24, drawn.pitCount * 12);
-            addTube(sampleVisualRange(drawn.yellowStartT, drawn.yellowEndT, segSteps), 0xfacc15, 0.46);
-          }
-          // Red Exit curve
-          if (drawn.exitCount > 0 && drawn.exitStartT < 0.998) {
-            const segSteps = Math.max(14, drawn.exitCount * 10);
-            addTube(sampleVisualRange(drawn.exitStartT, 1, segSteps), 0xef4444, 0.38);
-          }
+        // 1. Entry segment (Green #22c55e) up to the first pit point (or first exit point if no pit yet)
+        if (entryVisVecs.length > 0) {
+          const entryLinePts = [...entryVisVecs];
+          if (pitVisVecs.length > 0) entryLinePts.push(pitVisVecs[0]);
+          else if (exitVisVecs.length > 0) entryLinePts.push(exitVisVecs[0]);
+          addSubCurveTube(entryLinePts, 0x22c55e, 0.4);
+        }
 
-          // 10 numbered team stall pads distributed evenly between the first and last yellow pit point
-          if (drawn.hasPitSpan) {
-            for (let i = 0; i < drawn.stallTs.length; i++) {
-              const t = drawn.stallTs[i];
-              const stPos = drawn.curve.getPointAt(t);
-              const stTan = drawn.curve.getTangentAt(t).setY(0).normalize();
+        // 2. Pit lane segment (Yellow #eab308) from first to last pit point + 10 team stalls
+        let pitSubCurve: THREE.CatmullRomCurve3 | null = null;
+        if (pitVisVecs.length >= 2) {
+          pitSubCurve = addSubCurveTube(pitVisVecs, 0xeab308, 0.48);
+          if (pitSubCurve) {
+            for (let i = 0; i < 10; i++) {
+              const u = i / 9;
+              const stPos = pitSubCurve.getPointAt(u);
+              const stTan = pitSubCurve.getTangentAt(u).setY(0).normalize();
               if (stTan.lengthSq() < 1e-6) stTan.set(0, 0, 1);
               const isPlayerBox = i === 4;
               const pad = new THREE.Mesh(boxGeo, isPlayerBox ? playerPadMat : normalPadMat);
-              pad.position.set(stPos.x, stPos.y - 0.18, stPos.z);
+              pad.position.set(stPos.x, stPos.y - 0.14, stPos.z);
               _xAxis.crossVectors(_up, stTan).normalize();
               _yAxis.crossVectors(stTan, _xAxis).normalize();
               _lookMat.makeBasis(_xAxis, _yAxis, stTan);
               pad.quaternion.setFromRotationMatrix(_lookMat);
-              pad.renderOrder = 9;
+              pad.renderOrder = 11;
               group.add(pad);
 
               const badge = createNumberSprite(i + 1, isPlayerBox);
@@ -1031,7 +1051,18 @@ export default function TrackPitEditorModal({
               group.add(badge.sprite);
             }
           }
+        }
 
+        // 3. Exit segment (Red #ef4444) from the last pit point (or last entry point) to the end
+        if (exitVisVecs.length > 0) {
+          const exitLinePts: THREE.Vector3[] = [];
+          if (pitVisVecs.length > 0) exitLinePts.push(pitVisVecs[pitVisVecs.length - 1]);
+          else if (entryVisVecs.length > 0) exitLinePts.push(entryVisVecs[entryVisVecs.length - 1]);
+          exitLinePts.push(...exitVisVecs);
+          addSubCurveTube(exitLinePts, 0xef4444, 0.4);
+        }
+
+        if (drawn) {
           // Focus camera centering around the user's drawn pit lane
           const pMin = drawn.visualCurve.getPointAt(0);
           const pMid = drawn.visualCurve.getPointAt(0.5);
