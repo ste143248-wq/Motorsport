@@ -758,7 +758,7 @@ export function stepRaceSimulationTick(
       limpMult;
 
     const cornerMult = getCornerBrakeFactor
-      ? Math.max(0.45, Math.min(1.12, getCornerBrakeFactor(car.trackProgress)))
+      ? Math.max(0.32, Math.min(1.25, getCornerBrakeFactor(car.trackProgress)))
       : 1.0;
     // Progressive standing-start acceleration ramp over the first 2.5 seconds after lights out (RACE only)
     const launchT = Math.max(0, Math.min(1, simCtx.raceTimeSec / 2.5));
@@ -767,7 +767,8 @@ export function stepRaceSimulationTick(
     const targetSpeedMs =
       (totalTrackLength / baseLapDuration) * speedFactor * cornerMult * launchRamp;
     const prevSpeedMs = car.currentSpeed ?? 0;
-    const speedSmoothAlpha = 1 - Math.exp(-2.5 * Math.min(0.1, dt));
+    const accelRate = (targetSpeedMs < prevSpeedMs ? 4.2 : 2.3) * (car.accelCurve ?? 1.0);
+    const speedSmoothAlpha = 1 - Math.exp(-accelRate * Math.min(0.1, dt));
     car.currentSpeed =
       !isRaceMode && prevSpeedMs === 0
         ? targetSpeedMs
@@ -1113,8 +1114,15 @@ export function stepRaceSimulationTick(
     if (!a.retired && b.retired) return -1;
     return b.lap + b.trackProgress - (a.lap + a.trackProgress);
   });
+  const leaderAfterSort = sortedCars.find((c) => !c.retired) ?? sortedCars[0];
+  const leaderTotalProg = leaderAfterSort ? leaderAfterSort.lap + leaderAfterSort.trackProgress : 0;
   sortedCars.forEach((c, idx) => {
     c.position = idx + 1;
+    if (c.retired || idx === 0) {
+      c.gapSeconds = 0;
+    } else {
+      c.gapSeconds = Math.max(0, (leaderTotalProg - (c.lap + c.trackProgress)) * baseLapDuration);
+    }
   });
 
   return {

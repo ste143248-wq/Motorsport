@@ -4,6 +4,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   CareerState,
   Circuit,
+  PartType,
   RaceCarTelemetry,
   TireCompound,
   WeatherCondition,
@@ -2759,8 +2760,10 @@ function RaceCircuit3D({
     const _camForward = new THREE.Vector3(0, 0, 1);
     const _smoothCamForward = new THREE.Vector3(0, 0, 1);
     const _camCenterPt = new THREE.Vector3();
+    const _smoothCamCenterPt = new THREE.Vector3();
     const _camCenterTan = new THREE.Vector3();
     let smoothCamForwardInit = false;
+    let smoothCamCenterInit = false;
     let lastSmoothCamDriverId: string | null = null;
     let frameId = 0;
     let disposed = false;
@@ -3028,28 +3031,164 @@ function RaceCircuit3D({
           const simCtx = simCtxRef.current;
           let lastTickOut: ReturnType<typeof stepRaceSimulationTick> | null = null;
 
-          const driverAttrMap = new Map(careerRef.current.drivers.map((d) => [d.id, d.attributes]));
+          const careerNow = careerRef.current;
+          const driverAttrMap = new Map(careerNow.drivers.map((d) => [d.id, d.attributes]));
+          const teamStatsMap = new Map(careerNow.teams.map((t) => [t.id, t.carBaseStats]));
+          const playerPartStat = (slot: 1 | 2 | null, type: PartType): number | undefined => {
+            if (!slot) return undefined;
+            const part = careerNow.parts.find((p) => p.equippedOn === slot && p.type === type);
+            return part ? part.performance / 10 : undefined;
+          };
+          const isWetTrack =
+            weatherRef.current === WeatherCondition.LIGHT_RAIN ||
+            weatherRef.current === WeatherCondition.HEAVY_RAIN;
+          const maxRaceLaps = Math.max(1, circuit.laps);
 
-          // Late threshold braking: sample only u+0.004..u+0.013, delayed ~25% further for ATTACCO/SPINGI or high braking/overtaking drivers
+          // Individual car physics telemetry: engine/map/fuel/slipstream + personal brakePoint & cornering speed (0.14 rad dead-zone)
           const getCornerBrakeFactor = (rawProgress: number): number => {
-            let brakeDelayRatio = 1.0;
+            const uNow = ((rawProgress % 1) + 1) % 1;
             const curCars = carsRef.current;
+            let car: RaceCarTelemetry | undefined;
             for (let ci = 0; ci < curCars.length; ci++) {
-              const c = curCars[ci];
-              if (Math.abs(c.trackProgress - rawProgress) < 1e-9) {
-                const isPushStyle = c.paceMode === 'ATTACCO' || c.paceMode === 'SPINGI';
-                const attrs = driverAttrMap.get(c.driverId);
-                const frenata = attrs?.frenata ?? 50;
-                const sorpasso = attrs?.sorpasso ?? 50;
-                const aggrScore =
-                  (isPushStyle ? 0.65 : 0) +
-                  THREE.MathUtils.clamp((Math.max(frenata, sorpasso) - 60) / 40, 0, 0.35);
-                brakeDelayRatio = 1.0 - 0.25 * THREE.MathUtils.clamp(aggrScore, 0, 1);
+              if (Math.abs(curCars[ci].trackProgress - rawProgress) < 1e-9) {
+                car = curCars[ci];
                 break;
               }
             }
+            if (!car) {
+              return evalCornerBrakeFactorAtU(rawProgress, 1.0);
+            }
 
-            return evalCornerBrakeFactorAtU(rawProgress, brakeDelayRatio);
+            const baseStats = teamStatsMap.get(car.teamId);
+            const getStat = (type: PartType): number =>
+              car!.isPlayer
+                ? (playerPartStat(car!.playerSlot, type) ?? baseStats?.[type] ?? 50)
+                : (baseStats?.[type] ?? 50);
+
+            const motore = THREE.MathUtils.clamp(getStat(PartType.MOTORE), 0, 100);
+            const aero = THREE.MathUtils.clamp(
+              (getStat(PartType.ALETTONE_ANT) + getStat(PartType.ALETTONE_POST)) * 0.5,
+              0,
+              100
+            );
+            const sospensioni = THREE.MathUtils.clamp(getStat(PartType.SOSPENSIONI), 0, 100);
+
+            const baseCompoundGrip =
+              car.compound === TireCompound.SOFT
+                ? 1.08
+                : car.compound === TireCompound.MEDIUM
+                  ? 1.0
+                  : car.compound === TireCompound.HARD
+                    ? 0.93
+                    : car.compound === TireCompound.INTERMEDIATE
+                      ? isWetTrack
+                        ? 1.03
+                        : 0.86
+                      : isWetTrack
+                        ? 1.05
+                        : 0.78;
+            const wearFactor = 0.76 + 0.24 * THREE.MathUtils.clamp(car.tireWear / 100, 0, 1);
+            const tireGrip = baseCompoundGrip * wearFactor;
+
+            const fuelRatio = THREE.MathUtils.clamp(car.fuelLaps / maxRaceLaps, 0, 1);
+            const attrs = driverAttrMap.get(car.driverId);
+            const frenata = attrs?.frenata ?? 50;
+            const sorpasso = attrs?.sorpasso ?? 50;
+
+            // Individual braking threshold: ATTACCO/SPINGI + high braking/overtaking + high grip brake later; CONSERVATIVO/worn tires earlier
+            const styleBias =
+              car.paceMode === 'ATTACCO'
+                ? 0.22
+                : car.paceMode === 'SPINGI'
+                  ? 0.14
+                  : car.paceMode === 'CONSERVATIVO'
+                    ? -0.18
+                    : 0;
+            const skillBias = THREE.MathUtils.clamp((Math.max(frenata, sorpasso) - 55) / 140, -0.08, 0.14);
+            const gripBrakeBias = THREE.MathUtils.clamp((tireGrip - 0.95) * 0.32, -0.16, 0.08);
+            const brakeDelayRatio = THREE.MathUtils.clamp(
+              1.0 - (styleBias + skillBias + gripBrakeBias),
+              0.72,
+              1.24
+            );
+            car.brakePoint = THREE.MathUtils.clamp(
+              0.14 + (1 - brakeDelayRatio) * 0.08,
+              0.11,
+              0.22
+            );
+
+            // Sample local curvature at car for straight-line slipstream validation (< 0.14 rad dead-zone)
+            const uNear = (uNow + 0.004 * brakeDelayRatio) % 1;
+            const uMid = (uNow + 0.0085 * brakeDelayRatio) % 1;
+            const uFar = (uNow + 0.013 * brakeDelayRatio) % 1;
+            activeCurve.getTangentAt(uNow, _prevTan);
+            activeCurve.getTangentAt(uNear, _tanMid);
+            activeCurve.getTangentAt(uMid, _tanFar);
+            activeCurve.getTangentAt(uFar, _tanEntry);
+
+            const curAngle = getHorizontalTurnAngle(_prevTan, _tanMid);
+            const nearAngle = getHorizontalTurnAngle(_tanMid, _tanFar);
+            const entryAngle = getHorizontalTurnAngle(_tanFar, _tanEntry);
+            const maxAngle = Math.max(curAngle, nearAngle * 0.94, entryAngle * 0.80);
+
+            // Slipstream active ONLY for a single car directly within 25m behind another on a straight (< 0.14 rad)
+            let hasSlipstream = false;
+            if (maxAngle < 0.14 && curSession === 'RACE') {
+              const myLat = car.smoothLateral ?? 0;
+              for (let oj = 0; oj < curCars.length; oj++) {
+                const other = curCars[oj];
+                if (other.driverId === car.driverId || other.retired || other.inPitLane) continue;
+                let dU = (((other.trackProgress % 1) + 1) % 1) - uNow;
+                if (dU > 0.5) dU -= 1;
+                if (dU < -0.5) dU += 1;
+                const dLong = dU * totalTrackLength;
+                if (dLong > 0.5 && dLong <= 25.0) {
+                  const otherLat = other.smoothLateral ?? 0;
+                  if (Math.abs(otherLat - myLat) < 2.4) {
+                    hasSlipstream = true;
+                    break;
+                  }
+                }
+              }
+            }
+
+            const engineNorm = (motore - 50) / 50;
+            const engineMapBonus =
+              car.engineMode === 'SORPASSO' ? 0.025 : car.engineMode === 'RISPARMIO' ? -0.025 : 0;
+            const engineMapAccel =
+              car.engineMode === 'SORPASSO' ? 0.12 : car.engineMode === 'RISPARMIO' ? -0.10 : 0;
+            const fuelWeightPenalty = fuelRatio * 0.035;
+            const slipstreamBonus = hasSlipstream ? 0.055 : 0;
+
+            car.accelCurve = THREE.MathUtils.clamp(
+              0.84 + engineNorm * 0.22 + engineMapAccel - fuelRatio * 0.14 + (hasSlipstream ? 0.14 : 0),
+              0.72,
+              1.35
+            );
+
+            // Dead-zone on gentle kinks (< 0.14 rad): full throttle with zero micro-braking stutter
+            let cornerRatio = 1.0;
+            if (maxAngle >= 0.14) {
+              const effSpan = Math.max(0.08, 0.30 * brakeDelayRatio - 0.14);
+              const severity = THREE.MathUtils.clamp((maxAngle - 0.14) / effSpan, 0, 1);
+              const openness = 1 - severity;
+              const aeroNorm = (aero - 50) / 50;
+              const suspNorm = (sospensioni - 50) / 50;
+              const cornerFloor = THREE.MathUtils.clamp(
+                0.34 + aeroNorm * 0.09 + suspNorm * 0.05 + (tireGrip - 0.95) * 0.18,
+                0.28,
+                0.56
+              );
+              cornerRatio = cornerFloor + (1 - cornerFloor) * openness * openness;
+            }
+
+            const straightMult = THREE.MathUtils.clamp(
+              1.0 + engineNorm * 0.035 + engineMapBonus - fuelWeightPenalty + slipstreamBonus,
+              0.90,
+              1.18
+            );
+
+            return THREE.MathUtils.clamp(cornerRatio * straightMult, 0.32, 1.25);
           };
 
           // Exact 9.5s pit-lane transit at x1 (5.6s ENTERING over 0.115 + 3.9s EXITING over 0.08), scaled automatically by raceSpeed via stepDt
@@ -3461,7 +3600,15 @@ function RaceCircuit3D({
                   wheelToWheelSet.add(entryA.car.driverId);
                   wheelToWheelSet.add(entryB.car.driverId);
                 }
-                if (latSep < minSideSep) {
+                if (latSep >= minSideSep * 0.95) {
+                  // Already separated side-by-side: freeze targetLateral to eliminate micro-oscillations
+                  const freezeLatA = entryA.car.smoothLateral ?? latA;
+                  const freezeLatB = entryB.car.smoothLateral ?? latB;
+                  assignedLatMap.set(entryA.car.driverId, freezeLatA);
+                  assignedLatMap.set(entryB.car.driverId, freezeLatB);
+                  avoidLatMap.set(entryA.car.driverId, freezeLatA);
+                  avoidLatMap.set(entryB.car.driverId, freezeLatB);
+                } else {
                   const midLat = (latA + latB) * 0.5;
                   const stateA = overtakeLaneMap.get(entryA.car.driverId);
                   const stateB = overtakeLaneMap.get(entryB.car.driverId);
@@ -3496,142 +3643,19 @@ function RaceCircuit3D({
             }
           }
 
-          // Pass 3: Longitudinal accordion ("fisarmonica") + strict 5.6m clearance (including 3rd car behind 2-wide)
+          // Pass 3: Strictly real integrated position per car (zero artificial visualLagMap catch-up snapping)
           for (let k = 0; k < count; k++) {
             const i = (leaderIdx - k + count) % count;
             const entry = activeEntries[i];
-            const isGridLaunch =
-              curSession === 'RACE' && entry.car.lap === 1 && entry.car.trackProgress < 0.045;
-            const finalLat = assignedLatMap.get(entry.car.driverId) ?? 0;
-
-            let nearestGapSameBand = Infinity;
-            let nearestGapAnyBand = Infinity;
-            let minSafeAheadGap = Infinity;
-            for (let aIdx = 0; aIdx < resolvedAhead.length; aIdx++) {
-              const aheadEntry = resolvedAhead[aIdx];
-              const aheadLat =
-                assignedLatMap.get(aheadEntry.car.driverId) ?? (aheadEntry.car.smoothLateral ?? 0);
-              let rawDU = aheadEntry.effU - entry.rawU;
-              if (rawDU > 0.5) rawDU -= 1;
-              if (rawDU < -0.5) rawDU += 1;
-              const rawGapMeters = rawDU * totalTrackLength;
-              if (rawGapMeters > -2.5 && rawGapMeters < nearestGapAnyBand) {
-                nearestGapAnyBand = rawGapMeters;
-              }
-              // Keep >= 5.6m behind whenever trailing in the same band (< 2.2m) within 8.5m (or 18m accordion)
-              if (Math.abs(aheadLat - finalLat) < 2.2) {
-                if (rawGapMeters > -2.5 && rawGapMeters < nearestGapSameBand) {
-                  nearestGapSameBand = rawGapMeters;
-                }
-                if (rawGapMeters > -2.5 && rawGapMeters < minSafeAheadGap) {
-                  minSafeAheadGap = rawGapMeters;
-                }
-              }
-            }
-
-            let desiredLag = 0;
-            let usedAccordion = false;
-            const accordionGap = nearestGapSameBand < accordionRangeMeters ? nearestGapSameBand : nearestGapAnyBand;
-            if (!isGridLaunch && accordionGap > 0 && accordionGap < accordionRangeMeters) {
-              const uHere = entry.rawU;
-              activeCurve.getTangentAt(((uHere - 0.014) % 1 + 1) % 1, _tanEntry);
-              activeCurve.getTangentAt(uHere, _tanBehind);
-              activeCurve.getTangentAt((uHere + 0.012) % 1, _tanMid);
-              activeCurve.getTangentAt((uHere + 0.028) % 1, _tanFar);
-
-              const angleBehind = getHorizontalTurnAngle(_tanEntry, _tanBehind);
-              const angleNow = getHorizontalTurnAngle(_tanBehind, _tanMid);
-              const angleEntering = getHorizontalTurnAngle(_tanMid, _tanFar);
-
-              const brakingIntensity = THREE.MathUtils.clamp((angleEntering - angleNow * 0.20) / 0.28, 0, 1);
-              const exitIntensity = THREE.MathUtils.clamp((angleBehind - angleEntering * 0.60) / 0.26, 0, 1);
-
-              const prox = THREE.MathUtils.clamp(
-                (accordionRangeMeters - accordionGap) / Math.max(0.5, accordionRangeMeters - activeMinLongGap),
-                0,
-                1
-              );
-              const smoothProx = prox * prox * (3 - 2 * prox);
-
-              // Braking: trailing car closes visibly under rear wing (capped at minLongitudinalGap);
-              // Exit: leader stretches gap in the first meters of acceleration before slipstream catches up
-              const maxCloseUp = Math.max(0, accordionGap - activeMinLongGap);
-              const brakeCompress =
-                brakingIntensity > 0.04 && accordionGap > activeMinLongGap + 0.15
-                  ? Math.min(maxCloseUp, brakingIntensity * (carLength * 1.25) * smoothProx)
-                  : 0;
-              const exitStretch = -exitIntensity * (carLength * 1.15) * smoothProx;
-
-              desiredLag = brakeCompress + exitStretch;
-              usedAccordion = true;
-            }
-
-            // Smoothly hold trailing car at minLongitudinalGap behind car ahead (including 3rd car behind 2-wide)
-            if (minSafeAheadGap < minSameLaneMeters) {
-              desiredLag = Math.min(desiredLag, minSafeAheadGap - minSameLaneMeters);
-              usedAccordion = false;
-            } else if (minSafeAheadGap < 8.5) {
-              desiredLag = Math.min(desiredLag, minSafeAheadGap - minSameLaneMeters);
-            } else if (minSafeAheadGap < accordionRangeMeters) {
-              desiredLag = Math.min(desiredLag, minSafeAheadGap - minSameLaneMeters);
-            }
-            desiredLag = THREE.MathUtils.clamp(desiredLag, -18.0, Math.max(4.8, carLength * 1.2));
-
-            const isRecoveringLag = desiredLag > entry.lagMeters;
-            let nextLag: number;
-            if (isRecoveringLag) {
-              const localCfLag = evalCornerBrakeFactorAtU(entry.effU, 1.0);
-              const exitCooldown = curveExitCooldownMap.get(entry.car.driverId) ?? 0;
-              if (localCfLag < 0.92 || exitCooldown > 0) {
-                // Inside corner or within 2.0s after exit: zero extra lag-recovery boost
-                nextLag = entry.lagMeters;
-              } else {
-                // Full straight only: imperceptible micro-alignment <= +1.5% of current car speed
-                const curSpeedMs = Math.max(2.0, entry.car.currentSpeed || entry.car.speedKmh / 3.6);
-                const maxMicroStep = curSpeedMs * 0.015 * frameDelta;
-                nextLag =
-                  entry.lagMeters + Math.min(maxMicroStep, desiredLag - entry.lagMeters);
-              }
-            } else {
-              const blendAlpha = usedAccordion ? accordionAlpha : sepAlpha;
-              nextLag = THREE.MathUtils.lerp(entry.lagMeters, desiredLag, blendAlpha);
-            }
-            const cleanLag = Math.abs(nextLag) < 0.005 && desiredLag === 0 ? 0 : nextLag;
-            visualLagMap.set(entry.car.driverId, cleanLag);
-            entry.effU = ((entry.rawU + cleanLag / totalTrackLength) % 1 + 1) % 1;
-            visualUMap.set(entry.car.driverId, entry.effU);
+            visualLagMap.set(entry.car.driverId, 0);
+            entry.effU = entry.rawU;
+            visualUMap.set(entry.car.driverId, entry.rawU);
             resolvedAhead.push(entry);
           }
         } else if (count === 1) {
           const only = activeEntries[0];
-          const isRecoveringOnly = 0 > only.lagMeters;
-          let nextLag: number;
-          if (isRecoveringOnly) {
-            const localCfOnly = evalCornerBrakeFactorAtU(only.effU, 1.0);
-            if (speed > 0) {
-              if (localCfOnly < 0.92) {
-                curveExitCooldownMap.set(only.car.driverId, 2.0);
-              } else {
-                const prevCd = curveExitCooldownMap.get(only.car.driverId) ?? 0;
-                if (prevCd > 0) {
-                  curveExitCooldownMap.set(only.car.driverId, Math.max(0, prevCd - frameDelta));
-                }
-              }
-            }
-            const exitCdOnly = curveExitCooldownMap.get(only.car.driverId) ?? 0;
-            if (localCfOnly < 0.92 || exitCdOnly > 0) {
-              nextLag = only.lagMeters;
-            } else {
-              const curSpeedMsOnly = Math.max(2.0, only.car.currentSpeed || only.car.speedKmh / 3.6);
-              const maxMicroOnly = curSpeedMsOnly * 0.015 * frameDelta;
-              nextLag = only.lagMeters + Math.min(maxMicroOnly, -only.lagMeters);
-            }
-          } else {
-            nextLag = THREE.MathUtils.lerp(only.lagMeters, 0, sepAlpha);
-          }
-          const cleanLag = Math.abs(nextLag) < 0.005 ? 0 : nextLag;
-          visualLagMap.set(only.car.driverId, cleanLag);
-          visualUMap.set(only.car.driverId, ((only.rawU + cleanLag / totalTrackLength) % 1 + 1) % 1);
+          visualLagMap.set(only.car.driverId, 0);
+          visualUMap.set(only.car.driverId, only.rawU);
         }
       }
 
@@ -4373,7 +4397,7 @@ function RaceCircuit3D({
           const mergingFromPit = avoidTargetLat === undefined && Math.abs(prevLat) > carSafeLatNow + 0.2;
           const maxLateralSpeed = 2.8; // m/s gentle, progressive lane-change curve
           const latDiff = targetLateral - prevLat;
-          const inDeadZone = !mergingFromPit && Math.abs(latDiff) < 0.08;
+          const inDeadZone = !mergingFromPit && Math.abs(latDiff) < 0.12;
           let nextLat: number;
           if (curSession === 'RACE' && !raceStarted) {
             nextLat = targetLateral;
@@ -4915,13 +4939,17 @@ function RaceCircuit3D({
         const lenXZ = Math.hypot(_camCenterTan.x, _camCenterTan.z) || 1;
         _camForward.set(_camCenterTan.x / lenXZ, 0, _camCenterTan.z / lenXZ);
 
-        if (!smoothCamForwardInit || lastSmoothCamDriverId !== drvId) {
+        if (!smoothCamForwardInit || !smoothCamCenterInit || lastSmoothCamDriverId !== drvId) {
           _smoothCamForward.copy(_camForward);
+          _smoothCamCenterPt.copy(_camCenterPt);
           smoothCamForwardInit = true;
+          smoothCamCenterInit = true;
           lastSmoothCamDriverId = drvId;
         } else {
           const fwdAlpha = 1 - Math.exp(-3.5 * frameDelta);
+          const posAlpha = 1 - Math.exp(-5.0 * frameDelta);
           _smoothCamForward.lerp(_camForward, fwdAlpha).normalize();
+          _smoothCamCenterPt.lerp(_camCenterPt, posAlpha);
         }
 
         const fx = _smoothCamForward.x;
@@ -4929,14 +4957,14 @@ function RaceCircuit3D({
         const rx = -fz;
         const rz = fx;
         _desiredCamPos.set(
-          _camCenterPt.x - fx * backDist + rx * rightDist,
-          centerY + height,
-          _camCenterPt.z - fz * backDist + rz * rightDist
+          _smoothCamCenterPt.x - fx * backDist + rx * rightDist,
+          (activeGlb ? _smoothCamCenterPt.y : centerY) + height,
+          _smoothCamCenterPt.z - fz * backDist + rz * rightDist
         );
         _lookTarget.set(
-          _camCenterPt.x + fx * lookAhead,
-          centerY + lookY,
-          _camCenterPt.z + fz * lookAhead
+          _smoothCamCenterPt.x + fx * lookAhead,
+          (activeGlb ? _smoothCamCenterPt.y : centerY) + lookY,
+          _smoothCamCenterPt.z + fz * lookAhead
         );
       };
 
@@ -5061,8 +5089,9 @@ function RaceCircuit3D({
           _currentLook.lerp(_lookTarget, exitAlpha);
           camera.lookAt(_currentLook);
         } else if (followedObj) {
-          camera.position.lerp(_desiredCamPos, 1 - Math.exp(-10.5 * frameDelta));
-          _currentLook.lerp(_lookTarget, 1 - Math.exp(-14.0 * frameDelta));
+          const camInertiaAlpha = 1 - Math.exp(-5.0 * frameDelta);
+          camera.position.lerp(_desiredCamPos, camInertiaAlpha);
+          _currentLook.lerp(_lookTarget, camInertiaAlpha);
           camera.lookAt(_currentLook);
         } else {
           camera.position.lerp(_desiredCamPos, 1 - Math.exp(-7.5 * frameDelta));

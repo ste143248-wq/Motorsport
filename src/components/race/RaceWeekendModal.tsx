@@ -3093,7 +3093,10 @@ export default function RaceWeekendModal({
                 })()
               : liveCars.map((car, idx) => {
                   const prog = car.lap + car.trackProgress;
-                  const gapSec = Math.max(0, (leaderProgress - prog) * BASE_LAP_SECONDS);
+                  const gapSec =
+                    typeof car.gapSeconds === 'number'
+                      ? car.gapSeconds
+                      : Math.max(0, (leaderProgress - prog) * BASE_LAP_SECONDS);
                   const gapLabel = car.retired
                     ? 'OUT'
                     : car.inPitLane

@@ -421,6 +421,9 @@ export interface RaceCarTelemetry {
   trackProgress: number; // 0..1 around spline
   smoothLateral?: number; // smoothly interpolated lateral offset in meters
   currentSpeed?: number; // smoothly interpolated continuous speed in m/s
+  brakePoint?: number; // personal braking trigger threshold in curvature rad
+  accelCurve?: number; // personal acceleration responsiveness multiplier
+  gapSeconds?: number; // real on-track time gap to leader in seconds
   speedKmh: number;
   totalTimeSec: number;
   lastLapSec: number;
