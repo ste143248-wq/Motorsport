@@ -1972,6 +1972,8 @@ function RaceCircuit3D({
     // Native .glb pit lane geometry detected via transverse comb scan along the main straight
     let gridGroup: THREE.Group | null = null;
     const gridDisposables: Array<{ dispose: () => void }> = [];
+    let edgeLinesGroup: THREE.Group | null = null;
+    const edgeLinesDisposables: Array<{ dispose: () => void }> = [];
     let pitStraightOrigin = new THREE.Vector3(0, 0, 0);
     let pitStraightTan = new THREE.Vector3(0, 0, 1);
     let pitStraightRight = new THREE.Vector3(-1, 0, 0);
@@ -2132,6 +2134,16 @@ function RaceCircuit3D({
       }
       while (gridDisposables.length > 0) {
         gridDisposables.pop()?.dispose();
+      }
+    };
+
+    const disposeEdgeLinesGroup = () => {
+      if (edgeLinesGroup) {
+        scene.remove(edgeLinesGroup);
+        edgeLinesGroup = null;
+      }
+      while (edgeLinesDisposables.length > 0) {
+        edgeLinesDisposables.pop()?.dispose();
       }
     };
 
@@ -2313,8 +2325,203 @@ function RaceCircuit3D({
       gridGroup = group;
     };
 
+    const isCircularUInRange = (u: number, startU: number, endU: number): boolean => {
+      const nu = ((u % 1) + 1) % 1;
+      const ns = ((startU % 1) + 1) % 1;
+      const ne = ((endU % 1) + 1) % 1;
+      if (ns <= ne) return nu >= ns && nu <= ne;
+      return nu >= ns || nu <= ne;
+    };
+
+    const rebuildTrackEdgeLines = (
+      targetCurve: THREE.CatmullRomCurve3,
+      halfW: number,
+      glb: LoadedGlbTrack | null
+    ) => {
+      disposeEdgeLinesGroup();
+      const SAMPLES = 600;
+      const EDGE_OFFSET = halfW * 0.94;
+      const HALF_WIDTH = 0.09; // total strip width = 0.18 m
+
+      // Collect pit-side gap intervals (entry & exit mouths only) so lines never cut across the pit lane
+      const pitGapRanges: Array<[number, number]> = [];
+      if (customPitLayout) {
+        pitGapRanges.push([customPitLayout.entryStartU, customPitLayout.pitStartU]);
+        pitGapRanges.push([customPitLayout.pitEndU, customPitLayout.exitEndU]);
+      } else if (customDrawnPit) {
+        const probePts: THREE.Vector3[] = [];
+        const probeUs: number[] = [];
+        const preSample = new THREE.Vector3();
+        const searchCount = 300;
+        for (let k = 0; k < searchCount; k++) {
+          const uk = k / searchCount;
+          targetCurve.getPointAt(uk, preSample);
+          probePts.push(preSample.clone());
+          probeUs.push(uk);
+        }
+        const findClosestU = (p: THREE.Vector3): { u: number; dist: number } => {
+          let bestDistSq = Infinity;
+          let bestU = 0;
+          for (let k = 0; k < searchCount; k++) {
+            const dx = p.x - probePts[k].x;
+            const dz = p.z - probePts[k].z;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < bestDistSq) {
+              bestDistSq = dSq;
+              bestU = probeUs[k];
+            }
+          }
+          return { u: bestU, dist: Math.sqrt(bestDistSq) };
+        };
+        const collectRampGap = (tStart: number, tEnd: number) => {
+          let minU: number | null = null;
+          let maxU: number | null = null;
+          const steps = 16;
+          const p = new THREE.Vector3();
+          for (let s = 0; s <= steps; s++) {
+            const t = tStart + (tEnd - tStart) * (s / steps);
+            customDrawnPit!.curve.getPointAt(t, p);
+            const hit = findClosestU(p);
+            if (hit.dist <= EDGE_OFFSET + 2.2) {
+              if (minU === null) minU = hit.u;
+              maxU = hit.u;
+            }
+          }
+          if (minU !== null && maxU !== null) {
+            pitGapRanges.push([(((minU - 0.008) % 1) + 1) % 1, (((maxU + 0.008) % 1) + 1) % 1]);
+          }
+        };
+        collectRampGap(0, Math.min(0.45, Math.max(0.05, customDrawnPit.yellowStartT)));
+        collectRampGap(Math.max(0.55, Math.min(0.95, customDrawnPit.yellowEndT)), 1);
+      } else {
+        const entryPad = 0.025;
+        pitGapRanges.push([(((pitEntryU - 0.004) % 1) + 1) % 1, (((pitEntryU + entryPad) % 1) + 1) % 1]);
+        pitGapRanges.push([(((pitExitU - entryPad) % 1) + 1) % 1, (((pitExitU + 0.004) % 1) + 1) % 1]);
+      }
+
+      const isInPitGap = (u: number, side: 1 | -1): boolean => {
+        if (side !== pitSide) return false;
+        for (let g = 0; g < pitGapRanges.length; g++) {
+          if (isCircularUInRange(u, pitGapRanges[g][0], pitGapRanges[g][1])) return true;
+        }
+        return false;
+      };
+
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xe6e8ec,
+        roughness: 0.85,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+
+      const rc = new THREE.Raycaster();
+      const rayOrigin = new THREE.Vector3();
+      const rayDown = new THREE.Vector3(0, -1, 0);
+      const nMat = new THREE.Matrix3();
+      const fNorm = new THREE.Vector3();
+      const hasGlbRoad = Boolean(glb && glb.roadMeshes.length > 0);
+
+      const sampleSurfaceY = (vx: number, refY: number, vz: number): number => {
+        if (!hasGlbRoad || !glb) {
+          return Y_MARKINGS + 0.015;
+        }
+        const expectedY = refY - 0.34;
+        rayOrigin.set(vx, refY + 8.0, vz);
+        rc.set(rayOrigin, rayDown);
+        rc.near = 0.1;
+        rc.far = 22.0;
+        const hits = rc.intersectObjects(glb.roadMeshes, false);
+        let bestY: number | null = null;
+        let bestDiff = Infinity;
+        for (let h = 0; h < hits.length; h++) {
+          const hit = hits[h];
+          if (!hit.face) continue;
+          nMat.getNormalMatrix(hit.object.matrixWorld);
+          fNorm.copy(hit.face.normal).applyMatrix3(nMat).normalize();
+          if (fNorm.y < 0.55) continue;
+          const diff = Math.abs(hit.point.y - expectedY);
+          if (diff < 3.5 && diff < bestDiff) {
+            bestDiff = diff;
+            bestY = hit.point.y;
+          }
+        }
+        if (bestY !== null) return bestY + 0.015;
+        return glb.sampleGroundYNear(vx, refY, vz, expectedY) + 0.015;
+      };
+
+      const group = new THREE.Group();
+      group.name = 'trackEdgeWhiteLines';
+      const centerPt = new THREE.Vector3();
+      const centerTan = new THREE.Vector3();
+
+      for (const side of [-1, 1] as const) {
+        const positions = new Float32Array((SAMPLES + 1) * 2 * 3);
+        const indices: number[] = [];
+        const gapFlags = new Uint8Array(SAMPLES + 1);
+
+        for (let i = 0; i <= SAMPLES; i++) {
+          const u = (i % SAMPLES) / SAMPLES;
+          gapFlags[i] = isInPitGap(u, side) ? 1 : 0;
+
+          targetCurve.getPointAt(u, centerPt);
+          targetCurve.getTangentAt(u, centerTan);
+          const lenXZ = Math.hypot(centerTan.x, centerTan.z) || 1;
+          const rx = -centerTan.z / lenXZ;
+          const rz = centerTan.x / lenXZ;
+
+          const innerOff = side * (EDGE_OFFSET - HALF_WIDTH);
+          const outerOff = side * (EDGE_OFFSET + HALF_WIDTH);
+
+          const ix = centerPt.x + rx * innerOff;
+          const iz = centerPt.z + rz * innerOff;
+          const iy = sampleSurfaceY(ix, centerPt.y, iz);
+
+          const ox = centerPt.x + rx * outerOff;
+          const oz = centerPt.z + rz * outerOff;
+          const oy = sampleSurfaceY(ox, centerPt.y, oz);
+
+          const vBase = i * 6;
+          positions[vBase] = ix;
+          positions[vBase + 1] = iy;
+          positions[vBase + 2] = iz;
+          positions[vBase + 3] = ox;
+          positions[vBase + 4] = oy;
+          positions[vBase + 5] = oz;
+        }
+
+        for (let i = 0; i < SAMPLES; i++) {
+          if (gapFlags[i] || gapFlags[i + 1]) continue;
+          const a = i * 2;
+          const b = a + 1;
+          const c = a + 2;
+          const d = a + 3;
+          indices.push(a, c, b, b, c, d);
+        }
+
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geo.setIndex(indices);
+        geo.computeVertexNormals();
+
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        mesh.frustumCulled = false;
+        group.add(mesh);
+        edgeLinesDisposables.push(geo);
+      }
+
+      edgeLinesDisposables.push(mat);
+      scene.add(group);
+      edgeLinesGroup = group;
+    };
+
     if (!glbTrack) {
       rebuildStartingGrid(curve, trackHalfWidth, null);
+      rebuildTrackEdgeLines(curve, trackHalfWidth, null);
     }
 
     // Shared curve rotation helper lives in src/utils/trackPitGeometry.ts so editor and race match 1:1
@@ -2994,6 +3201,7 @@ function RaceCircuit3D({
           }
           // Align all 20 starting grid boxes cleanly onto the real .glb asphalt before S/F
           rebuildStartingGrid(activeCurve, trackHalfWidth, loaded);
+          rebuildTrackEdgeLines(activeCurve, trackHalfWidth, loaded);
 
           // Mark circuit ready (triggers Intro TV fade-out and allows F1 lights to start!)
           isCircuitReady = true;
@@ -3007,6 +3215,7 @@ function RaceCircuit3D({
           currentCarMeshScale = 1.0;
           trackHalfWidth = HALF_TRACK;
           rebuildStartingGrid(curve, trackHalfWidth, null);
+          rebuildTrackEdgeLines(curve, trackHalfWidth, null);
           isCircuitReady = true;
           onGlbStatusRef.current?.({
             phase: 'FALLBACK',
@@ -5313,6 +5522,7 @@ function RaceCircuit3D({
       restoreFadedTrees();
       savedTreeMatState.clear();
       disposeGridGroup();
+      disposeEdgeLinesGroup();
       if (activeGlb) {
         scene.remove(activeGlb.root);
         activeGlb.dispose();
