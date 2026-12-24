@@ -38,6 +38,17 @@ import {
   rotateGlbCurveToLongestStraight,
   sampleCustomPitPathAtOffset,
 } from '../../utils/trackPitGeometry';
+import {
+  buildEdgeRibbonGeometry,
+  buildSmoothEdgeSamples,
+  EdgeChannel,
+  EdgePointTuple,
+  loadAllTrackEdges,
+  saveTrackEdges,
+  splitIntoStrokes,
+  TrackEdgesData,
+  TrackEdgesMap,
+} from '../../utils/trackEdgeGeometry';
 
 interface TrackPitEditorModalProps {
   initialTrackKey?: GlbTrackKey;
@@ -367,16 +378,42 @@ function createPointBadgeSprite(label: string, colorHex: string): {
   };
 }
 
+function createCurbStripeTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 16;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(0, 0, 16, 32);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 32, 16, 32);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function generateExportTsWithPoints(
   configs: Partial<Record<GlbTrackKey, TrackPitConfig>>,
-  allPoints: CustomPitPointsMap
+  allPoints: CustomPitPointsMap,
+  allEdges: TrackEdgesMap
 ): string {
   const hasAnyPoints = GLB_TRACK_ORDER.some((k) => (allPoints[k]?.length ?? 0) >= 2);
-  if (!hasAnyPoints) {
+  const hasAnyEdges = GLB_TRACK_ORDER.some(
+    (k) =>
+      (allEdges[k]?.leftEdgePoints?.length ?? 0) >= 2 ||
+      (allEdges[k]?.rightEdgePoints?.length ?? 0) >= 2 ||
+      (allEdges[k]?.curbLimitPoints?.length ?? 0) >= 2
+  );
+  if (!hasAnyPoints && !hasAnyEdges) {
     return generateCustomPitConfigsTs(configs);
   }
+  const formatTupleList = (arr: EdgePointTuple[]) =>
+    arr.map((p) => `[${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${p[2].toFixed(2)}]`).join(', ');
   const lines: string[] = [
-    '// Configurazioni Corsia Box calibrate tramite Editor Box 3D',
+    '// Configurazioni Corsia Box e Bordi Pista calibrate tramite Editor 3D',
     `import { GlbTrackKey } from './glbTracks';`,
     `import { TrackPitConfig } from './customPitConfigs';`,
     '',
@@ -387,6 +424,14 @@ function generateExportTsWithPoints(
     '',
     'export interface SavedTrackPitExport extends TrackPitConfig {',
     '  customPitPoints?: CustomPitPoint[];',
+    '  leftEdgePoints?: [number, number, number][];',
+    '  rightEdgePoints?: [number, number, number][];',
+    '  curbLimitPoints?: [number, number, number][];',
+    '  leftEdgeClosed?: boolean;',
+    '  rightEdgeClosed?: boolean;',
+    '  leftStrokeLengths?: number[];',
+    '  rightStrokeLengths?: number[];',
+    '  curbStrokeLengths?: number[];',
     '}',
     '',
     'export const DEFAULT_TRACK_PIT_CONFIGS: Partial<Record<GlbTrackKey, SavedTrackPitExport>> = {',
@@ -394,7 +439,14 @@ function generateExportTsWithPoints(
   for (const key of GLB_TRACK_ORDER) {
     const cfg = configs[key];
     const pts = allPoints[key];
-    if (!cfg && (!pts || pts.length < 2)) continue;
+    const ed = allEdges[key];
+    const hasEd = Boolean(
+      ed &&
+        ((ed.leftEdgePoints?.length ?? 0) >= 2 ||
+          (ed.rightEdgePoints?.length ?? 0) >= 2 ||
+          (ed.curbLimitPoints?.length ?? 0) >= 2)
+    );
+    if (!cfg && (!pts || pts.length < 2) && !hasEd) continue;
     const c = cfg ?? DEFAULT_PIT_CONFIG_FALLBACK;
     lines.push(`  ${key}: {`);
     lines.push(`    pitSide: ${c.pitSide},`);
@@ -410,6 +462,20 @@ function generateExportTsWithPoints(
         )
         .join(', ');
       lines.push(`    customPitPoints: [${formattedPts}],`);
+    }
+    if (ed?.leftEdgePoints && ed.leftEdgePoints.length >= 2) {
+      lines.push(`    leftEdgePoints: [${formatTupleList(ed.leftEdgePoints)}],`);
+      if (ed.leftEdgeClosed) lines.push(`    leftEdgeClosed: true,`);
+      if (ed.leftStrokeLengths?.length) lines.push(`    leftStrokeLengths: [${ed.leftStrokeLengths.join(', ')}],`);
+    }
+    if (ed?.rightEdgePoints && ed.rightEdgePoints.length >= 2) {
+      lines.push(`    rightEdgePoints: [${formatTupleList(ed.rightEdgePoints)}],`);
+      if (ed.rightEdgeClosed) lines.push(`    rightEdgeClosed: true,`);
+      if (ed.rightStrokeLengths?.length) lines.push(`    rightStrokeLengths: [${ed.rightStrokeLengths.join(', ')}],`);
+    }
+    if (ed?.curbLimitPoints && ed.curbLimitPoints.length >= 2) {
+      lines.push(`    curbLimitPoints: [${formatTupleList(ed.curbLimitPoints)}],`);
+      if (ed.curbStrokeLengths?.length) lines.push(`    curbStrokeLengths: [${ed.curbStrokeLengths.join(', ')}],`);
     }
     lines.push(`  },`);
   }
@@ -459,6 +525,9 @@ export default function TrackPitEditorModal({
   const [savedPointsMap, setSavedPointsMap] = useState<CustomPitPointsMap>(() =>
     loadCustomPitPoints()
   );
+  const [savedEdgesMap, setSavedEdgesMap] = useState<TrackEdgesMap>(() =>
+    loadAllTrackEdges()
+  );
   const [trackKey, setTrackKey] = useState<GlbTrackKey>(initialTrackKey);
   const [config, setConfig] = useState<TrackPitConfig>(
     () => loadCustomPitConfigs()[initialTrackKey] ?? { ...DEFAULT_PIT_CONFIG_FALLBACK }
@@ -466,6 +535,11 @@ export default function TrackPitEditorModal({
   const [customPoints, setCustomPoints] = useState<CustomPitPoint[]>(
     () => loadCustomPitPoints()[initialTrackKey] ?? []
   );
+  const [edgesData, setEdgesData] = useState<TrackEdgesData>(
+    () => loadAllTrackEdges()[initialTrackKey] ?? {}
+  );
+  const [edgeChannel, setEdgeChannel] = useState<EdgeChannel>('left');
+  const [isFreehandEdgeMode, setIsFreehandEdgeMode] = useState(false);
   const [drawPhase, setDrawPhase] = useState<PitPointPhase>('entry');
   const [isDrawMode, setIsDrawMode] = useState(false);
   const [panelOpen, setPanelOpen] = useState(true);
@@ -519,11 +593,18 @@ export default function TrackPitEditorModal({
     t: 0,
   });
 
+  const edgesDataRef = useRef<TrackEdgesData>(edgesData);
+  const edgeChannelRef = useRef<EdgeChannel>(edgeChannel);
+  const isFreehandEdgeModeRef = useRef<boolean>(isFreehandEdgeMode);
+
   configRef.current = config;
   customPointsRef.current = customPoints;
   drawPhaseRef.current = drawPhase;
   isDrawModeRef.current = isDrawMode;
   isTestingRef.current = isTestingPit;
+  edgesDataRef.current = edgesData;
+  edgeChannelRef.current = edgeChannel;
+  isFreehandEdgeModeRef.current = isFreehandEdgeMode;
 
   const handleSelectTrack = useCallback(
     (nextKey: GlbTrackKey) => {
@@ -532,13 +613,15 @@ export default function TrackPitEditorModal({
       setConfig(nextCfg);
       const nextPts = savedPointsMap[nextKey] ?? [];
       setCustomPoints(nextPts);
+      setEdgesData(savedEdgesMap[nextKey] ?? {});
       setDrawPhase('entry');
       setIsDrawMode(false);
+      setIsFreehandEdgeMode(false);
       setIsTestingPit(false);
       testAnimRef.current = { phase: 'ENTRY', t: 0 };
       setSaveFeedback(false);
     },
-    [savedConfigs, savedPointsMap]
+    [savedConfigs, savedPointsMap, savedEdgesMap]
   );
 
   const updateField = useCallback(<K extends keyof TrackPitConfig>(field: K, value: TrackPitConfig[K]) => {
@@ -550,11 +633,89 @@ export default function TrackPitEditorModal({
     setIsDrawMode((prev) => {
       const next = !prev;
       if (next) {
+        setIsFreehandEdgeMode(false);
         setIsTestingPit(false);
         testAnimRef.current = { phase: 'ENTRY', t: 0 };
       }
       return next;
     });
+  }, []);
+
+  const handleToggleFreehandEdgeMode = useCallback(() => {
+    setIsFreehandEdgeMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsDrawMode(false);
+        setIsTestingPit(false);
+        testAnimRef.current = { phase: 'ENTRY', t: 0 };
+      }
+      return next;
+    });
+  }, []);
+
+  const handleUndoEdgeStroke = useCallback(() => {
+    const ch = edgeChannelRef.current;
+    setEdgesData((prev) => {
+      const ptsKey =
+        ch === 'left' ? 'leftEdgePoints' : ch === 'right' ? 'rightEdgePoints' : 'curbLimitPoints';
+      const lenKey =
+        ch === 'left' ? 'leftStrokeLengths' : ch === 'right' ? 'rightStrokeLengths' : 'curbStrokeLengths';
+      const pts = [...(prev[ptsKey] ?? [])];
+      if (pts.length === 0) return prev;
+      const lens = [...(prev[lenKey] ?? [])];
+      if (lens.length > 0) {
+        const lastLen = lens.pop()!;
+        pts.splice(Math.max(0, pts.length - lastLen), lastLen);
+      } else {
+        pts.pop();
+      }
+      return {
+        ...prev,
+        [ptsKey]: pts.length > 0 ? pts : undefined,
+        [lenKey]: lens.length > 0 ? lens : undefined,
+      };
+    });
+    setSaveFeedback(false);
+  }, []);
+
+  const handleToggleCloseEdgeLoop = useCallback(() => {
+    const ch = edgeChannelRef.current;
+    if (ch === 'curb') return;
+    setEdgesData((prev) => ({
+      ...prev,
+      ...(ch === 'left'
+        ? { leftEdgeClosed: !prev.leftEdgeClosed }
+        : { rightEdgeClosed: !prev.rightEdgeClosed }),
+    }));
+    setSaveFeedback(false);
+  }, []);
+
+  const handleResetEdgeChannel = useCallback(() => {
+    const ch = edgeChannelRef.current;
+    setEdgesData((prev) => {
+      if (ch === 'left') {
+        return {
+          ...prev,
+          leftEdgePoints: undefined,
+          leftStrokeLengths: undefined,
+          leftEdgeClosed: false,
+        };
+      }
+      if (ch === 'right') {
+        return {
+          ...prev,
+          rightEdgePoints: undefined,
+          rightStrokeLengths: undefined,
+          rightEdgeClosed: false,
+        };
+      }
+      return {
+        ...prev,
+        curbLimitPoints: undefined,
+        curbStrokeLengths: undefined,
+      };
+    });
+    setSaveFeedback(false);
   }, []);
 
   const handleUndoPoint = useCallback(() => {
@@ -574,8 +735,10 @@ export default function TrackPitEditorModal({
   const handleSaveCurrent = useCallback(() => {
     const next = saveCustomPitConfig(trackKey, configRef.current);
     const nextPoints = saveCustomPitPoints(trackKey, customPointsRef.current);
+    const nextEdges = saveTrackEdges(trackKey, edgesDataRef.current);
     setSavedConfigs(next);
     setSavedPointsMap(nextPoints);
+    setSavedEdgesMap(nextEdges);
     setSaveFeedback(true);
     onConfigSaved?.(trackKey, next[trackKey]!);
     window.setTimeout(() => setSaveFeedback(false), 2600);
@@ -584,9 +747,11 @@ export default function TrackPitEditorModal({
   const handleCopyCode = useCallback(async () => {
     const latest = saveCustomPitConfig(trackKey, configRef.current);
     const latestPoints = saveCustomPitPoints(trackKey, customPointsRef.current);
+    const latestEdges = saveTrackEdges(trackKey, edgesDataRef.current);
     setSavedConfigs(latest);
     setSavedPointsMap(latestPoints);
-    const code = generateExportTsWithPoints(latest, latestPoints);
+    setSavedEdgesMap(latestEdges);
+    const code = generateExportTsWithPoints(latest, latestPoints, latestEdges);
     let copied = false;
     try {
       if (navigator.clipboard?.writeText) {
@@ -610,34 +775,37 @@ export default function TrackPitEditorModal({
       const next = !prev;
       if (next) {
         setIsDrawMode(false);
+        setIsFreehandEdgeMode(false);
       }
       testAnimRef.current = { phase: 'ENTRY', t: 0 };
       return next;
     });
   }, []);
 
-  // Keep 2-finger pan/pinch-zoom active during tap-to-draw while single-tap places points
+  // Lock OrbitControls completely in Freehand Edge mode; keep 2-finger pan/zoom in pit tap mode
   useEffect(() => {
     const controls = controlsRef.current;
     if (controls) {
-      controls.enableRotate = !isDrawMode;
-      controls.enableZoom = true;
-      controls.enablePan = true;
-      controls.touches.ONE = isDrawMode ? null : THREE.TOUCH.ROTATE;
-      controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
-      controls.mouseButtons.LEFT = isDrawMode ? null : THREE.MOUSE.ROTATE;
+      controls.enabled = !isFreehandEdgeMode;
+      controls.enableRotate = !isDrawMode && !isFreehandEdgeMode;
+      controls.enableZoom = !isFreehandEdgeMode;
+      controls.enablePan = !isFreehandEdgeMode;
+      controls.touches.ONE = isDrawMode || isFreehandEdgeMode ? null : THREE.TOUCH.ROTATE;
+      controls.touches.TWO = isFreehandEdgeMode ? null : THREE.TOUCH.DOLLY_PAN;
+      controls.mouseButtons.LEFT = isDrawMode || isFreehandEdgeMode ? null : THREE.MOUSE.ROTATE;
       controls.mouseButtons.MIDDLE = THREE.MOUSE.DOLLY;
       controls.mouseButtons.RIGHT = THREE.MOUSE.PAN;
     }
     if (rendererDomRef.current) {
-      rendererDomRef.current.style.cursor = isDrawMode ? 'crosshair' : 'grab';
+      rendererDomRef.current.style.cursor = isDrawMode || isFreehandEdgeMode ? 'crosshair' : 'grab';
+      rendererDomRef.current.style.touchAction = isFreehandEdgeMode ? 'none' : '';
     }
-  }, [isDrawMode]);
+  }, [isDrawMode, isFreehandEdgeMode]);
 
-  // Live rebuild 3D overlays whenever sliders or manually tapped points change
+  // Live rebuild 3D overlays whenever sliders, pit points, or track edges change
   useEffect(() => {
     rebuildOverlayFnRef.current?.(false);
-  }, [config, customPoints]);
+  }, [config, customPoints, edgesData]);
 
   // Reset test car back into garage stall #5 when stopping test
   useEffect(() => {
@@ -798,39 +966,14 @@ export default function TrackPitEditorModal({
       return false;
     };
 
-    const onPointerDown = (e: PointerEvent) => {
-      activePointers.add(e.pointerId);
-      if (activePointers.size >= 2) {
-        // 2-finger pan/pinch-zoom gesture: cancel single-tap placement
-        hadMultiTouch = true;
-        pointerDownPos.active = false;
-        return;
-      }
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      pointerDownPos = { x: e.clientX, y: e.clientY, active: true, id: e.pointerId };
-    };
+    const freehandStrokeActive = { active: false, pointerId: -1, lastPt: new THREE.Vector3(), count: 0 };
 
-    const onPointerCancel = (e: PointerEvent) => {
-      activePointers.delete(e.pointerId);
-      pointerDownPos.active = false;
-      if (activePointers.size === 0) hadMultiTouch = false;
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      activePointers.delete(e.pointerId);
-      const wasMulti = hadMultiTouch;
-      if (activePointers.size === 0) hadMultiTouch = false;
-      if (wasMulti || !pointerDownPos.active || pointerDownPos.id !== e.pointerId) return;
-      pointerDownPos.active = false;
-      if (!isDrawModeRef.current || !activeGlb) return;
-      const distPx = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
-      if (distPx > 8) return;
-
+    const raycastAsphaltPoint = (clientX: number, clientY: number): THREE.Vector3 | null => {
+      if (!activeGlb) return null;
       const rect = renderer.domElement.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointerNdc, camera);
       const preferredTargets: THREE.Object3D[] = [];
       for (let i = 0; i < activeGlb.pitMeshes.length; i++) preferredTargets.push(activeGlb.pitMeshes[i]);
@@ -846,9 +989,118 @@ export default function TrackPitEditorModal({
         });
         hits = raycaster.intersectObjects(fallbackTargets, false);
       }
-      if (hits.length === 0) return;
+      if (hits.length === 0) return null;
+      return hits[0].point.clone();
+    };
 
-      const hp = hits[0].point;
+    const appendEdgeSample = (hp: THREE.Vector3) => {
+      const tuple: EdgePointTuple = [
+        Math.round(hp.x * 100) / 100,
+        Math.round(hp.y * 100) / 100,
+        Math.round(hp.z * 100) / 100,
+      ];
+      const ch = edgeChannelRef.current;
+      freehandStrokeActive.lastPt.copy(hp);
+      freehandStrokeActive.count += 1;
+      setEdgesData((prev) => {
+        const ptsKey =
+          ch === 'left' ? 'leftEdgePoints' : ch === 'right' ? 'rightEdgePoints' : 'curbLimitPoints';
+        return {
+          ...prev,
+          [ptsKey]: [...(prev[ptsKey] ?? []), tuple],
+        };
+      });
+      setSaveFeedback(false);
+    };
+
+    const finishFreehandStroke = () => {
+      if (!freehandStrokeActive.active) return;
+      const addedCount = freehandStrokeActive.count;
+      freehandStrokeActive.active = false;
+      freehandStrokeActive.pointerId = -1;
+      freehandStrokeActive.count = 0;
+      if (addedCount > 0) {
+        const ch = edgeChannelRef.current;
+        setEdgesData((prev) => {
+          const lenKey =
+            ch === 'left' ? 'leftStrokeLengths' : ch === 'right' ? 'rightStrokeLengths' : 'curbStrokeLengths';
+          return {
+            ...prev,
+            [lenKey]: [...(prev[lenKey] ?? []), addedCount],
+          };
+        });
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (isFreehandEdgeModeRef.current && activeGlb) {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        e.preventDefault();
+        const hp = raycastAsphaltPoint(e.clientX, e.clientY);
+        if (!hp) return;
+        freehandStrokeActive.active = true;
+        freehandStrokeActive.pointerId = e.pointerId;
+        freehandStrokeActive.count = 0;
+        try {
+          renderer.domElement.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        appendEdgeSample(hp);
+        return;
+      }
+      activePointers.add(e.pointerId);
+      if (activePointers.size >= 2) {
+        // 2-finger pan/pinch-zoom gesture: cancel single-tap placement
+        hadMultiTouch = true;
+        pointerDownPos.active = false;
+        return;
+      }
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      pointerDownPos = { x: e.clientX, y: e.clientY, active: true, id: e.pointerId };
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (!freehandStrokeActive.active || e.pointerId !== freehandStrokeActive.pointerId) return;
+      if (!isFreehandEdgeModeRef.current || !activeGlb) {
+        finishFreehandStroke();
+        return;
+      }
+      e.preventDefault();
+      const hp = raycastAsphaltPoint(e.clientX, e.clientY);
+      if (!hp) return;
+      if (hp.distanceTo(freehandStrokeActive.lastPt) >= 2.5) {
+        appendEdgeSample(hp);
+      }
+    };
+
+    const onPointerCancel = (e: PointerEvent) => {
+      if (freehandStrokeActive.active && e.pointerId === freehandStrokeActive.pointerId) {
+        finishFreehandStroke();
+        return;
+      }
+      activePointers.delete(e.pointerId);
+      pointerDownPos.active = false;
+      if (activePointers.size === 0) hadMultiTouch = false;
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (freehandStrokeActive.active && e.pointerId === freehandStrokeActive.pointerId) {
+        finishFreehandStroke();
+        return;
+      }
+      activePointers.delete(e.pointerId);
+      const wasMulti = hadMultiTouch;
+      if (activePointers.size === 0) hadMultiTouch = false;
+      if (wasMulti || !pointerDownPos.active || pointerDownPos.id !== e.pointerId) return;
+      pointerDownPos.active = false;
+      if (!isDrawModeRef.current || !activeGlb) return;
+      const distPx = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+      if (distPx > 8) return;
+
+      const hp = raycastAsphaltPoint(e.clientX, e.clientY);
+      if (!hp) return;
+
       const nextPt: CustomPitPoint = {
         pos: [
           Math.round(hp.x * 100) / 100,
@@ -862,6 +1114,7 @@ export default function TrackPitEditorModal({
     };
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('pointercancel', onPointerCancel);
 
@@ -1149,6 +1402,64 @@ export default function TrackPitEditorModal({
         }
       }
 
+      // Render smooth Track Edge White Lines & Curb Limit ribbons (2-pass Chaikin + CatmullRom every 0.5m)
+      const ed = edgesDataRef.current;
+      const hasAnyEdgeRibbon =
+        (ed.leftEdgePoints?.length ?? 0) >= 2 ||
+        (ed.rightEdgePoints?.length ?? 0) >= 2 ||
+        (ed.curbLimitPoints?.length ?? 0) >= 2;
+      if (hasAnyEdgeRibbon) {
+        const whiteLineMat = new THREE.MeshStandardMaterial({
+          color: 0xe6e8ec,
+          roughness: 0.85,
+          metalness: 0.0,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        });
+        overlayDisposables.push(whiteLineMat);
+
+        const renderWhiteEdge = (edgePts: EdgePointTuple[] | undefined, closed: boolean) => {
+          if (!edgePts || edgePts.length < 2) return;
+          const samples = buildSmoothEdgeSamples(edgePts, closed, sampleGlbY, 0.5, 0.015);
+          const geo = buildEdgeRibbonGeometry(samples, closed, 0.18);
+          if (!geo) return;
+          overlayDisposables.push(geo);
+          const mesh = new THREE.Mesh(geo, whiteLineMat);
+          mesh.renderOrder = 14;
+          group.add(mesh);
+        };
+
+        renderWhiteEdge(ed.leftEdgePoints, Boolean(ed.leftEdgeClosed));
+        renderWhiteEdge(ed.rightEdgePoints, Boolean(ed.rightEdgeClosed));
+
+        if (ed.curbLimitPoints && ed.curbLimitPoints.length >= 2) {
+          const curbTex = createCurbStripeTexture();
+          const curbMat = new THREE.MeshStandardMaterial({
+            map: curbTex,
+            roughness: 0.8,
+            metalness: 0.0,
+            side: THREE.DoubleSide,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
+          });
+          overlayDisposables.push(curbTex, curbMat);
+          const curbStrokes = splitIntoStrokes(ed.curbLimitPoints, ed.curbStrokeLengths);
+          for (const st of curbStrokes) {
+            if (st.length < 2) continue;
+            const samples = buildSmoothEdgeSamples(st, false, sampleGlbY, 0.5, 0.02);
+            const geo = buildEdgeRibbonGeometry(samples, false, 0.45);
+            if (!geo) continue;
+            overlayDisposables.push(geo);
+            const mesh = new THREE.Mesh(geo, curbMat);
+            mesh.renderOrder = 13;
+            group.add(mesh);
+          }
+        }
+      }
+
       if (snapCamera) {
         const dist = Math.max(46, currentLayoutSpanM * 0.88);
         const sideSign = -cfg.pitSide;
@@ -1408,6 +1719,7 @@ export default function TrackPitEditorModal({
       rendererDomRef.current = null;
       drawnPitDataRef.current = null;
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointercancel', onPointerCancel);
       renderer.domElement.removeEventListener('webglcontextlost', onLost);
@@ -1638,7 +1950,7 @@ export default function TrackPitEditorModal({
           panelOpen ? 'translate-x-0' : 'translate-x-[calc(100%+16px)]'
         }`}
       >
-        <div className="w-[290px] bg-zinc-950/92 border border-white/15 rounded-xl p-4 space-y-4">
+        <div className="w-[290px] max-h-[calc(100vh-8.5rem)] overflow-y-auto bg-zinc-950/92 border border-white/15 rounded-xl p-4 space-y-4">
           <div className="flex items-center justify-between border-b border-white/10 pb-2">
             <span className="text-xs font-semibold text-white">Parametri Corsia Box</span>
             <button
@@ -1751,6 +2063,104 @@ export default function TrackPitEditorModal({
               onChange={(e) => updateField('rampLengthU', parseFloat(e.target.value))}
               className="w-full accent-amber-400 cursor-pointer"
             />
+          </div>
+
+          {/* Bordi Pista & Cordoli (Disegno Libero) */}
+          <div className="border-t border-white/15 pt-3 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-white">🛣️ Bordi Pista &amp; Cordoli</span>
+              <span className="text-[10px] font-mono tabular-nums text-zinc-400">
+                {(edgesData.leftEdgePoints?.length ?? 0) +
+                  (edgesData.rightEdgePoints?.length ?? 0) +
+                  (edgesData.curbLimitPoints?.length ?? 0)}{' '}
+                pt
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-1">
+              {(
+                [
+                  {
+                    id: 'left' as const,
+                    label: '⬜ Bordo Sinistro',
+                    count: edgesData.leftEdgePoints?.length ?? 0,
+                    closed: Boolean(edgesData.leftEdgeClosed),
+                  },
+                  {
+                    id: 'right' as const,
+                    label: '⬜ Bordo Destro',
+                    count: edgesData.rightEdgePoints?.length ?? 0,
+                    closed: Boolean(edgesData.rightEdgeClosed),
+                  },
+                  {
+                    id: 'curb' as const,
+                    label: '🟥⬜ Cordolo Esterno',
+                    count: edgesData.curbLimitPoints?.length ?? 0,
+                    closed: false,
+                  },
+                ]
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setEdgeChannel(item.id)}
+                  className={`w-full px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center justify-between cursor-pointer transition-colors ${
+                    edgeChannel === item.id
+                      ? 'bg-zinc-800 border-amber-400 text-white'
+                      : 'bg-zinc-900 border-white/10 text-zinc-300 hover:bg-zinc-800/80'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  <span className="font-mono tabular-nums text-[10px] text-amber-300">
+                    {item.count}
+                    {item.closed ? ' · ↻' : ''}
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              disabled={isLoading || loadStatus.phase === 'FALLBACK'}
+              onClick={handleToggleFreehandEdgeMode}
+              className={`w-full py-2 px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
+                isFreehandEdgeMode
+                  ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-300 text-white'
+                  : 'bg-sky-600 hover:bg-sky-500 border-sky-300 text-white'
+              }`}
+            >
+              {isFreehandEdgeMode
+                ? '✏️ Disegno Libero ATTIVO (Sblocca Camera)'
+                : '✏️ Disegno Libero (Blocca Camera)'}
+            </button>
+
+            <div className="grid grid-cols-3 gap-1">
+              <button
+                type="button"
+                onClick={handleUndoEdgeStroke}
+                className="py-1.5 px-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-[10px] font-semibold text-zinc-200 cursor-pointer"
+                title="Annulla ultimo tratto"
+              >
+                ↩️ Tratto
+              </button>
+              <button
+                type="button"
+                disabled={edgeChannel === 'curb'}
+                onClick={handleToggleCloseEdgeLoop}
+                className="py-1.5 px-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-[10px] font-semibold text-zinc-200 cursor-pointer disabled:opacity-40"
+                title="Chiudi o apri anello"
+              >
+                🔄 Anello
+              </button>
+              <button
+                type="button"
+                onClick={handleResetEdgeChannel}
+                className="py-1.5 px-1.5 rounded-lg bg-zinc-900 hover:bg-rose-950/80 border border-rose-500/30 text-[10px] font-semibold text-rose-300 cursor-pointer"
+                title="Cancella solo questo canale"
+              >
+                🗑️ Reset
+              </button>
+            </div>
           </div>
         </div>
       </aside>

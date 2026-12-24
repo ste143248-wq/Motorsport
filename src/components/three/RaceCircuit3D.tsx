@@ -32,6 +32,14 @@ import {
   sampleCustomPitPathAtOffset,
 } from '../../utils/trackPitGeometry';
 import {
+  buildEdgeRibbonGeometry,
+  buildSmoothEdgeSamples,
+  createTrackEdgeBoundaryLookup,
+  loadAllTrackEdges,
+  TrackEdgeBoundaryLookup,
+  TrackEdgesData,
+} from '../../utils/trackEdgeGeometry';
+import {
   createBiomeGroundTexture,
   createCurbBiomeTexture,
   createGrandstandCrowdTexture,
@@ -1972,6 +1980,9 @@ function RaceCircuit3D({
     // Native .glb pit lane geometry detected via transverse comb scan along the main straight
     let gridGroup: THREE.Group | null = null;
     const gridDisposables: Array<{ dispose: () => void }> = [];
+    let savedEdgeLinesGroup: THREE.Group | null = null;
+    const savedEdgeLinesDisposables: Array<{ dispose: () => void }> = [];
+    let edgeBoundaryLookup: TrackEdgeBoundaryLookup | null = null;
     let pitStraightOrigin = new THREE.Vector3(0, 0, 0);
     let pitStraightTan = new THREE.Vector3(0, 0, 1);
     let pitStraightRight = new THREE.Vector3(-1, 0, 0);
@@ -2132,6 +2143,64 @@ function RaceCircuit3D({
       }
       while (gridDisposables.length > 0) {
         gridDisposables.pop()?.dispose();
+      }
+    };
+
+    const disposeSavedEdgeLinesGroup = () => {
+      if (savedEdgeLinesGroup) {
+        scene.remove(savedEdgeLinesGroup);
+        savedEdgeLinesGroup = null;
+      }
+      while (savedEdgeLinesDisposables.length > 0) {
+        savedEdgeLinesDisposables.pop()?.dispose();
+      }
+    };
+
+    const rebuildSavedEdgeLines = (
+      edges: TrackEdgesData | undefined,
+      glb: LoadedGlbTrack | null
+    ) => {
+      disposeSavedEdgeLinesGroup();
+      const leftPts = edges?.leftEdgePoints;
+      const rightPts = edges?.rightEdgePoints;
+      const hasLeft = Boolean(leftPts && leftPts.length >= 2);
+      const hasRight = Boolean(rightPts && rightPts.length >= 2);
+      if (!hasLeft && !hasRight) return;
+
+      const group = new THREE.Group();
+      group.name = 'saved_track_edge_lines';
+      const lineMat = new THREE.MeshStandardMaterial({
+        color: 0xe6e8ec,
+        roughness: 0.85,
+        metalness: 0.05,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      savedEdgeLinesDisposables.push(lineMat);
+
+      const sampleYFn = glb
+        ? (x: number, refY: number, z: number, fb: number) => glb.sampleGroundYNear(x, refY, z, fb)
+        : undefined;
+
+      const addEdgeRibbon = (pts: NonNullable<TrackEdgesData['leftEdgePoints']>, closed: boolean) => {
+        const samples = buildSmoothEdgeSamples(pts, closed, sampleYFn, 0.5, 0.015);
+        const geo = buildEdgeRibbonGeometry(samples, closed, 0.18);
+        if (!geo) return;
+        savedEdgeLinesDisposables.push(geo);
+        const mesh = new THREE.Mesh(geo, lineMat);
+        mesh.receiveShadow = true;
+        mesh.renderOrder = 3;
+        group.add(mesh);
+      };
+
+      if (hasLeft && leftPts) addEdgeRibbon(leftPts, Boolean(edges?.leftEdgeClosed));
+      if (hasRight && rightPts) addEdgeRibbon(rightPts, Boolean(edges?.rightEdgeClosed));
+
+      if (group.children.length > 0) {
+        scene.add(group);
+        savedEdgeLinesGroup = group;
       }
     };
 
@@ -2995,6 +3064,16 @@ function RaceCircuit3D({
           // Align all 20 starting grid boxes cleanly onto the real .glb asphalt before S/F
           rebuildStartingGrid(activeCurve, trackHalfWidth, loaded);
 
+          // Load optional user-traced track edge lines & curb limits for anti-grass containment
+          const savedEdges = loadAllTrackEdges()[glbTrack.key];
+          edgeBoundaryLookup = createTrackEdgeBoundaryLookup(
+            activeCurve,
+            savedEdges,
+            trackHalfWidth,
+            carWidth * 0.5
+          );
+          rebuildSavedEdgeLines(savedEdges, loaded);
+
           // Mark circuit ready (triggers Intro TV fade-out and allows F1 lights to start!)
           isCircuitReady = true;
           onTrackSplineReadyRef.current?.(rotatedSpline);
@@ -3006,6 +3085,8 @@ function RaceCircuit3D({
           proceduralGroup.visible = true;
           currentCarMeshScale = 1.0;
           trackHalfWidth = HALF_TRACK;
+          edgeBoundaryLookup = null;
+          disposeSavedEdgeLinesGroup();
           rebuildStartingGrid(curve, trackHalfWidth, null);
           isCircuitReady = true;
           onGlbStatusRef.current?.({
@@ -3060,10 +3141,15 @@ function RaceCircuit3D({
         const straightLat = Math.min(2.35, trackHalfWidth * 0.46);
         return THREE.MathUtils.lerp(cornerLat, straightLat, smoothstep01(0.72, 0.92, cf));
       };
+      const getLateralBoundsAtU = (u: number, cf?: number): { minLat: number; maxLat: number } => {
+        if (edgeBoundaryLookup?.hasCustomEdges) {
+          return edgeBoundaryLookup.getBoundsAtU(u);
+        }
+        const safe = getSafeLateralForFactor(cf ?? evalCornerBrakeFactorAtU(u, 1.0));
+        return { minLat: -safe, maxLat: safe };
+      };
       const getRequiredLateralSepForFactor = (cf: number): number =>
         THREE.MathUtils.lerp(1.55, 1.95, smoothstep01(0.72, 0.92, cf));
-      const getSafeLateralAtU = (u: number): number =>
-        getSafeLateralForFactor(evalCornerBrakeFactorAtU(u, 1.0));
 
       // Block timer, lights, and simulation completely until the real .glb circuit is 100% ready!
       if (isCircuitReady && speed > 0 && !finishedEmitted) {
@@ -3422,7 +3508,10 @@ function RaceCircuit3D({
 
             const straightBlend = smoothstep01(0.72, 0.92, localCf);
             const isThreeWideStraight = straightBlend >= 0.65;
-            const carSafeLat = getSafeLateralForFactor(localCf);
+            const carBounds = getLateralBoundsAtU(entry.effU, localCf);
+            const carSafeLat = edgeBoundaryLookup?.hasCustomEdges
+              ? Math.max(0.5, Math.min(Math.abs(carBounds.minLat), Math.abs(carBounds.maxLat)))
+              : getSafeLateralForFactor(localCf);
             const laneMag = THREE.MathUtils.lerp(
               Math.min(0.85, carSafeLat),
               Math.min(2.1, carSafeLat),
@@ -3525,8 +3614,8 @@ function RaceCircuit3D({
               // Hold the committed overtake lane clamped to current safe lateral (narrower in corners, wider on straights)
               finalLat = THREE.MathUtils.clamp(
                 prevState.overtakeSide * laneMag,
-                -carSafeLat,
-                carSafeLat
+                carBounds.minLat,
+                carBounds.maxLat
               );
               if (isAttemptingOvertake && !prevState.overtakingTargetId && closestAheadCar) {
                 prevState.overtakingTargetId = closestAheadCar.car.driverId;
@@ -3541,7 +3630,7 @@ function RaceCircuit3D({
               }
             } else if (bothAheadLanesBlocked && !hasSideBySideOverlap) {
               // Queue calmly behind one of the cars ahead (no grass-cutting 3-wide in corners)
-              finalLat = THREE.MathUtils.clamp(baseLat, -carSafeLat, carSafeLat);
+              finalLat = THREE.MathUtils.clamp(baseLat, carBounds.minLat, carBounds.maxLat);
               overtakeLaneMap.set(entry.car.driverId, {
                 overtakeSide: 0,
                 overtakeLockTimer: 0,
@@ -3584,7 +3673,7 @@ function RaceCircuit3D({
                 (n) => Math.abs(n.lat - chosenLat) >= 1.85 || Math.abs(n.signedMeters) >= 5.5
               );
               if (laneClear) {
-                finalLat = THREE.MathUtils.clamp(chosenLat, -carSafeLat, carSafeLat);
+                finalLat = THREE.MathUtils.clamp(chosenLat, carBounds.minLat, carBounds.maxLat);
                 // Commit side for at least 3.0 seconds and track overtaken car until cleared by > 6.2m
                 overtakeLaneMap.set(entry.car.driverId, {
                   overtakeSide: bestSide,
@@ -3598,14 +3687,14 @@ function RaceCircuit3D({
                   overtakeLockTimer: 0,
                   overtakingTargetId: null,
                 });
-                finalLat = THREE.MathUtils.clamp(baseLat, -carSafeLat, carSafeLat);
+                finalLat = THREE.MathUtils.clamp(baseLat, carBounds.minLat, carBounds.maxLat);
               }
             } else {
               // Lock expired, cleared > 6.2m past overtaken car, and not overtaking: glide smoothly back to single-file
               if (prevState && prevState.overtakeLockTimer <= 0 && !stillClearingOvertake) {
                 overtakeLaneMap.delete(entry.car.driverId);
               }
-              finalLat = THREE.MathUtils.clamp(baseLat, -carSafeLat, carSafeLat);
+              finalLat = THREE.MathUtils.clamp(baseLat, carBounds.minLat, carBounds.maxLat);
             }
             assignedLatMap.set(entry.car.driverId, finalLat);
           }
@@ -3627,7 +3716,11 @@ function RaceCircuit3D({
                   evalCornerBrakeFactorAtU(entryA.effU, 1.0),
                   evalCornerBrakeFactorAtU(entryB.effU, 1.0)
                 );
-                const pairSafeLat = getSafeLateralForFactor(pairCf);
+                const pairBoundsA = getLateralBoundsAtU(entryA.effU, pairCf);
+                const pairBoundsB = getLateralBoundsAtU(entryB.effU, pairCf);
+                const pairMinLat = Math.max(pairBoundsA.minLat, pairBoundsB.minLat);
+                const pairMaxLat = Math.min(pairBoundsA.maxLat, pairBoundsB.maxLat);
+                const pairSafeLat = Math.max(0.5, Math.min(Math.abs(pairMinLat), Math.abs(pairMaxLat)));
                 const minSideSep = getRequiredLateralSepForFactor(pairCf);
                 const halfSep =
                   pairCf < 0.82
@@ -3640,8 +3733,8 @@ function RaceCircuit3D({
                   wheelToWheelSet.add(entryA.car.driverId);
                   wheelToWheelSet.add(entryB.car.driverId);
                 }
-                const clampedCurA = THREE.MathUtils.clamp(entryA.car.smoothLateral ?? latA, -pairSafeLat, pairSafeLat);
-                const clampedCurB = THREE.MathUtils.clamp(entryB.car.smoothLateral ?? latB, -pairSafeLat, pairSafeLat);
+                const clampedCurA = THREE.MathUtils.clamp(entryA.car.smoothLateral ?? latA, pairMinLat, pairMaxLat);
+                const clampedCurB = THREE.MathUtils.clamp(entryB.car.smoothLateral ?? latB, pairMinLat, pairMaxLat);
                 if (latSep >= minSideSep * 0.98 && Math.abs(clampedCurA - clampedCurB) >= minSideSep * 0.98) {
                   // Already separated side-by-side inside safe road width: hold to eliminate micro-oscillations
                   assignedLatMap.set(entryA.car.driverId, clampedCurA);
@@ -3664,13 +3757,13 @@ function RaceCircuit3D({
                   }
                   const signB: -1 | 1 = signA === -1 ? 1 : -1;
 
-                  let sepLatA = THREE.MathUtils.clamp(midLat + signA * halfSep, -pairSafeLat, pairSafeLat);
-                  let sepLatB = THREE.MathUtils.clamp(midLat + signB * halfSep, -pairSafeLat, pairSafeLat);
+                  let sepLatA = THREE.MathUtils.clamp(midLat + signA * halfSep, pairMinLat, pairMaxLat);
+                  let sepLatB = THREE.MathUtils.clamp(midLat + signB * halfSep, pairMinLat, pairMaxLat);
                   if (Math.abs(sepLatA - sepLatB) < minSideSep) {
-                    if (Math.abs(sepLatA) >= pairSafeLat - 0.01) {
-                      sepLatB = THREE.MathUtils.clamp(sepLatA + signB * minSideSep, -pairSafeLat, pairSafeLat);
-                    } else if (Math.abs(sepLatB) >= pairSafeLat - 0.01) {
-                      sepLatA = THREE.MathUtils.clamp(sepLatB + signA * minSideSep, -pairSafeLat, pairSafeLat);
+                    if (sepLatA <= pairMinLat + 0.01 || sepLatA >= pairMaxLat - 0.01) {
+                      sepLatB = THREE.MathUtils.clamp(sepLatA + signB * minSideSep, pairMinLat, pairMaxLat);
+                    } else if (sepLatB <= pairMinLat + 0.01 || sepLatB >= pairMaxLat - 0.01) {
+                      sepLatA = THREE.MathUtils.clamp(sepLatB + signA * minSideSep, pairMinLat, pairMaxLat);
                     }
                   }
 
@@ -4438,11 +4531,13 @@ function RaceCircuit3D({
             // Alone / single-file: hold strictly dead-center (zero autonomous weaving or apex drift)
             targetLateral = 0;
           }
-          const carSafeLatNow = getSafeLateralAtU(u);
-          targetLateral = THREE.MathUtils.clamp(targetLateral, -carSafeLatNow, carSafeLatNow);
+          const carBoundsNow = getLateralBoundsAtU(u);
+          targetLateral = THREE.MathUtils.clamp(targetLateral, carBoundsNow.minLat, carBoundsNow.maxLat);
 
           const prevLat = car.smoothLateral ?? targetLateral;
-          const mergingFromPit = avoidTargetLat === undefined && Math.abs(prevLat) > carSafeLatNow + 0.2;
+          const mergingFromPit =
+            avoidTargetLat === undefined &&
+            (prevLat < carBoundsNow.minLat - 0.2 || prevLat > carBoundsNow.maxLat + 0.2);
           const maxLateralSpeed = 2.8; // m/s gentle, progressive lane-change curve
           const latDiff = targetLateral - prevLat;
           const inDeadZone = !mergingFromPit && Math.abs(latDiff) < 0.12;
@@ -4473,7 +4568,7 @@ function RaceCircuit3D({
           }
           car.smoothLateral = mergingFromPit
             ? nextLat
-            : THREE.MathUtils.clamp(nextLat, -carSafeLatNow, carSafeLatNow);
+            : THREE.MathUtils.clamp(nextLat, carBoundsNow.minLat, carBoundsNow.maxLat);
 
           _carPos.copy(_pt).addScaledVector(_side, car.smoothLateral);
 
@@ -4554,7 +4649,10 @@ function RaceCircuit3D({
                   evalCornerBrakeFactorAtU(carA.u, 1.0),
                   evalCornerBrakeFactorAtU(carB.u, 1.0)
                 );
-                const pairSafeLat = getSafeLateralForFactor(pairCf);
+                const pairBoundsA = getLateralBoundsAtU(carA.u, pairCf);
+                const pairBoundsB = getLateralBoundsAtU(carB.u, pairCf);
+                const pairMinLat = Math.max(pairBoundsA.minLat, pairBoundsB.minLat);
+                const pairMaxLat = Math.min(pairBoundsA.maxLat, pairBoundsB.maxLat);
                 const requiredLatSep = getRequiredLateralSepForFactor(pairCf);
                 const dLat = Math.abs(carA.lateral - carB.lateral);
 
@@ -4577,11 +4675,12 @@ function RaceCircuit3D({
                     const signB: -1 | 1 = signA === -1 ? 1 : -1;
 
                     const halfReq = requiredLatSep * 0.5;
-                    const maxMid = Math.max(0, pairSafeLat - halfReq);
-                    const midLat = THREE.MathUtils.clamp((carA.lateral + carB.lateral) * 0.5, -maxMid, maxMid);
+                    const midMin = Math.min(0, pairMinLat + halfReq);
+                    const midMax = Math.max(0, pairMaxLat - halfReq);
+                    const midLat = THREE.MathUtils.clamp((carA.lateral + carB.lateral) * 0.5, midMin, midMax);
 
-                    carA.lateral = THREE.MathUtils.clamp(midLat + signA * halfReq, -pairSafeLat, pairSafeLat);
-                    carB.lateral = THREE.MathUtils.clamp(midLat + signB * halfReq, -pairSafeLat, pairSafeLat);
+                    carA.lateral = THREE.MathUtils.clamp(midLat + signA * halfReq, pairMinLat, pairMaxLat);
+                    carB.lateral = THREE.MathUtils.clamp(midLat + signB * halfReq, pairMinLat, pairMaxLat);
                     latConstrainedSet.add(carA.car.driverId);
                     latConstrainedSet.add(carB.car.driverId);
                   }
@@ -4623,11 +4722,11 @@ function RaceCircuit3D({
               }
             }
 
-            const entrySafeLat = getSafeLateralAtU(entry.u);
+            const entryBounds = getLateralBoundsAtU(entry.u);
             entry.car.smoothLateral = THREE.MathUtils.clamp(
               entry.lateral,
-              -entrySafeLat,
-              entrySafeLat
+              entryBounds.minLat,
+              entryBounds.maxLat
             );
             const uAhead = (entry.u + 0.005) % 1;
             activeCurve.getPointAt(entry.u, entry.basePt);
@@ -5313,6 +5412,7 @@ function RaceCircuit3D({
       restoreFadedTrees();
       savedTreeMatState.clear();
       disposeGridGroup();
+      disposeSavedEdgeLinesGroup();
       if (activeGlb) {
         scene.remove(activeGlb.root);
         activeGlb.dispose();

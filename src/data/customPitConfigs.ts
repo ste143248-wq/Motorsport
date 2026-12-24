@@ -20,6 +20,15 @@ export interface TrackPitConfig {
   rampLengthU: number;
   /** Sequenza calibrata manuale di punti ingresso / corsia box / uscita */
   customPitPoints?: CustomPitPoint[];
+  /** Bordi reali dell'asfalto e tratti cordolo esterno calibrati */
+  leftEdgePoints?: [number, number, number][];
+  rightEdgePoints?: [number, number, number][];
+  curbLimitPoints?: [number, number, number][];
+  leftEdgeClosed?: boolean;
+  rightEdgeClosed?: boolean;
+  leftStrokeLengths?: number[];
+  rightStrokeLengths?: number[];
+  curbStrokeLengths?: number[];
 }
 
 export const DEFAULT_PIT_CONFIG_FALLBACK: TrackPitConfig = {
@@ -183,6 +192,20 @@ export function sanitizePitConfig(raw: Partial<TrackPitConfig> | null | undefine
   if (Array.isArray(raw?.customPitPoints) && raw.customPitPoints.length >= 2) {
     clean.customPitPoints = raw.customPitPoints;
   }
+  if (Array.isArray(raw?.leftEdgePoints) && raw.leftEdgePoints.length >= 2) {
+    clean.leftEdgePoints = raw.leftEdgePoints;
+  }
+  if (Array.isArray(raw?.rightEdgePoints) && raw.rightEdgePoints.length >= 2) {
+    clean.rightEdgePoints = raw.rightEdgePoints;
+  }
+  if (Array.isArray(raw?.curbLimitPoints) && raw.curbLimitPoints.length >= 2) {
+    clean.curbLimitPoints = raw.curbLimitPoints;
+  }
+  if (typeof raw?.leftEdgeClosed === 'boolean') clean.leftEdgeClosed = raw.leftEdgeClosed;
+  if (typeof raw?.rightEdgeClosed === 'boolean') clean.rightEdgeClosed = raw.rightEdgeClosed;
+  if (Array.isArray(raw?.leftStrokeLengths)) clean.leftStrokeLengths = raw.leftStrokeLengths;
+  if (Array.isArray(raw?.rightStrokeLengths)) clean.rightStrokeLengths = raw.rightStrokeLengths;
+  if (Array.isArray(raw?.curbStrokeLengths)) clean.curbStrokeLengths = raw.curbStrokeLengths;
   return clean;
 }
 
