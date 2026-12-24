@@ -145,6 +145,7 @@ export function createInitialRaceCars(
   const tierRegs = getTierRegulations(career, playerTeam.tier);
   const refuelingAllowed = tierRegs.fuelRule !== 'BANNED';
   const maxFuelLaps = getMaxFuelLapsForRule(circuit.laps, tierRegs.fuelRule);
+  const tyreWarmupBan = isGmaRuleActive(career, 'TYRE_WARMUP_BAN', playerTeam.tier);
   const startWeather = weekend.forecast[0];
   const isDryStart =
     startWeather !== WeatherCondition.LIGHT_RAIN && startWeather !== WeatherCondition.HEAVY_RAIN;
@@ -176,7 +177,10 @@ export function createInitialRaceCars(
 
     const qualiTireRaw = weekend.qualifyingTireByDriver?.[drv.id];
     const qualiDryLock =
-      tierRegs.tireRule === 'TOP10_QUALI_TIRE' && isDryStart && pos <= 10
+      tierRegs.tireRule === 'TOP10_QUALI_TIRE' &&
+      tierRegs.gridFormat === 'CLASSIC_QUALI' &&
+      isDryStart &&
+      pos <= 10
         ? qualiTireRaw && isDryCompound(qualiTireRaw)
           ? qualiTireRaw
           : TireCompound.SOFT
@@ -211,6 +215,14 @@ export function createInitialRaceCars(
     );
     const minPart = Math.min(...Object.values(partHealth));
 
+    const reflexScore =
+      (drv.attributes.formaFisica + drv.attributes.frenata + drv.attributes.adattabilita) / 3;
+    const launchTraitBonus = drv.traits.includes('Partenza Fulminea') ? -0.07 : 0;
+    const launchJitter = (Math.random() - 0.5) * 0.08;
+    const launchReactionDelaySec = Number(
+      Math.max(0.12, Math.min(0.44, 0.36 - (reflexScore - 10) * 0.014 + launchTraitBonus + launchJitter)).toFixed(3)
+    );
+
     return {
       driverId: drv.id,
       driverName: drv.name,
@@ -224,7 +236,7 @@ export function createInitialRaceCars(
       position: pos,
       lap: 1,
       trackProgress: -0.005 - idx * 0.0045,
-      smoothLateral: idx % 2 === 0 ? -0.65 : 0.65,
+      smoothLateral: idx % 2 === 0 ? -1.35 : 1.35,
       currentSpeed: 0,
       speedKmh: 0,
       totalTimeSec: 0,
@@ -232,7 +244,7 @@ export function createInitialRaceCars(
       bestLapSec: 0,
       compound: comp,
       tireWear: 100,
-      tireTemp: 76,
+      tireTemp: tyreWarmupBan ? 59 : 76,
       fuelLaps: Number(startFuel.toFixed(2)),
       carCondition: avgCondition,
       paceMode: 'NEUTRO',
@@ -254,12 +266,14 @@ export function createInitialRaceCars(
         minPart < 25 ? '⚠️ Componente critico: rientra ai box per riparare' : null,
       incidentReason: null,
       usedDryCompounds: isDryCompound(comp) ? [comp] : [],
+      pitCompoundsHistory: [],
       ersCharge: tierRegs.ersAllowed ? 100 : 0,
       ersBoostActive: false,
       outOfFuelLimp: false,
       penaltySec: 0,
       penaltyReason: null,
       qualifyingStartLockedCompound: qualiDryLock,
+      launchReactionDelaySec,
     };
   });
 }
@@ -396,7 +410,10 @@ export function stepRaceSimulationTick(
   dt: number,
   nowMs: number,
   autoAiRefuel = true,
-  getCornerBrakeFactor?: (trackProgress: number) => number,
+  getCornerBrakeFactor?: (
+    trackProgress: number,
+    car?: RaceCarTelemetry
+  ) => number | { factor: number; cornerRatio: number },
   trackLengthMeters?: number,
   sessionMode: 'PRACTICE' | 'QUALIFYING' | 'RACE' = 'RACE'
 ): {
@@ -570,6 +587,8 @@ export function stepRaceSimulationTick(
         }
         if (isRaceMode && car.pitTimerSec <= 0) {
           car.compound = car.nextCompound;
+          if (!car.pitCompoundsHistory) car.pitCompoundsHistory = [];
+          car.pitCompoundsHistory.push(car.compound);
           if (isDryCompound(car.compound)) {
             const used = new Set(car.usedDryCompounds ?? []);
             used.add(car.compound);
@@ -686,7 +705,7 @@ export function stepRaceSimulationTick(
             closestAheadGap = gapMeters;
           }
           const otherLat = other.smoothLateral ?? 0;
-          if (Math.abs(otherLat - myLat) < 1.65 && gapMeters < closestSameLaneGap) {
+          if (Math.abs(otherLat - myLat) < 1.45 && gapMeters < closestSameLaneGap) {
             closestSameLaneGap = gapMeters;
             closestSameLaneAhead = other;
           }
@@ -707,8 +726,15 @@ export function stepRaceSimulationTick(
         idHash = (idHash * 31 + car.driverId.charCodeAt(hi)) % 997;
       }
       const aiSeed = (idHash + car.lap * 13) % 100;
+      const aiBurnCheck = getEngineFuelMult(car.engineMode);
 
-      if (safetyCarActive || car.outOfFuelLimp || car.hasCriticalPart || car.tireWear < 30 || car.fuelLaps < 2.2) {
+      if (
+        safetyCarActive ||
+        car.outOfFuelLimp ||
+        car.hasCriticalPart ||
+        car.tireWear < 30 ||
+        car.fuelLaps < 2.2 * aiBurnCheck
+      ) {
         car.paceMode = 'CONSERVATIVO';
         car.engineMode = 'RISPARMIO';
         car.ersBoostActive = false;
@@ -853,28 +879,52 @@ export function stepRaceSimulationTick(
       scCap *
       limpMult;
 
-    const cornerMult = getCornerBrakeFactor
-      ? Math.max(0.32, Math.min(1.25, getCornerBrakeFactor(car.trackProgress)))
-      : 1.0;
+    const rawBrakeSample = getCornerBrakeFactor ? getCornerBrakeFactor(car.trackProgress, car) : 1.0;
+    const cornerMult =
+      typeof rawBrakeSample === 'number'
+        ? Math.max(0.32, Math.min(1.25, rawBrakeSample))
+        : Math.max(0.32, Math.min(1.25, rawBrakeSample.factor));
+    const rawCornerRatio =
+      typeof rawBrakeSample === 'number'
+        ? Math.max(0.32, Math.min(1.0, rawBrakeSample))
+        : Math.max(0.32, Math.min(1.0, rawBrakeSample.cornerRatio));
 
-    // Progressive standing-start acceleration ramp over the first 2.5 seconds after lights out (RACE only)
-    const launchT = Math.max(0, Math.min(1, simCtx.raceTimeSec / 2.5));
+    // Individual standing-start reaction delay + progressive launch ramp (RACE only)
+    const reactionDelay = isRaceMode ? (car.launchReactionDelaySec ?? 0.22) : 0;
+    const elapsedAfterReaction = Math.max(0, simCtx.raceTimeSec - reactionDelay);
+    const launchT = Math.max(0, Math.min(1, elapsedAfterReaction / 2.4));
     const launchRamp =
-      !isRaceMode || simCtx.raceTimeSec >= 2.5 ? 1.0 : launchT * (2 - launchT);
+      !isRaceMode
+        ? 1.0
+        : elapsedAfterReaction <= 0
+          ? 0
+          : elapsedAfterReaction >= 2.4
+            ? 1.0
+            : launchT * (2 - launchT);
     let targetSpeedMs =
       (totalTrackLength / baseLapDuration) * speedFactor * cornerMult * launchRamp;
 
-    if (isRaceMode && cornerMult >= 0.90 && closestAheadGap >= 8.0 && closestAheadGap <= 28.0) {
-      targetSpeedMs *= 1.022;
+    // Continuous slipstream (8 m .. 28 m) evaluated on real track curvature (rawCornerRatio)
+    if (isRaceMode && launchRamp > 0 && closestAheadGap > 8.0 && closestAheadGap < 28.0) {
+      const straightT = Math.max(0, Math.min(1, (rawCornerRatio - 0.86) / 0.12));
+      const smoothStraight = straightT * straightT * (3 - 2 * straightT);
+      if (smoothStraight > 0) {
+        const farT = Math.max(0, Math.min(1, (28.0 - closestAheadGap) / 7.0));
+        const nearT = Math.max(0, Math.min(1, (closestAheadGap - 8.0) / 3.0));
+        const sFar = farT * farT * (3 - 2 * farT);
+        const sNear = nearT * nearT * (3 - 2 * nearT);
+        targetSpeedMs *= 1 + 0.024 * smoothStraight * Math.min(sFar, sNear);
+      }
     }
 
-    if (closestSameLaneAhead && closestSameLaneGap < 7.5) {
+    // Continuous & progressive traffic modulation (< 8 m)
+    if (closestSameLaneAhead && closestSameLaneGap < 8.0) {
       const aheadSpeedMs = Math.max(
         0,
         closestSameLaneAhead.currentSpeed ?? closestSameLaneAhead.speedKmh / 3.6
       );
       if (aheadSpeedMs > 0 && aheadSpeedMs < targetSpeedMs) {
-        const blockT = Math.max(0, Math.min(1, (7.5 - closestSameLaneGap) / 4.5));
+        const blockT = Math.max(0, Math.min(1, (8.0 - closestSameLaneGap) / 5.0));
         const smoothBlock = blockT * blockT * (3 - 2 * blockT);
         // Cap traffic speed blend at 0.58 so traffic slows without zeroing out pace differences across the pack
         targetSpeedMs = targetSpeedMs + (aheadSpeedMs - targetSpeedMs) * (smoothBlock * 0.58);
@@ -884,9 +934,11 @@ export function stepRaceSimulationTick(
     const accelRate = (targetSpeedMs < prevSpeedMs ? 4.2 : 2.3) * (car.accelCurve ?? 1.0);
     const speedSmoothAlpha = 1 - Math.exp(-accelRate * Math.min(0.1, dt));
     car.currentSpeed =
-      !isRaceMode && prevSpeedMs === 0
-        ? targetSpeedMs
-        : prevSpeedMs + (targetSpeedMs - prevSpeedMs) * speedSmoothAlpha;
+      targetSpeedMs === 0 && prevSpeedMs === 0
+        ? 0
+        : !isRaceMode && prevSpeedMs === 0
+          ? targetSpeedMs
+          : prevSpeedMs + (targetSpeedMs - prevSpeedMs) * speedSmoothAlpha;
     const deltaProg = (car.currentSpeed * dt) / totalTrackLength;
     const prevProg = car.trackProgress;
     car.trackProgress += deltaProg;
@@ -954,7 +1006,21 @@ export function stepRaceSimulationTick(
           car.compound !== TireCompound.WET) ||
         (!isWetTrack &&
           (car.compound === TireCompound.INTERMEDIATE || car.compound === TireCompound.WET));
-      const lowFuelPit = refuelingAllowed && autoAiRefuel && car.fuelLaps < 2.2;
+      const aiBurnPerLap = getEngineFuelMult(car.engineMode) * chassisFuelMult;
+      const lapsLeftInRace = Math.max(
+        0,
+        circuit.laps - (car.lap - 1) - Math.max(0, car.trackProgress)
+      );
+      const fuelNeededToFinish = lapsLeftInRace * aiBurnPerLap;
+      const distToPitWindow =
+        car.trackProgress < 0.88 ? 0.88 - car.trackProgress : 1.88 - car.trackProgress;
+      const fuelNeededNextWindow = (distToPitWindow + 1.05) * aiBurnPerLap;
+      const lowFuelThreshold = Math.max(2.2 * aiBurnPerLap, fuelNeededNextWindow);
+      const lowFuelPit =
+        refuelingAllowed &&
+        autoAiRefuel &&
+        fuelNeededToFinish > car.fuelLaps + 0.15 &&
+        car.fuelLaps < lowFuelThreshold;
       const aiUsedDry = new Set((car.usedDryCompounds ?? []).filter(isDryCompound));
       const needsMandatoryDryStop =
         tierRegs.tireRule === 'MANDATORY_TWO_DRY' &&
@@ -1030,6 +1096,7 @@ export function stepRaceSimulationTick(
           if (sessionMode === 'QUALIFYING') {
             if (!car.qualifyingBestSec || lapTime < car.qualifyingBestSec) {
               car.qualifyingBestSec = lapTime;
+              car.qualifyingBestCompound = car.compound;
             }
           }
           car.stintLapsDone = (car.stintLapsDone ?? 0) + 1;

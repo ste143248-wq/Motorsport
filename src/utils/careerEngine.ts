@@ -989,6 +989,7 @@ export function applyRegulationPatchToTier(
 
   tiers.forEach((tier) => {
     const regs = getTierRegulations(state, tier);
+    const prevSpecParts = new Set<SpecPartType>(regs.specParts);
     const nextSpecParts = new Set<SpecPartType>(regs.specParts);
     const nextSpecValues: Partial<Record<SpecPartType, number>> = { ...(regs.specPartValues ?? {}) };
 
@@ -1085,12 +1086,29 @@ export function applyRegulationPatchToTier(
         break;
     }
 
+    const unlockedSpecTypes = Array.from(prevSpecParts).filter((pt) => !nextSpecParts.has(pt));
     regs.specParts = Array.from(nextSpecParts);
     regs.specPartValues = nextSpecValues;
     state.regulationsByTier![tier] = regs;
 
     if (regs.specParts.length > 0) {
       applySpecPartsToTier(state, tier);
+    }
+
+    // Restore upgrade headroom (maxPerformance) on player's inventory parts when a SPEC_*_OFF rule passes
+    if (unlockedSpecTypes.length > 0) {
+      const playerTeam = state.teams.find((t) => t.id === state.playerTeamId);
+      if (playerTeam && playerTeam.tier === tier) {
+        const upgradeHeadroom = 30 + Math.max(0, (state.chassis?.improvability ?? 3) - 3) * 12;
+        state.parts = state.parts.map((p) =>
+          unlockedSpecTypes.includes(p.type as SpecPartType)
+            ? {
+                ...p,
+                maxPerformance: Math.max(p.maxPerformance, p.performance + upgradeHeadroom),
+              }
+            : p
+        );
+      }
     }
   });
 }
@@ -1202,6 +1220,65 @@ export interface RacePointsBreakdownEntry {
   usedDryCount: number;
 }
 
+function buildRacePointsBreakdownForOrdered(
+  ordered: RaceCarTelemetry[],
+  regs: TierRegulations,
+  isSeasonFinale: boolean,
+  poleDriverId?: string | null
+): {
+  ordered: RaceCarTelemetry[];
+  breakdownByDriver: Record<string, RacePointsBreakdownEntry>;
+  fastestDriverId: string | null;
+  pointsTable: number[];
+  multiplier: number;
+} {
+  let fastestDriverId: string | null = null;
+  let bestLap = 99999;
+  ordered.forEach((c) => {
+    if (!c.retired && c.bestLapSec > 0 && c.bestLapSec < bestLap) {
+      bestLap = c.bestLapSec;
+      fastestDriverId = c.driverId;
+    }
+  });
+
+  const pointsTable = getPointsTableForSystem(regs.pointsSystem);
+  const multiplier = isSeasonFinale && regs.doublePointsFinale ? 2 : 1;
+  const breakdownByDriver: Record<string, RacePointsBreakdownEntry> = {};
+
+  ordered.forEach((car, idx) => {
+    const finalPos = idx + 1;
+    const dryCount = new Set(
+      (car.usedDryCompounds ?? (isDryCompound(car.compound) ? [car.compound] : [])).filter(
+        isDryCompound
+      )
+    ).size;
+    const basePts = !car.retired && finalPos <= pointsTable.length ? pointsTable[finalPos - 1] : 0;
+    const isPole = Boolean(poleDriverId && car.driverId === poleDriverId && regs.gridFormat === 'CLASSIC_QUALI');
+    const poleBonus = regs.polePositionBonus && isPole ? 2 : 0;
+    const isFastestLap = Boolean(fastestDriverId && car.driverId === fastestDriverId);
+    const flBonus =
+      regs.fastestLapBonus && isFastestLap && !car.retired && finalPos <= 10 ? 1 : 0;
+    const totalPts = basePts * multiplier + poleBonus + flBonus;
+
+    breakdownByDriver[car.driverId] = {
+      driverId: car.driverId,
+      finalPos,
+      basePts,
+      multiplier,
+      poleBonus,
+      flBonus,
+      totalPts,
+      penaltySec: car.penaltySec ?? 0,
+      penaltyReason: car.penaltyReason ?? null,
+      isFastestLap,
+      isPole,
+      usedDryCount: dryCount,
+    };
+  });
+
+  return { ordered, breakdownByDriver, fastestDriverId, pointsTable, multiplier };
+}
+
 export function calculateRacePointsBreakdown(
   results: RaceCarTelemetry[],
   regs: TierRegulations,
@@ -1240,67 +1317,27 @@ export function calculateRacePointsBreakdown(
 
     car.penaltySec = penaltySec;
     car.penaltyReason = penaltyReason;
-    return { car, dryCount: dryUsed.size };
+    return car;
   });
 
   // Sort finished cars by total race time including penalties; keep original position as tie-breaker
   withPenalties.sort((a, b) => {
-    if (a.car.retired && !b.car.retired) return 1;
-    if (!a.car.retired && b.car.retired) return -1;
-    if (a.car.retired && b.car.retired) return a.car.position - b.car.position;
-    if (a.car.lap !== b.car.lap) return b.car.lap - a.car.lap;
-    const tA = (a.car.totalTimeSec || 0) + (a.car.penaltySec || 0);
-    const tB = (b.car.totalTimeSec || 0) + (b.car.penaltySec || 0);
+    if (a.retired && !b.retired) return 1;
+    if (!a.retired && b.retired) return -1;
+    if (a.retired && b.retired) return a.position - b.position;
+    if (a.lap !== b.lap) return b.lap - a.lap;
+    const tA = (a.totalTimeSec || 0) + (a.penaltySec || 0);
+    const tB = (b.totalTimeSec || 0) + (b.penaltySec || 0);
     if (Math.abs(tA - tB) > 0.001) return tA - tB;
-    return a.car.position - b.car.position;
+    return a.position - b.position;
   });
 
-  const ordered = withPenalties.map((w, idx) => ({
-    ...w.car,
+  const ordered = withPenalties.map((car, idx) => ({
+    ...car,
     position: idx + 1,
   }));
 
-  let fastestDriverId: string | null = null;
-  let bestLap = 99999;
-  ordered.forEach((c) => {
-    if (!c.retired && c.bestLapSec > 0 && c.bestLapSec < bestLap) {
-      bestLap = c.bestLapSec;
-      fastestDriverId = c.driverId;
-    }
-  });
-
-  const pointsTable = getPointsTableForSystem(regs.pointsSystem);
-  const multiplier = isSeasonFinale && regs.doublePointsFinale ? 2 : 1;
-  const breakdownByDriver: Record<string, RacePointsBreakdownEntry> = {};
-
-  withPenalties.forEach((entry, idx) => {
-    const car = ordered[idx];
-    const finalPos = idx + 1;
-    const basePts = !car.retired && finalPos <= pointsTable.length ? pointsTable[finalPos - 1] : 0;
-    const isPole = Boolean(poleDriverId && car.driverId === poleDriverId && regs.gridFormat === 'CLASSIC_QUALI');
-    const poleBonus = regs.polePositionBonus && isPole ? 2 : 0;
-    const isFastestLap = Boolean(fastestDriverId && car.driverId === fastestDriverId);
-    const flBonus =
-      regs.fastestLapBonus && isFastestLap && !car.retired && finalPos <= 10 ? 1 : 0;
-    const totalPts = basePts * multiplier + poleBonus + flBonus;
-
-    breakdownByDriver[car.driverId] = {
-      driverId: car.driverId,
-      finalPos,
-      basePts,
-      multiplier,
-      poleBonus,
-      flBonus,
-      totalPts,
-      penaltySec: car.penaltySec ?? 0,
-      penaltyReason: car.penaltyReason ?? null,
-      isFastestLap,
-      isPole,
-      usedDryCount: entry.dryCount,
-    };
-  });
-
-  return { ordered, breakdownByDriver, fastestDriverId, pointsTable, multiplier };
+  return buildRacePointsBreakdownForOrdered(ordered, regs, isSeasonFinale, poleDriverId);
 }
 
 export function isGmaRuleActive(
@@ -2154,13 +2191,7 @@ export function applyPostRaceResults(
     }
   }
 
-  const hadRain =
-    meta?.hadRain ??
-    Boolean(
-      next.activeRaceWeekend?.forecast.some(
-        (w) => w === WeatherCondition.LIGHT_RAIN || w === WeatherCondition.HEAVY_RAIN
-      )
-    );
+  const hadRain = Boolean(meta?.hadRain);
   const poleDriverId =
     meta?.poleDriverId !== undefined
       ? meta.poleDriverId
@@ -2180,31 +2211,41 @@ export function applyPostRaceResults(
     poleDriverId,
     hadRain
   );
-  const sortedResults = initialBreakdown.ordered;
+  const sortedResults = initialBreakdown.ordered.map((c) => ({ ...c }));
 
+  // Apply +4 positions penalty for illegal part AFTER time-based sorting so it is not overwritten
   if (illegalPenaltyApplied) {
-    sortedResults.forEach((car, i) => {
-      if (car.isPlayer && !car.retired) {
-        car.position = Math.min(20, car.position + 4);
-      } else {
-        car.position = i + 1;
+    let lastActiveIdx = -1;
+    for (let i = sortedResults.length - 1; i >= 0; i--) {
+      if (!sortedResults[i].retired) {
+        lastActiveIdx = i;
+        break;
       }
-    });
-    sortedResults.sort((a, b) => {
-      if (a.retired && !b.retired) return 1;
-      if (!a.retired && b.retired) return -1;
-      return a.position - b.position;
-    });
+    }
+    if (lastActiveIdx > 0) {
+      for (let i = lastActiveIdx; i >= 0; i--) {
+        if (sortedResults[i].isPlayer && !sortedResults[i].retired) {
+          const targetIdx = Math.min(lastActiveIdx, i + 4);
+          const [penalized] = sortedResults.splice(i, 1);
+          penalized.penaltyReason = penalized.penaltyReason
+            ? `${penalized.penaltyReason} · +4 pos. componente illegale`
+            : 'Penalità +4 posizioni (componente illegale)';
+          sortedResults.splice(targetIdx, 0, penalized);
+        }
+      }
+      sortedResults.forEach((car, idx) => {
+        car.position = idx + 1;
+      });
+    }
   }
 
-  const finalBreakdown = calculateRacePointsBreakdown(
+  const finalBreakdown = buildRacePointsBreakdownForOrdered(
     sortedResults,
     playerTierRegs,
     isSeasonFinale,
-    poleDriverId,
-    hadRain
+    poleDriverId
   );
-  const penalizedTireDrivers = sortedResults.filter(
+  const penalizedTireDrivers = finalBreakdown.ordered.filter(
     (c) => (c.penaltyReason ?? '').includes('2 mescole')
   );
 

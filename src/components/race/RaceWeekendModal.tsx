@@ -49,6 +49,7 @@ import {
   getPlayerTeam,
   getTierRegulations,
   isDryCompound,
+  isGmaRuleActive,
 } from '../../utils/careerEngine';
 import {
   BASE_LAP_SECONDS,
@@ -292,6 +293,7 @@ export default function RaceWeekendModal({
   const refuelingAllowed = tierRegs.fuelRule !== 'BANNED';
   const maxFuelLaps = getMaxFuelLapsForRule(circuit.laps, tierRegs.fuelRule);
   const ersAllowed = tierRegs.ersAllowed;
+  const tyreWarmupBan = isGmaRuleActive(career, 'TYRE_WARMUP_BAN', playerTeam.tier);
   const isReverseGridFormat = tierRegs.gridFormat !== 'CLASSIC_QUALI';
   const isSeasonFinale =
     career.currentRoundIndex + 1 >= career.calendars[playerTeam.tier].length;
@@ -419,6 +421,10 @@ export default function RaceWeekendModal({
     1: createEmptyTireUsage(),
     2: createEmptyTireUsage(),
   });
+  const racePitSetsCountedRef = useRef<{ 1: number; 2: number }>({ 1: 0, 2: 0 });
+  const q1TiresRef = useRef<Record<string, TireCompound>>({});
+  const q2TiresRef = useRef<Record<string, TireCompound>>({});
+  const q3TiresRef = useRef<Record<string, TireCompound>>({});
 
   // Session Countdown Timer & 3-Stage F1 Qualifying State (Q1 -> Q2 -> Q3)
   const [qualiStage, setQualiStage] = useState<QualiStage>('Q1');
@@ -653,6 +659,7 @@ export default function RaceWeekendModal({
         bestLapSec: 0,
         lastLapSec: 0,
         qualifyingBestSec: 0,
+        qualifyingBestCompound: undefined,
         eliminatedInStage: elimStage,
         onOutLap: false,
         stintLapsDone: 0,
@@ -676,6 +683,9 @@ export default function RaceWeekendModal({
     q1TimesRef.current = {};
     q2TimesRef.current = {};
     q3TimesRef.current = {};
+    q1TiresRef.current = {};
+    q2TiresRef.current = {};
+    q3TiresRef.current = {};
     eliminatedQ1Ref.current = [];
     eliminatedQ2Ref.current = [];
     finalGridOrderRef.current = [];
@@ -694,30 +704,36 @@ export default function RaceWeekendModal({
     setRaceSpeed(openChoiceModal ? 0 : 1);
   };
 
-  const collectStageTimesFromCars = (baseTimes: Record<string, number>): Record<string, number> => {
-    const next = { ...baseTimes };
+  const collectStageTimesFromCars = (
+    baseTimes: Record<string, number>,
+    baseTires: Record<string, TireCompound>
+  ): { times: Record<string, number>; tires: Record<string, TireCompound> } => {
+    const times = { ...baseTimes };
+    const tires = { ...baseTires };
     carsRef.current.forEach((c) => {
       if (c.qualifyingBestSec && c.qualifyingBestSec > 0) {
-        const prev = next[c.driverId];
+        const prev = times[c.driverId];
         if (!prev || c.qualifyingBestSec < prev) {
-          next[c.driverId] = c.qualifyingBestSec;
+          times[c.driverId] = c.qualifyingBestSec;
+          tires[c.driverId] = c.qualifyingBestCompound ?? c.compound;
         }
       }
     });
-    return next;
+    return { times, tires };
   };
 
   const fillMissingTimes = (
     driverIds: string[],
-    timesMap: Record<string, number>,
+    stageData: { times: Record<string, number>; tires: Record<string, TireCompound> },
     includePlayers: boolean
-  ): Record<string, number> => {
-    const next = { ...timesMap };
+  ): { times: Record<string, number>; tires: Record<string, TireCompound> } => {
+    const times = { ...stageData.times };
+    const tires = { ...stageData.tires };
     const wCond = currentWeatherRef.current;
     const comp = qualiCompoundRef.current;
     const wk = weekendRef.current;
     driverIds.forEach((id) => {
-      if (next[id] && next[id] > 0) return;
+      if (times[id] && times[id] > 0) return;
       const car = carsRef.current.find((c) => c.driverId === id);
       if (car?.isPlayer && !includePlayers) return;
       const slotFeel = car?.isPlayer
@@ -737,7 +753,7 @@ export default function RaceWeekendModal({
         qualiSetsUsedRef.current[slotKey][comp] =
           (qualiSetsUsedRef.current[slotKey][comp] ?? 0) + 1;
       }
-      next[id] = computePracticeQualiLapTime(
+      times[id] = computePracticeQualiLapTime(
         career,
         id,
         dryOrWetComp,
@@ -746,8 +762,9 @@ export default function RaceWeekendModal({
         'ATTACCO',
         'SORPASSO'
       );
+      tires[id] = dryOrWetComp;
     });
-    return next;
+    return { times, tires };
   };
 
   const advanceQualifyingStage = (simulateUnsetPlayers = false) => {
@@ -758,23 +775,25 @@ export default function RaceWeekendModal({
     if (stage === 'Q1') {
       const mergedQ1 = fillMissingTimes(
         allIds,
-        collectStageTimesFromCars(q1TimesRef.current),
+        collectStageTimesFromCars(q1TimesRef.current, q1TiresRef.current),
         simulateUnsetPlayers
       );
-      const sorted20 = sortDriversByTimes(allIds, mergedQ1, fallbackOrder);
+      const sorted20 = sortDriversByTimes(allIds, mergedQ1.times, fallbackOrder);
       const elim1 = sorted20.slice(15, 20);
-      q1TimesRef.current = mergedQ1;
+      q1TimesRef.current = mergedQ1.times;
+      q1TiresRef.current = mergedQ1.tires;
       eliminatedQ1Ref.current = elim1;
       qualiStageRef.current = 'Q2';
       q2TimesRef.current = {};
-      setQ1Times(mergedQ1);
+      q2TiresRef.current = {};
+      setQ1Times(mergedQ1.times);
       setEliminatedQ1(elim1);
       setQ2Times({});
       setQualiStage('Q2');
       setWeekend((prev) => ({
         ...prev,
         gridOrder: sorted20,
-        qualifyingTimes: { ...mergedQ1 },
+        qualifyingTimes: { ...mergedQ1.times },
       }));
       resetCarsForTrackSession(qualiCompoundRef.current, 'QUALIFYING', elim1, []);
       return;
@@ -785,23 +804,25 @@ export default function RaceWeekendModal({
       const q2Pool = allIds.filter((id) => !elim1.includes(id));
       const mergedQ2 = fillMissingTimes(
         q2Pool,
-        collectStageTimesFromCars(q2TimesRef.current),
+        collectStageTimesFromCars(q2TimesRef.current, q2TiresRef.current),
         simulateUnsetPlayers
       );
-      const sorted15 = sortDriversByTimes(q2Pool, mergedQ2, fallbackOrder);
+      const sorted15 = sortDriversByTimes(q2Pool, mergedQ2.times, fallbackOrder);
       const elim2 = sorted15.slice(10, 15);
-      q2TimesRef.current = mergedQ2;
+      q2TimesRef.current = mergedQ2.times;
+      q2TiresRef.current = mergedQ2.tires;
       eliminatedQ2Ref.current = elim2;
       qualiStageRef.current = 'Q3';
       q3TimesRef.current = {};
-      setQ2Times(mergedQ2);
+      q3TiresRef.current = {};
+      setQ2Times(mergedQ2.times);
       setEliminatedQ2(elim2);
       setQ3Times({});
       setQualiStage('Q3');
       setWeekend((prev) => ({
         ...prev,
         gridOrder: [...sorted15, ...elim1],
-        qualifyingTimes: { ...q1TimesRef.current, ...mergedQ2 },
+        qualifyingTimes: { ...q1TimesRef.current, ...mergedQ2.times },
       }));
       resetCarsForTrackSession(qualiCompoundRef.current, 'QUALIFYING', elim1, elim2);
       return;
@@ -813,10 +834,10 @@ export default function RaceWeekendModal({
       const q3Pool = allIds.filter((id) => !elim1.includes(id) && !elim2.includes(id));
       const mergedQ3 = fillMissingTimes(
         q3Pool,
-        collectStageTimesFromCars(q3TimesRef.current),
+        collectStageTimesFromCars(q3TimesRef.current, q3TiresRef.current),
         simulateUnsetPlayers
       );
-      const sorted10 = sortDriversByTimes(q3Pool, mergedQ3, fallbackOrder);
+      const sorted10 = sortDriversByTimes(q3Pool, mergedQ3.times, fallbackOrder);
       const officialGrid = [...sorted10, ...elim2, ...elim1];
       const finalTimes: Record<string, number> = {};
       elim1.forEach((id) => {
@@ -826,18 +847,24 @@ export default function RaceWeekendModal({
         if (q2TimesRef.current[id]) finalTimes[id] = q2TimesRef.current[id];
       });
       sorted10.forEach((id) => {
-        if (mergedQ3[id]) finalTimes[id] = mergedQ3[id];
+        if (mergedQ3.times[id]) finalTimes[id] = mergedQ3.times[id];
       });
 
       const poleDriverId = sorted10[0] ?? null;
       const qualiTires: Record<string, TireCompound> = {};
       carsRef.current.forEach((c) => {
-        qualiTires[c.driverId] = c.compound;
+        const comp = elim1.includes(c.driverId)
+          ? q1TiresRef.current[c.driverId]
+          : elim2.includes(c.driverId)
+            ? q2TiresRef.current[c.driverId] ?? q1TiresRef.current[c.driverId]
+            : mergedQ3.tires[c.driverId] ?? q2TiresRef.current[c.driverId] ?? q1TiresRef.current[c.driverId];
+        qualiTires[c.driverId] = comp ?? c.qualifyingBestCompound ?? c.compound;
       });
-      q3TimesRef.current = mergedQ3;
+      q3TimesRef.current = mergedQ3.times;
+      q3TiresRef.current = mergedQ3.tires;
       finalGridOrderRef.current = officialGrid;
       qualiStageRef.current = 'FINISHED';
-      setQ3Times(mergedQ3);
+      setQ3Times(mergedQ3.times);
       setFinalGridOrder(officialGrid);
       setQualiStage('FINISHED');
       setCheckeredFlag(false);
@@ -872,29 +899,39 @@ export default function RaceWeekendModal({
     const allIds = carsRef.current.map((c) => c.driverId);
     const stage = qualiStageRef.current;
 
-    let resQ1 = { ...q1TimesRef.current };
+    let resQ1 = { times: { ...q1TimesRef.current }, tires: { ...q1TiresRef.current } };
     let elim1 = [...eliminatedQ1Ref.current];
     if (stage === 'Q1') {
-      resQ1 = fillMissingTimes(allIds, collectStageTimesFromCars(resQ1), true);
-      const sorted20 = sortDriversByTimes(allIds, resQ1, fallbackOrder);
+      resQ1 = fillMissingTimes(
+        allIds,
+        collectStageTimesFromCars(resQ1.times, resQ1.tires),
+        true
+      );
+      const sorted20 = sortDriversByTimes(allIds, resQ1.times, fallbackOrder);
       elim1 = sorted20.slice(15, 20);
     }
 
     const q2Pool = allIds.filter((id) => !elim1.includes(id));
-    let resQ2 = { ...q2TimesRef.current };
+    let resQ2 = { times: { ...q2TimesRef.current }, tires: { ...q2TiresRef.current } };
     let elim2 = [...eliminatedQ2Ref.current];
     if (stage === 'Q1' || stage === 'Q2') {
-      const liveQ2 = stage === 'Q2' ? collectStageTimesFromCars(resQ2) : {};
-      resQ2 = fillMissingTimes(q2Pool, { ...resQ2, ...liveQ2 }, true);
-      const sorted15 = sortDriversByTimes(q2Pool, resQ2, fallbackOrder);
+      const liveQ2 =
+        stage === 'Q2'
+          ? collectStageTimesFromCars(resQ2.times, resQ2.tires)
+          : resQ2;
+      resQ2 = fillMissingTimes(q2Pool, liveQ2, true);
+      const sorted15 = sortDriversByTimes(q2Pool, resQ2.times, fallbackOrder);
       elim2 = sorted15.slice(10, 15);
     }
 
     const q3Pool = allIds.filter((id) => !elim1.includes(id) && !elim2.includes(id));
-    let resQ3 = { ...q3TimesRef.current };
-    const liveQ3 = stage === 'Q3' ? collectStageTimesFromCars(resQ3) : {};
-    resQ3 = fillMissingTimes(q3Pool, { ...resQ3, ...liveQ3 }, true);
-    const sorted10 = sortDriversByTimes(q3Pool, resQ3, fallbackOrder);
+    let resQ3 = { times: { ...q3TimesRef.current }, tires: { ...q3TiresRef.current } };
+    const liveQ3 =
+      stage === 'Q3'
+        ? collectStageTimesFromCars(resQ3.times, resQ3.tires)
+        : resQ3;
+    resQ3 = fillMissingTimes(q3Pool, liveQ3, true);
+    const sorted10 = sortDriversByTimes(q3Pool, resQ3.times, fallbackOrder);
 
     const officialGrid =
       stage === 'FINISHED' && finalGridOrderRef.current.length === allIds.length
@@ -903,26 +940,29 @@ export default function RaceWeekendModal({
 
     const finalTimes: Record<string, number> = {};
     elim1.forEach((id) => {
-      if (resQ1[id]) finalTimes[id] = resQ1[id];
+      if (resQ1.times[id]) finalTimes[id] = resQ1.times[id];
     });
     elim2.forEach((id) => {
-      if (resQ2[id]) finalTimes[id] = resQ2[id];
+      if (resQ2.times[id]) finalTimes[id] = resQ2.times[id];
     });
     sorted10.forEach((id) => {
-      if (resQ3[id]) finalTimes[id] = resQ3[id];
+      if (resQ3.times[id]) finalTimes[id] = resQ3.times[id];
     });
 
-    q1TimesRef.current = resQ1;
-    q2TimesRef.current = resQ2;
-    q3TimesRef.current = resQ3;
+    q1TimesRef.current = resQ1.times;
+    q2TimesRef.current = resQ2.times;
+    q3TimesRef.current = resQ3.times;
+    q1TiresRef.current = resQ1.tires;
+    q2TiresRef.current = resQ2.tires;
+    q3TiresRef.current = resQ3.tires;
     eliminatedQ1Ref.current = elim1;
     eliminatedQ2Ref.current = elim2;
     finalGridOrderRef.current = officialGrid;
     qualiStageRef.current = 'FINISHED';
 
-    setQ1Times(resQ1);
-    setQ2Times(resQ2);
-    setQ3Times(resQ3);
+    setQ1Times(resQ1.times);
+    setQ2Times(resQ2.times);
+    setQ3Times(resQ3.times);
     setEliminatedQ1(elim1);
     setEliminatedQ2(elim2);
     setFinalGridOrder(officialGrid);
@@ -931,9 +971,16 @@ export default function RaceWeekendModal({
     setRaceSpeed(0);
 
     const poleDriverId = sorted10[0] ?? null;
-    const qualiTires: Record<string, TireCompound> = {};
+    const qualiTires: Record<string, TireCompound> = {
+      ...(weekendRef.current.qualifyingTireByDriver ?? {}),
+    };
     carsRef.current.forEach((c) => {
-      qualiTires[c.driverId] = c.compound;
+      const comp = elim1.includes(c.driverId)
+        ? resQ1.tires[c.driverId]
+        : elim2.includes(c.driverId)
+          ? resQ2.tires[c.driverId] ?? resQ1.tires[c.driverId]
+          : resQ3.tires[c.driverId] ?? resQ2.tires[c.driverId] ?? resQ1.tires[c.driverId];
+      qualiTires[c.driverId] = comp ?? qualiTires[c.driverId] ?? c.qualifyingBestCompound ?? c.compound;
     });
 
     const updatedWeekend: RaceWeekendSetupState = {
@@ -1006,7 +1053,7 @@ export default function RaceWeekendModal({
         ...c,
         compound: c.nextCompound,
         tireWear: 100,
-        tireTemp: 74,
+        tireTemp: tyreWarmupBan ? 58 : 74,
         inPitLane: true,
         pitPhase: 'EXITING',
         pitRequested: false,
@@ -1026,6 +1073,7 @@ export default function RaceWeekendModal({
       ...c,
       compound: c.nextCompound,
       tireWear: 100,
+      tireTemp: tyreWarmupBan ? 58 : 74,
       inPitLane: true,
       pitPhase: 'STOPPED',
       pitRequested: false,
@@ -1112,12 +1160,14 @@ export default function RaceWeekendModal({
     const initialCars = createInitialRaceCars(career, weekendForRace, rawDefaultComp1);
     const p1Init = initialCars.find((c) => c.isPlayer && c.playerSlot === 1);
     const p2Init = initialCars.find((c) => c.isPlayer && c.playerSlot === 2);
+    const allowTop10TireLock =
+      tierRegs.gridFormat === 'CLASSIC_QUALI' && tierRegs.tireRule === 'TOP10_QUALI_TIRE';
     const defaultComp1 =
-      tierRegs.tireRule === 'TOP10_QUALI_TIRE' && isDryStart && p1Init?.qualifyingStartLockedCompound
+      allowTop10TireLock && isDryStart && p1Init?.qualifyingStartLockedCompound
         ? p1Init.qualifyingStartLockedCompound
         : rawDefaultComp1;
     const defaultComp2 =
-      tierRegs.tireRule === 'TOP10_QUALI_TIRE' && isDryStart && p2Init?.qualifyingStartLockedCompound
+      allowTop10TireLock && isDryStart && p2Init?.qualifyingStartLockedCompound
         ? p2Init.qualifyingStartLockedCompound
         : rawDefaultComp2;
 
@@ -1170,12 +1220,20 @@ export default function RaceWeekendModal({
   };
 
   const confirmPreRaceStrategy = () => {
+    racePitSetsCountedRef.current = { 1: 0, 2: 0 };
+    const allowTop10Lock =
+      tierRegs.gridFormat === 'CLASSIC_QUALI' && tierRegs.tireRule === 'TOP10_QUALI_TIRE';
     carsRef.current = carsRef.current.map((c) => {
       if (!c.isPlayer || !c.playerSlot) return c;
-      const strat = c.playerSlot === 1 ? preRaceStrat1 : preRaceStrat2;
-      const lockedComp = c.qualifyingStartLockedCompound;
+      const slotKey: 1 | 2 = c.playerSlot === 2 ? 2 : 1;
+      const strat = slotKey === 1 ? preRaceStrat1 : preRaceStrat2;
+      const lockedComp = allowTop10Lock ? c.qualifyingStartLockedCompound : undefined;
       const finalComp = lockedComp ?? strat.compound;
-      const clampedFuel = Math.min(maxFuelLaps, Math.max(1, strat.fuelLaps));
+      qualiSetsUsedRef.current[slotKey][finalComp] =
+        (qualiSetsUsedRef.current[slotKey][finalComp] ?? 0) + 1;
+      const clampedFuel = !refuelingAllowed
+        ? maxFuelLaps
+        : Math.min(maxFuelLaps, Math.max(1, strat.fuelLaps));
       return {
         ...c,
         compound: finalComp,
@@ -1200,6 +1258,20 @@ export default function RaceWeekendModal({
     const timerScale = baseRealLap / BASE_LAP_SECONDS;
 
     if (phaseRef.current === 'RACE_3D') {
+      for (const car of snap.sortedCars) {
+        if (!car.isPlayer || !car.playerSlot) continue;
+        const slotKey: 1 | 2 = car.playerSlot === 2 ? 2 : 1;
+        const hist = car.pitCompoundsHistory ?? [];
+        const already = racePitSetsCountedRef.current[slotKey];
+        if (hist.length > already) {
+          for (let idx = already; idx < hist.length; idx++) {
+            const fitted = hist[idx];
+            qualiSetsUsedRef.current[slotKey][fitted] =
+              (qualiSetsUsedRef.current[slotKey][fitted] ?? 0) + 1;
+          }
+          racePitSetsCountedRef.current[slotKey] = hist.length;
+        }
+      }
       setCurrentWeather(snap.activeWeather);
       setSafetyCarType(snap.scType ?? 'NONE');
       setSafetyCarLaps(snap.scLapsRemaining);
@@ -1236,17 +1308,20 @@ export default function RaceWeekendModal({
         setSessionElapsedSec(elapsed);
 
         if (stage === 'Q1') {
-          const updated = collectStageTimesFromCars(q1TimesRef.current);
-          q1TimesRef.current = updated;
-          setQ1Times(updated);
+          const updated = collectStageTimesFromCars(q1TimesRef.current, q1TiresRef.current);
+          q1TimesRef.current = updated.times;
+          q1TiresRef.current = updated.tires;
+          setQ1Times(updated.times);
         } else if (stage === 'Q2') {
-          const updated = collectStageTimesFromCars(q2TimesRef.current);
-          q2TimesRef.current = updated;
-          setQ2Times(updated);
+          const updated = collectStageTimesFromCars(q2TimesRef.current, q2TiresRef.current);
+          q2TimesRef.current = updated.times;
+          q2TiresRef.current = updated.tires;
+          setQ2Times(updated.times);
         } else if (stage === 'Q3') {
-          const updated = collectStageTimesFromCars(q3TimesRef.current);
-          q3TimesRef.current = updated;
-          setQ3Times(updated);
+          const updated = collectStageTimesFromCars(q3TimesRef.current, q3TiresRef.current);
+          q3TimesRef.current = updated.times;
+          q3TiresRef.current = updated.tires;
+          setQ3Times(updated.times);
         }
 
         if (elapsed >= duration) {
@@ -1297,11 +1372,7 @@ export default function RaceWeekendModal({
   // PHASE 4: PODIUM & DEBRIEF
   // ==============================================================
   if (phase === 'PODIUM') {
-    const raceHadRain =
-      Boolean(simCtxRef.current.raceHadRain) ||
-      weekend.forecast.some(
-        (w) => w === WeatherCondition.LIGHT_RAIN || w === WeatherCondition.HEAVY_RAIN
-      );
+    const raceHadRain = Boolean(simCtxRef.current.raceHadRain);
     const poleId = weekend.poleDriverId ?? (tierRegs.gridFormat === 'CLASSIC_QUALI' ? weekend.gridOrder[0] : null);
     const podiumCalc = calculateRacePointsBreakdown(
       finalResults,
@@ -2547,7 +2618,21 @@ export default function RaceWeekendModal({
                     ).map((tc) => (
                       <button
                         key={tc}
-                        onClick={() => setQualiCompound(tc)}
+                        onClick={() => {
+                          setQualiCompound(tc);
+                          carsRef.current = carsRef.current.map((c) =>
+                            c.isPlayer && !c.eliminatedInStage
+                              ? {
+                                  ...c,
+                                  nextCompound: tc,
+                                  ...(c.inPitLane && c.pitPhase === 'STOPPED'
+                                    ? { compound: tc, tireWear: 100 }
+                                    : {}),
+                                }
+                              : c
+                          );
+                          setHudTick((t) => (t + 1) % 10000);
+                        }}
                         title={`Mescola partenza: ${compoundLabel(tc)}`}
                         className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer flex items-center gap-1 ${
                           qualiCompound === tc
@@ -3412,7 +3497,10 @@ export default function RaceWeekendModal({
               knowledgePct: number
             ) => {
               const gridPos = car?.position ?? (slot === 1 ? 10 : 12);
-              const fuelDelta = (strat.fuelLaps - 18) * 0.0225;
+              const effectiveFuelLaps = !refuelingAllowed
+                ? maxFuelLaps
+                : Math.min(strat.fuelLaps, maxFuelLaps);
+              const fuelDelta = (effectiveFuelLaps - 18) * 0.0225;
               const isRainStart =
                 startWeather === WeatherCondition.LIGHT_RAIN ||
                 startWeather === WeatherCondition.HEAVY_RAIN;
@@ -3547,7 +3635,7 @@ export default function RaceWeekendModal({
                         Carburante · Max {maxFuelLaps}g
                       </span>
                       <div className="flex items-center gap-1.5 font-mono-tabular text-[9px]">
-                        <span className="font-bold text-white">{Math.min(strat.fuelLaps, maxFuelLaps)}g</span>
+                        <span className="font-bold text-white">{effectiveFuelLaps}g</span>
                         <span
                           className={`px-1 py-0 rounded font-bold ${
                             fuelDelta < -0.05
@@ -3565,41 +3653,50 @@ export default function RaceWeekendModal({
                       min={Math.min(4, maxFuelLaps)}
                       max={maxFuelLaps}
                       step={1}
-                      value={Math.min(strat.fuelLaps, maxFuelLaps)}
-                      onChange={(e) =>
+                      disabled={!refuelingAllowed}
+                      value={effectiveFuelLaps}
+                      onChange={(e) => {
+                        if (!refuelingAllowed) return;
                         setStrat((prev) => ({
                           ...prev,
                           fuelLaps: Math.min(maxFuelLaps, Number(e.target.value)),
-                        }))
-                      }
-                      className="w-full accent-amber-400 h-1.5 cursor-pointer"
+                        }));
+                      }}
+                      className="w-full accent-amber-400 h-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
                     />
 
                     <div className="flex items-center justify-between gap-1">
                       <div className="flex items-center gap-1">
-                        {quickFuelOptions.map((val) => (
-                          <button
-                            key={val}
-                            type="button"
-                            onClick={() => setStrat((prev) => ({ ...prev, fuelLaps: val }))}
-                            className={`px-1.5 py-0.5 rounded text-[8.5px] font-mono-tabular font-bold border cursor-pointer ${
-                              Math.min(strat.fuelLaps, maxFuelLaps) === val
-                                ? 'bg-amber-500 border-amber-300 text-zinc-950'
-                                : 'bg-zinc-950 border-white/10 text-zinc-300 hover:bg-zinc-800'
-                            }`}
-                          >
-                            {val}g
-                          </button>
-                        ))}
+                        {quickFuelOptions.map((val) => {
+                          const lockedFuelBtn = !refuelingAllowed && val !== maxFuelLaps;
+                          return (
+                            <button
+                              key={val}
+                              type="button"
+                              disabled={lockedFuelBtn}
+                              onClick={() => {
+                                if (!refuelingAllowed) return;
+                                setStrat((prev) => ({ ...prev, fuelLaps: val }));
+                              }}
+                              className={`px-1.5 py-0.5 rounded text-[8.5px] font-mono-tabular font-bold border ${
+                                lockedFuelBtn
+                                  ? 'opacity-35 cursor-not-allowed bg-zinc-950 border-white/5 text-zinc-600'
+                                  : effectiveFuelLaps === val
+                                    ? 'bg-amber-500 border-amber-300 text-zinc-950 cursor-pointer'
+                                    : 'bg-zinc-950 border-white/10 text-zinc-300 hover:bg-zinc-800 cursor-pointer'
+                              }`}
+                            >
+                              {val}g
+                            </button>
+                          );
+                        })}
                       </div>
                       <span className="text-[8px] text-zinc-400 truncate">
                         {tierRegs.fuelRule === 'TANK_50'
                           ? 'GMA 50% · Box ON'
                           : tierRegs.fuelRule === 'TANK_80'
                             ? 'GMA 80% · Box ON'
-                            : strat.fuelLaps < circuit.laps
-                              ? '⚠️ No riforn.'
-                              : `Vietato · 100%`}
+                            : 'Vietato · 100% Bloccato'}
                       </span>
                     </div>
                   </div>

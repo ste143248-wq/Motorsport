@@ -467,6 +467,9 @@ export interface RaceCarTelemetry {
   penaltySec?: number;
   penaltyReason?: string | null;
   qualifyingStartLockedCompound?: TireCompound | null;
+  launchReactionDelaySec?: number;
+  qualifyingBestCompound?: TireCompound;
+  pitCompoundsHistory?: TireCompound[];
 }
 
 export interface ChassisProfile {
