@@ -538,8 +538,10 @@ export default function TrackPitEditorModal({
   const [edgesData, setEdgesData] = useState<TrackEdgesData>(
     () => loadAllTrackEdges()[initialTrackKey] ?? {}
   );
+  const [editorMode, setEditorMode] = useState<'pit' | EdgeChannel>('pit');
   const [edgeChannel, setEdgeChannel] = useState<EdgeChannel>('left');
   const [isFreehandEdgeMode, setIsFreehandEdgeMode] = useState(false);
+  const [isMap2DMode, setIsMap2DMode] = useState(false);
   const [drawPhase, setDrawPhase] = useState<PitPointPhase>('entry');
   const [isDrawMode, setIsDrawMode] = useState(false);
   const [panelOpen, setPanelOpen] = useState(true);
@@ -594,8 +596,11 @@ export default function TrackPitEditorModal({
   });
 
   const edgesDataRef = useRef<TrackEdgesData>(edgesData);
+  const editorModeRef = useRef<'pit' | EdgeChannel>(editorMode);
   const edgeChannelRef = useRef<EdgeChannel>(edgeChannel);
   const isFreehandEdgeModeRef = useRef<boolean>(isFreehandEdgeMode);
+  const isMap2DModeRef = useRef<boolean>(isMap2DMode);
+  const applyMap2DModeFnRef = useRef<((enabled: boolean) => void) | null>(null);
 
   configRef.current = config;
   customPointsRef.current = customPoints;
@@ -603,8 +608,10 @@ export default function TrackPitEditorModal({
   isDrawModeRef.current = isDrawMode;
   isTestingRef.current = isTestingPit;
   edgesDataRef.current = edgesData;
+  editorModeRef.current = editorMode;
   edgeChannelRef.current = edgeChannel;
   isFreehandEdgeModeRef.current = isFreehandEdgeMode;
+  isMap2DModeRef.current = isMap2DMode;
 
   const handleSelectTrack = useCallback(
     (nextKey: GlbTrackKey) => {
@@ -629,7 +636,30 @@ export default function TrackPitEditorModal({
     setSaveFeedback(false);
   }, []);
 
+  const handleToggleMap2D = useCallback(() => {
+    setIsMap2DMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsFreehandEdgeMode(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSelectEditorMode = useCallback((mode: 'pit' | EdgeChannel) => {
+    setEditorMode(mode);
+    setIsTestingPit(false);
+    testAnimRef.current = { phase: 'ENTRY', t: 0 };
+    if (mode === 'pit') {
+      setIsFreehandEdgeMode(false);
+    } else {
+      setIsDrawMode(false);
+      setEdgeChannel(mode);
+    }
+  }, []);
+
   const handleToggleDrawMode = useCallback(() => {
+    setEditorMode('pit');
     setIsDrawMode((prev) => {
       const next = !prev;
       if (next) {
@@ -648,6 +678,7 @@ export default function TrackPitEditorModal({
         setIsDrawMode(false);
         setIsTestingPit(false);
         testAnimRef.current = { phase: 'ENTRY', t: 0 };
+        setEditorMode((cur) => (cur === 'pit' ? edgeChannelRef.current : cur));
       }
       return next;
     });
@@ -782,25 +813,32 @@ export default function TrackPitEditorModal({
     });
   }, []);
 
-  // Lock OrbitControls completely in Freehand Edge mode; keep 2-finger pan/zoom in pit tap mode
+  // Switch camera, lighting & fog seamlessly when toggling 2D orthographic map view
+  useEffect(() => {
+    applyMap2DModeFnRef.current?.(isMap2DMode);
+  }, [isMap2DMode]);
+
+  // Lock OrbitControls in 2D Map mode or Freehand Edge mode; keep 2-finger pan/zoom in 3D pit tap mode
   useEffect(() => {
     const controls = controlsRef.current;
+    const lockControls = isFreehandEdgeMode || isMap2DMode;
     if (controls) {
-      controls.enabled = !isFreehandEdgeMode;
-      controls.enableRotate = !isDrawMode && !isFreehandEdgeMode;
-      controls.enableZoom = !isFreehandEdgeMode;
-      controls.enablePan = !isFreehandEdgeMode;
-      controls.touches.ONE = isDrawMode || isFreehandEdgeMode ? null : THREE.TOUCH.ROTATE;
-      controls.touches.TWO = isFreehandEdgeMode ? null : THREE.TOUCH.DOLLY_PAN;
-      controls.mouseButtons.LEFT = isDrawMode || isFreehandEdgeMode ? null : THREE.MOUSE.ROTATE;
+      controls.enabled = !lockControls;
+      controls.enableRotate = !isDrawMode && !lockControls;
+      controls.enableZoom = !lockControls;
+      controls.enablePan = !lockControls;
+      controls.touches.ONE = isDrawMode || lockControls ? null : THREE.TOUCH.ROTATE;
+      controls.touches.TWO = lockControls ? null : THREE.TOUCH.DOLLY_PAN;
+      controls.mouseButtons.LEFT = isDrawMode || lockControls ? null : THREE.MOUSE.ROTATE;
       controls.mouseButtons.MIDDLE = THREE.MOUSE.DOLLY;
       controls.mouseButtons.RIGHT = THREE.MOUSE.PAN;
     }
     if (rendererDomRef.current) {
-      rendererDomRef.current.style.cursor = isDrawMode || isFreehandEdgeMode ? 'crosshair' : 'grab';
-      rendererDomRef.current.style.touchAction = isFreehandEdgeMode ? 'none' : '';
+      const drawingCursor = isDrawMode || isFreehandEdgeMode || (isMap2DMode && editorMode !== 'pit');
+      rendererDomRef.current.style.cursor = drawingCursor ? 'crosshair' : 'grab';
+      rendererDomRef.current.style.touchAction = lockControls ? 'none' : '';
     }
-  }, [isDrawMode, isFreehandEdgeMode]);
+  }, [isDrawMode, isFreehandEdgeMode, isMap2DMode, editorMode]);
 
   // Live rebuild 3D overlays whenever sliders, pit points, or track edges change
   useEffect(() => {
@@ -848,7 +886,8 @@ export default function TrackPitEditorModal({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#202733');
-    scene.fog = new THREE.FogExp2('#202733', 0.00032);
+    const baseFog = new THREE.FogExp2('#202733', 0.00032);
+    scene.fog = baseFog;
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -864,15 +903,48 @@ export default function TrackPitEditorModal({
     const camera = new THREE.PerspectiveCamera(48, width / height, 0.5, 4500);
     camera.position.set(0, 70, 90);
 
+    // True top-down 90° orthographic camera for Google Maps / S Pen tracing
+    let orthoViewHalfH = 55;
+    const orthoCenter = new THREE.Vector3(0, 0, 0);
+    const orthoCamera = new THREE.OrthographicCamera(
+      -orthoViewHalfH * (width / height),
+      orthoViewHalfH * (width / height),
+      orthoViewHalfH,
+      -orthoViewHalfH,
+      0.5,
+      4500
+    );
+    orthoCamera.up.set(0, 0, -1);
+
+    const updateOrthoFrustum = (wOverride?: number, hOverride?: number) => {
+      const cw = wOverride ?? (renderer.domElement.clientWidth || width);
+      const ch = hOverride ?? (renderer.domElement.clientHeight || height);
+      const aspect = Math.max(0.25, cw / Math.max(1, ch));
+      orthoCamera.left = -orthoViewHalfH * aspect;
+      orthoCamera.right = orthoViewHalfH * aspect;
+      orthoCamera.top = orthoViewHalfH;
+      orthoCamera.bottom = -orthoViewHalfH;
+      orthoCamera.updateProjectionMatrix();
+    };
+
+    const syncOrthoCamera = (wOverride?: number, hOverride?: number) => {
+      orthoCamera.position.set(orthoCenter.x, orthoCenter.y + 450, orthoCenter.z);
+      orthoCamera.up.set(0, 0, -1);
+      orthoCamera.lookAt(orthoCenter.x, orthoCenter.y, orthoCenter.z);
+      updateOrthoFrustum(wOverride, hOverride);
+    };
+
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
-    controls.enableRotate = !isDrawModeRef.current;
-    controls.enableZoom = true;
-    controls.enablePan = true;
-    controls.touches.ONE = isDrawModeRef.current ? null : THREE.TOUCH.ROTATE;
-    controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
-    controls.mouseButtons.LEFT = isDrawModeRef.current ? null : THREE.MOUSE.ROTATE;
+    const initLocked = isFreehandEdgeModeRef.current || isMap2DModeRef.current;
+    controls.enabled = !initLocked;
+    controls.enableRotate = !isDrawModeRef.current && !initLocked;
+    controls.enableZoom = !initLocked;
+    controls.enablePan = !initLocked;
+    controls.touches.ONE = isDrawModeRef.current || initLocked ? null : THREE.TOUCH.ROTATE;
+    controls.touches.TWO = initLocked ? null : THREE.TOUCH.DOLLY_PAN;
+    controls.mouseButtons.LEFT = isDrawModeRef.current || initLocked ? null : THREE.MOUSE.ROTATE;
     controls.mouseButtons.MIDDLE = THREE.MOUSE.DOLLY;
     controls.mouseButtons.RIGHT = THREE.MOUSE.PAN;
     controls.minDistance = 6;
@@ -881,7 +953,11 @@ export default function TrackPitEditorModal({
     controls.screenSpacePanning = true;
     controlsRef.current = controls;
     rendererDomRef.current = renderer.domElement;
-    renderer.domElement.style.cursor = isDrawModeRef.current ? 'crosshair' : 'grab';
+    renderer.domElement.style.cursor =
+      isDrawModeRef.current || isFreehandEdgeModeRef.current || (isMap2DModeRef.current && editorModeRef.current !== 'pit')
+        ? 'crosshair'
+        : 'grab';
+    renderer.domElement.style.touchAction = initLocked ? 'none' : '';
 
     let camTransitionActive = false;
     const cancelCamTransition = () => {
@@ -966,7 +1042,17 @@ export default function TrackPitEditorModal({
       return false;
     };
 
-    const freehandStrokeActive = { active: false, pointerId: -1, lastPt: new THREE.Vector3(), count: 0 };
+    const freehandStrokeActive = {
+      active: false,
+      pointerId: -1,
+      pointerType: 'mouse',
+      startedAt: 0,
+      lastPt: new THREE.Vector3(),
+      count: 0,
+    };
+    const mapTouchPointers = new Map<number, { x: number; y: number }>();
+    let mapPinchState: { prevMidX: number; prevMidY: number; prevDist: number } | null = null;
+    let mapMousePan: { pointerId: number; lastX: number; lastY: number } | null = null;
 
     const raycastAsphaltPoint = (clientX: number, clientY: number): THREE.Vector3 | null => {
       if (!activeGlb) return null;
@@ -974,7 +1060,7 @@ export default function TrackPitEditorModal({
       if (rect.width <= 0 || rect.height <= 0) return null;
       pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointerNdc, camera);
+      raycaster.setFromCamera(pointerNdc, isMap2DModeRef.current ? orthoCamera : camera);
       const preferredTargets: THREE.Object3D[] = [];
       for (let i = 0; i < activeGlb.pitMeshes.length; i++) preferredTargets.push(activeGlb.pitMeshes[i]);
       for (let i = 0; i < activeGlb.roadMeshes.length; i++) preferredTargets.push(activeGlb.roadMeshes[i]);
@@ -1032,7 +1118,147 @@ export default function TrackPitEditorModal({
       }
     };
 
+    const rollbackFreehandStroke = () => {
+      if (!freehandStrokeActive.active) return;
+      const dropCount = freehandStrokeActive.count;
+      freehandStrokeActive.active = false;
+      freehandStrokeActive.pointerId = -1;
+      freehandStrokeActive.count = 0;
+      if (dropCount > 0) {
+        const ch = edgeChannelRef.current;
+        setEdgesData((prev) => {
+          const ptsKey =
+            ch === 'left' ? 'leftEdgePoints' : ch === 'right' ? 'rightEdgePoints' : 'curbLimitPoints';
+          const current = prev[ptsKey] ?? [];
+          const trimmed = current.slice(0, Math.max(0, current.length - dropCount));
+          return {
+            ...prev,
+            [ptsKey]: trimmed.length > 0 ? trimmed : undefined,
+          };
+        });
+      }
+    };
+
+    const getMap2DMetersPerPx = (): number => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      return (orthoCamera.top - orthoCamera.bottom) / Math.max(1, rect.height);
+    };
+
+    const startPinchFromMapPointers = () => {
+      const pts = Array.from(mapTouchPointers.values());
+      if (pts.length < 2) {
+        mapPinchState = null;
+        return;
+      }
+      mapPinchState = {
+        prevMidX: (pts[0].x + pts[1].x) * 0.5,
+        prevMidY: (pts[0].y + pts[1].y) * 0.5,
+        prevDist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
+      };
+    };
+
     const onPointerDown = (e: PointerEvent) => {
+      // Google Maps style 2D Top-Down Mode: 2 fingers pan/zoom; 1 touch or S Pen draws directly!
+      if (isMap2DModeRef.current) {
+        e.preventDefault();
+        const isEdgeChannel = editorModeRef.current !== 'pit';
+
+        if (e.pointerType === 'pen') {
+          if (!activeGlb) return;
+          if (isEdgeChannel) {
+            const hp = raycastAsphaltPoint(e.clientX, e.clientY);
+            if (!hp) return;
+            freehandStrokeActive.active = true;
+            freehandStrokeActive.pointerId = e.pointerId;
+            freehandStrokeActive.pointerType = 'pen';
+            freehandStrokeActive.startedAt = performance.now();
+            freehandStrokeActive.count = 0;
+            try {
+              renderer.domElement.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+            appendEdgeSample(hp);
+          } else if (isDrawModeRef.current) {
+            pointerDownPos = { x: e.clientX, y: e.clientY, active: true, id: e.pointerId };
+          }
+          return;
+        }
+
+        if (e.pointerType === 'touch') {
+          mapTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (mapTouchPointers.size >= 2) {
+            if (freehandStrokeActive.active && freehandStrokeActive.pointerType === 'touch') {
+              // Roll back accidental tiny dot started < 280ms before the 2nd finger landed
+              if (performance.now() - freehandStrokeActive.startedAt < 280 && freehandStrokeActive.count <= 3) {
+                rollbackFreehandStroke();
+              } else {
+                finishFreehandStroke();
+              }
+            }
+            mapMousePan = null;
+            pointerDownPos.active = false;
+            startPinchFromMapPointers();
+            return;
+          }
+          if (isEdgeChannel && activeGlb) {
+            const hp = raycastAsphaltPoint(e.clientX, e.clientY);
+            if (!hp) return;
+            freehandStrokeActive.active = true;
+            freehandStrokeActive.pointerId = e.pointerId;
+            freehandStrokeActive.pointerType = 'touch';
+            freehandStrokeActive.startedAt = performance.now();
+            freehandStrokeActive.count = 0;
+            try {
+              renderer.domElement.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+            appendEdgeSample(hp);
+            return;
+          }
+          if (isDrawModeRef.current) {
+            pointerDownPos = { x: e.clientX, y: e.clientY, active: true, id: e.pointerId };
+          } else {
+            mapMousePan = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
+          }
+          return;
+        }
+
+        // Mouse in 2D mode: right/middle button pans; left button draws (edge channel) or taps/pans (pit mode)
+        if (e.button === 1 || e.button === 2) {
+          mapMousePan = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
+          try {
+            renderer.domElement.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        if (e.button === 0) {
+          if (isEdgeChannel && activeGlb) {
+            const hp = raycastAsphaltPoint(e.clientX, e.clientY);
+            if (!hp) return;
+            freehandStrokeActive.active = true;
+            freehandStrokeActive.pointerId = e.pointerId;
+            freehandStrokeActive.pointerType = 'mouse';
+            freehandStrokeActive.startedAt = performance.now();
+            freehandStrokeActive.count = 0;
+            try {
+              renderer.domElement.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+            appendEdgeSample(hp);
+          } else if (isDrawModeRef.current) {
+            pointerDownPos = { x: e.clientX, y: e.clientY, active: true, id: e.pointerId };
+          } else {
+            mapMousePan = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
+          }
+        }
+        return;
+      }
+
       if (isFreehandEdgeModeRef.current && activeGlb) {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         e.preventDefault();
@@ -1040,6 +1266,8 @@ export default function TrackPitEditorModal({
         if (!hp) return;
         freehandStrokeActive.active = true;
         freehandStrokeActive.pointerId = e.pointerId;
+        freehandStrokeActive.pointerType = e.pointerType;
+        freehandStrokeActive.startedAt = performance.now();
         freehandStrokeActive.count = 0;
         try {
           renderer.domElement.setPointerCapture(e.pointerId);
@@ -1061,8 +1289,50 @@ export default function TrackPitEditorModal({
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (isMap2DModeRef.current) {
+        if (e.pointerType === 'touch' && mapTouchPointers.has(e.pointerId)) {
+          mapTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (mapTouchPointers.size >= 2) {
+            e.preventDefault();
+            const pts = Array.from(mapTouchPointers.values());
+            const midX = (pts[0].x + pts[1].x) * 0.5;
+            const midY = (pts[0].y + pts[1].y) * 0.5;
+            const curDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+            if (!mapPinchState) {
+              mapPinchState = { prevMidX: midX, prevMidY: midY, prevDist: curDist };
+              return;
+            }
+            const mpp = getMap2DMetersPerPx();
+            orthoCenter.x -= (midX - mapPinchState.prevMidX) * mpp;
+            orthoCenter.z -= (midY - mapPinchState.prevMidY) * mpp;
+            if (curDist > 8 && mapPinchState.prevDist > 8) {
+              orthoViewHalfH = THREE.MathUtils.clamp(
+                orthoViewHalfH * (mapPinchState.prevDist / curDist),
+                10,
+                650
+              );
+            }
+            syncOrthoCamera();
+            mapPinchState.prevMidX = midX;
+            mapPinchState.prevMidY = midY;
+            mapPinchState.prevDist = curDist;
+            return;
+          }
+        }
+        if (mapMousePan && mapMousePan.pointerId === e.pointerId) {
+          e.preventDefault();
+          const mpp = getMap2DMetersPerPx();
+          orthoCenter.x -= (e.clientX - mapMousePan.lastX) * mpp;
+          orthoCenter.z -= (e.clientY - mapMousePan.lastY) * mpp;
+          mapMousePan.lastX = e.clientX;
+          mapMousePan.lastY = e.clientY;
+          syncOrthoCamera();
+          return;
+        }
+      }
+
       if (!freehandStrokeActive.active || e.pointerId !== freehandStrokeActive.pointerId) return;
-      if (!isFreehandEdgeModeRef.current || !activeGlb) {
+      if ((!isFreehandEdgeModeRef.current && !(isMap2DModeRef.current && editorModeRef.current !== 'pit')) || !activeGlb) {
         finishFreehandStroke();
         return;
       }
@@ -1075,6 +1345,11 @@ export default function TrackPitEditorModal({
     };
 
     const onPointerCancel = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        mapTouchPointers.delete(e.pointerId);
+        if (mapTouchPointers.size < 2) mapPinchState = null;
+      }
+      if (mapMousePan?.pointerId === e.pointerId) mapMousePan = null;
       if (freehandStrokeActive.active && e.pointerId === freehandStrokeActive.pointerId) {
         finishFreehandStroke();
         return;
@@ -1085,6 +1360,11 @@ export default function TrackPitEditorModal({
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        mapTouchPointers.delete(e.pointerId);
+        if (mapTouchPointers.size < 2) mapPinchState = null;
+      }
+      if (mapMousePan?.pointerId === e.pointerId) mapMousePan = null;
       if (freehandStrokeActive.active && e.pointerId === freehandStrokeActive.pointerId) {
         finishFreehandStroke();
         return;
@@ -1113,10 +1393,35 @@ export default function TrackPitEditorModal({
       setSaveFeedback(false);
     };
 
+    const onWheel = (e: WheelEvent) => {
+      if (!isMap2DModeRef.current) return;
+      e.preventDefault();
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      const worldBeforeX = orthoCenter.x + ndcX * orthoCamera.right;
+      const worldBeforeZ = orthoCenter.z - ndcY * orthoCamera.top;
+
+      const zoomFactor = e.deltaY > 0 ? 1.14 : 0.875;
+      orthoViewHalfH = THREE.MathUtils.clamp(orthoViewHalfH * zoomFactor, 10, 650);
+      updateOrthoFrustum();
+
+      orthoCenter.x = worldBeforeX - ndcX * orthoCamera.right;
+      orthoCenter.z = worldBeforeZ + ndcY * orthoCamera.top;
+      syncOrthoCamera();
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      if (isMap2DModeRef.current) e.preventDefault();
+    };
+
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('pointercancel', onPointerCancel);
+    renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
+    renderer.domElement.addEventListener('contextmenu', onContextMenu);
 
     const rebuildOverlay = (snapCamera = false) => {
       clearOverlay();
@@ -1420,19 +1725,37 @@ export default function TrackPitEditorModal({
         });
         overlayDisposables.push(whiteLineMat);
 
-        const renderWhiteEdge = (edgePts: EdgePointTuple[] | undefined, closed: boolean) => {
-          if (!edgePts || edgePts.length < 2) return;
-          const samples = buildSmoothEdgeSamples(edgePts, closed, sampleGlbY, 0.5, 0.015);
-          const geo = buildEdgeRibbonGeometry(samples, closed, 0.18);
-          if (!geo) return;
-          overlayDisposables.push(geo);
-          const mesh = new THREE.Mesh(geo, whiteLineMat);
-          mesh.renderOrder = 14;
-          group.add(mesh);
+        const renderWhiteEdge = (
+          edgePts: EdgePointTuple[] | undefined,
+          strokeLengths: number[] | undefined,
+          closed: boolean
+        ) => {
+          if (!edgePts || edgePts.length === 0) return;
+          const strokes = closed ? [edgePts] : splitIntoStrokes(edgePts, strokeLengths);
+          for (const st of strokes) {
+            if (st.length === 1) {
+              const dotGeo = new THREE.SphereGeometry(0.28, 10, 10);
+              const dotMat = new THREE.MeshBasicMaterial({ color: 0xe6e8ec });
+              overlayDisposables.push(dotGeo, dotMat);
+              const dot = new THREE.Mesh(dotGeo, dotMat);
+              dot.position.set(st[0][0], sampleGlbY(st[0][0], st[0][1], st[0][2], st[0][1]) + 0.08, st[0][2]);
+              dot.renderOrder = 15;
+              group.add(dot);
+              continue;
+            }
+            if (st.length < 2) continue;
+            const samples = buildSmoothEdgeSamples(st, closed, sampleGlbY, 0.5, 0.015);
+            const geo = buildEdgeRibbonGeometry(samples, closed, 0.18);
+            if (!geo) continue;
+            overlayDisposables.push(geo);
+            const mesh = new THREE.Mesh(geo, whiteLineMat);
+            mesh.renderOrder = 14;
+            group.add(mesh);
+          }
         };
 
-        renderWhiteEdge(ed.leftEdgePoints, Boolean(ed.leftEdgeClosed));
-        renderWhiteEdge(ed.rightEdgePoints, Boolean(ed.rightEdgeClosed));
+        renderWhiteEdge(ed.leftEdgePoints, ed.leftStrokeLengths, Boolean(ed.leftEdgeClosed));
+        renderWhiteEdge(ed.rightEdgePoints, ed.rightStrokeLengths, Boolean(ed.rightEdgeClosed));
 
         if (ed.curbLimitPoints && ed.curbLimitPoints.length >= 2) {
           const curbTex = createCurbStripeTexture();
@@ -1472,11 +1795,66 @@ export default function TrackPitEditorModal({
         camera.position.copy(_desiredCamPos);
         controls.target.copy(_desiredTarget);
         controls.update();
+        orthoCenter.copy(currentLayoutCenter);
+        orthoViewHalfH = THREE.MathUtils.clamp(Math.max(45, currentLayoutSpanM * 0.72), 20, 420);
+        syncOrthoCamera();
         camTransitionActive = false;
       }
     };
 
+    const applyMap2DMode = (enabled: boolean) => {
+      mapTouchPointers.clear();
+      mapPinchState = null;
+      mapMousePan = null;
+      if (enabled) {
+        camTransitionActive = false;
+        orthoCenter.copy(controls.target);
+        orthoViewHalfH = THREE.MathUtils.clamp(
+          camera.position.distanceTo(controls.target) * 0.48,
+          22,
+          420
+        );
+        syncOrthoCamera();
+        // Uniform flat overhead illumination with no fog haze for clear 2D asphalt tracing
+        hemi.color.set('#ffffff');
+        hemi.groundColor.set('#cbd5e1');
+        hemi.intensity = 2.15;
+        sun.color.set('#ffffff');
+        sun.intensity = 0.65;
+        sun.position.set(0, 420, 0);
+        scene.fog = null;
+        controls.enabled = false;
+      } else {
+        hemi.color.set('#dbeafe');
+        hemi.groundColor.set('#334155');
+        hemi.intensity = 1.15;
+        sun.color.set('#fff7ed');
+        sun.intensity = 2.2;
+        sun.position.set(160, 220, 120);
+        scene.fog = baseFog;
+        controls.target.copy(orthoCenter);
+        const dist = THREE.MathUtils.clamp(orthoViewHalfH / 0.48, 30, 520);
+        camera.position.set(
+          orthoCenter.x,
+          orthoCenter.y + dist * 0.62,
+          orthoCenter.z + dist * 0.78
+        );
+        controls.enabled = !isFreehandEdgeModeRef.current;
+        controls.update();
+      }
+    };
+    applyMap2DModeFnRef.current = applyMap2DMode;
+    if (isMap2DModeRef.current) {
+      applyMap2DMode(true);
+    }
+
     const triggerSmoothCenter = () => {
+      if (isMap2DModeRef.current) {
+        orthoCenter.copy(currentLayoutCenter);
+        orthoViewHalfH = THREE.MathUtils.clamp(Math.max(45, currentLayoutSpanM * 0.72), 20, 420);
+        syncOrthoCamera();
+        return;
+      }
       const cfg = configRef.current;
       const dist = Math.max(46, currentLayoutSpanM * 0.88);
       const sideSign = -cfg.pitSide;
@@ -1576,21 +1954,22 @@ export default function TrackPitEditorModal({
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
-      if (camTransitionActive) {
-        const alpha = 1 - Math.exp(-6.5 * dt);
-        camera.position.lerp(_desiredCamPos, alpha);
-        controls.target.lerp(_desiredTarget, alpha);
-        if (
-          camera.position.distanceTo(_desiredCamPos) < 0.35 &&
-          controls.target.distanceTo(_desiredTarget) < 0.35
-        ) {
-          camera.position.copy(_desiredCamPos);
-          controls.target.copy(_desiredTarget);
-          camTransitionActive = false;
+      if (!isMap2DModeRef.current) {
+        if (camTransitionActive) {
+          const alpha = 1 - Math.exp(-6.5 * dt);
+          camera.position.lerp(_desiredCamPos, alpha);
+          controls.target.lerp(_desiredTarget, alpha);
+          if (
+            camera.position.distanceTo(_desiredCamPos) < 0.35 &&
+            controls.target.distanceTo(_desiredTarget) < 0.35
+          ) {
+            camera.position.copy(_desiredCamPos);
+            controls.target.copy(_desiredTarget);
+            camTransitionActive = false;
+          }
         }
+        controls.update();
       }
-
-      controls.update();
 
       // Animate test car looping smoothly along Green -> Yellow -> Stop at #5 -> Yellow -> Red
       if (isTestingRef.current && activeCurve && activeGlb) {
@@ -1688,7 +2067,7 @@ export default function TrackPitEditorModal({
         }
       }
 
-      renderer.render(scene, camera);
+      renderer.render(scene, isMap2DModeRef.current ? orthoCamera : camera);
 
       if (isSoftwareGl) afterDraw(tick);
       else frameId = requestAnimationFrame(tick);
@@ -1701,6 +2080,7 @@ export default function TrackPitEditorModal({
       const h = Math.max(120, entry.contentRect.height);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      updateOrthoFrustum(w, h);
       renderer.setSize(w, h);
     });
     ro.observe(container);
@@ -1716,12 +2096,15 @@ export default function TrackPitEditorModal({
       controls.removeEventListener('start', cancelCamTransition);
       controls.dispose();
       controlsRef.current = null;
+      applyMap2DModeFnRef.current = null;
       rendererDomRef.current = null;
       drawnPitDataRef.current = null;
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointercancel', onPointerCancel);
+      renderer.domElement.removeEventListener('wheel', onWheel);
+      renderer.domElement.removeEventListener('contextmenu', onContextMenu);
       renderer.domElement.removeEventListener('webglcontextlost', onLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onRestored);
       clearOverlay();
@@ -1775,6 +2158,18 @@ export default function TrackPitEditorModal({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleMap2D}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isMap2DMode
+                ? 'bg-sky-500 hover:bg-sky-400 border-sky-200 text-zinc-950'
+                : 'bg-zinc-900 hover:bg-zinc-800 border-white/15 text-zinc-100'
+            }`}
+          >
+            {isMap2DMode ? '🗺️ Mappa 2D ATTIVA' : '🗺️ Vista Mappa 2D'}
+          </button>
+
           <button
             onClick={handleSaveCurrent}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
@@ -1876,7 +2271,7 @@ export default function TrackPitEditorModal({
         </div>
       )}
 
-      {/* Bottom-Left Quick Camera Focus + Tap-to-Draw Controls + Compact Guide Legend */}
+      {/* Bottom-Left Quick Camera Focus + Contextual Controls (Corsia Box vs Limiti Tracciato) */}
       <div className="absolute bottom-4 left-4 right-4 z-20 flex flex-wrap items-center gap-2 pointer-events-none">
         <div className="flex flex-wrap items-center gap-2 pointer-events-auto">
           <button
@@ -1887,72 +2282,171 @@ export default function TrackPitEditorModal({
             Centra sui Box
           </button>
 
-          <button
-            onClick={handleToggleDrawMode}
-            disabled={isLoading || loadStatus.phase === 'FALLBACK'}
-            className={`px-3 py-2 rounded-lg border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-50 ${
-              isDrawMode
-                ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-300 text-white'
-                : 'bg-amber-500 hover:bg-amber-400 border-amber-300 text-zinc-950'
-            }`}
-          >
-            <Pencil className="w-3.5 h-3.5" />
-            {isDrawMode ? 'Disegno Attivo (Stop)' : 'Disegna con Tocco'}
-          </button>
+          {editorMode === 'pit' ? (
+            <>
+              <button
+                onClick={handleToggleDrawMode}
+                disabled={isLoading || loadStatus.phase === 'FALLBACK'}
+                className={`px-3 py-2 rounded-lg border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-50 ${
+                  isDrawMode
+                    ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-300 text-white'
+                    : 'bg-amber-500 hover:bg-amber-400 border-amber-300 text-zinc-950'
+                }`}
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                {isDrawMode ? 'Disegno Attivo (Stop)' : 'Disegna con Tocco'}
+              </button>
 
-          <button
-            onClick={handleUndoPoint}
-            disabled={customPoints.length === 0}
-            className="px-2.5 py-2 rounded-lg bg-zinc-950/92 hover:bg-zinc-900 border border-white/15 text-xs font-semibold text-zinc-200 hover:text-white flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-            Annulla Ultimo Punto
-          </button>
+              <button
+                onClick={handleUndoPoint}
+                disabled={customPoints.length === 0}
+                className="px-2.5 py-2 rounded-lg bg-zinc-950/92 hover:bg-zinc-900 border border-white/15 text-xs font-semibold text-zinc-200 hover:text-white flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                Annulla Ultimo Punto
+              </button>
 
-          <button
-            onClick={handleClearPoints}
-            disabled={customPoints.length === 0}
-            className="px-2.5 py-2 rounded-lg bg-zinc-950/92 hover:bg-zinc-900 border border-white/15 text-xs font-semibold text-rose-300 hover:text-rose-200 flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            Cancella Punti
-          </button>
+              <button
+                onClick={handleClearPoints}
+                disabled={customPoints.length === 0}
+                className="px-2.5 py-2 rounded-lg bg-zinc-950/92 hover:bg-zinc-900 border border-white/15 text-xs font-semibold text-rose-300 hover:text-rose-200 flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Cancella Punti
+              </button>
 
-          <span className="px-2.5 py-2 rounded-lg bg-zinc-950/88 border border-white/10 text-[11px] font-mono tabular-nums text-zinc-300 whitespace-nowrap">
-            Punti: {customPoints.length}
-            {phaseCounts.pit >= 2 ? ' ✓' : ''}
-          </span>
+              <span className="px-2.5 py-2 rounded-lg bg-zinc-950/88 border border-white/10 text-[11px] font-mono tabular-nums text-zinc-300 whitespace-nowrap">
+                Punti: {customPoints.length}
+                {phaseCounts.pit >= 2 ? ' ✓' : ''}
+              </span>
+            </>
+          ) : (
+            <>
+              {isMap2DMode ? (
+                <span className="px-3 py-2 rounded-lg bg-sky-600/90 border border-sky-300 text-xs font-bold text-white whitespace-nowrap">
+                  ✍️ S Pen / 1 Dito: Disegna · 2 Dita: Pan/Zoom
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleToggleFreehandEdgeMode}
+                  disabled={isLoading || loadStatus.phase === 'FALLBACK'}
+                  className={`px-3 py-2 rounded-lg border text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-50 ${
+                    isFreehandEdgeMode
+                      ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-300 text-white'
+                      : 'bg-sky-600 hover:bg-sky-500 border-sky-300 text-white'
+                  }`}
+                >
+                  {isFreehandEdgeMode
+                    ? '✏️ Disegno Libero ATTIVO (Sblocca Camera)'
+                    : '✏️ Disegno Libero (Blocca Camera)'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleUndoEdgeStroke}
+                disabled={
+                  (edgeChannel === 'left'
+                    ? edgesData.leftEdgePoints?.length ?? 0
+                    : edgeChannel === 'right'
+                      ? edgesData.rightEdgePoints?.length ?? 0
+                      : edgesData.curbLimitPoints?.length ?? 0) === 0
+                }
+                className="px-2.5 py-2 rounded-lg bg-zinc-950/92 hover:bg-zinc-900 border border-white/15 text-xs font-semibold text-zinc-200 hover:text-white whitespace-nowrap cursor-pointer disabled:opacity-40"
+              >
+                ↩️ Annulla Tratto
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleCloseEdgeLoop}
+                disabled={
+                  edgeChannel === 'curb' ||
+                  (edgeChannel === 'left'
+                    ? edgesData.leftEdgePoints?.length ?? 0
+                    : edgesData.rightEdgePoints?.length ?? 0) < 3
+                }
+                className={`px-2.5 py-2 rounded-lg border text-xs font-semibold whitespace-nowrap cursor-pointer disabled:opacity-40 ${
+                  (edgeChannel === 'left' && edgesData.leftEdgeClosed) ||
+                  (edgeChannel === 'right' && edgesData.rightEdgeClosed)
+                    ? 'bg-amber-500 border-amber-300 text-zinc-950'
+                    : 'bg-zinc-950/92 hover:bg-zinc-900 border-white/15 text-zinc-200'
+                }`}
+              >
+                🔄 Chiudi Anello
+              </button>
+
+              <button
+                type="button"
+                onClick={handleResetEdgeChannel}
+                disabled={
+                  (edgeChannel === 'left'
+                    ? edgesData.leftEdgePoints?.length ?? 0
+                    : edgeChannel === 'right'
+                      ? edgesData.rightEdgePoints?.length ?? 0
+                      : edgesData.curbLimitPoints?.length ?? 0) === 0
+                }
+                className="px-2.5 py-2 rounded-lg bg-zinc-950/92 hover:bg-rose-950/80 border border-rose-500/30 text-xs font-semibold text-rose-300 whitespace-nowrap cursor-pointer disabled:opacity-40"
+              >
+                🗑️ Reset Canale
+              </button>
+
+              <span className="px-2.5 py-2 rounded-lg bg-zinc-950/88 border border-white/10 text-[11px] font-mono tabular-nums text-zinc-300 whitespace-nowrap">
+                {edgeChannel === 'left'
+                  ? `Sx: ${edgesData.leftEdgePoints?.length ?? 0} pt · ${edgesData.leftStrokeLengths?.length ?? (edgesData.leftEdgePoints?.length ? 1 : 0)} tratti`
+                  : edgeChannel === 'right'
+                    ? `Dx: ${edgesData.rightEdgePoints?.length ?? 0} pt · ${edgesData.rightStrokeLengths?.length ?? (edgesData.rightEdgePoints?.length ? 1 : 0)} tratti`
+                    : `Cordolo: ${edgesData.curbLimitPoints?.length ?? 0} pt · ${edgesData.curbStrokeLengths?.length ?? (edgesData.curbLimitPoints?.length ? 1 : 0)} tratti`}
+              </span>
+            </>
+          )}
         </div>
 
         <div className="flex items-center gap-3 px-3 py-2 rounded-lg bg-zinc-950/88 border border-white/10 text-[11px] text-zinc-300 pointer-events-auto">
-          <span className="flex items-center gap-1.5 whitespace-nowrap">
-            <span className="w-2.5 h-1 rounded-xs bg-emerald-500" />
-            Ingresso
-          </span>
-          <span className="flex items-center gap-1.5 whitespace-nowrap">
-            <span className="w-2.5 h-1 rounded-xs bg-yellow-400" />
-            Corsia Box
-          </span>
-          <span className="flex items-center gap-1.5 whitespace-nowrap">
-            <span className="w-2.5 h-1 rounded-xs bg-red-500" />
-            Uscita
-          </span>
-          <span className="flex items-center gap-1.5 whitespace-nowrap">
-            <span className="w-2.5 h-2.5 rounded-xs bg-orange-500" />
-            Box #5 Giocatore
-          </span>
+          {editorMode === 'pit' ? (
+            <>
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <span className="w-2.5 h-1 rounded-xs bg-emerald-500" />
+                Ingresso
+              </span>
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <span className="w-2.5 h-1 rounded-xs bg-yellow-400" />
+                Corsia Box
+              </span>
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <span className="w-2.5 h-1 rounded-xs bg-red-500" />
+                Uscita
+              </span>
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <span className="w-2.5 h-2.5 rounded-xs bg-orange-500" />
+                Box #5 Giocatore
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <span className="w-2.5 h-1 rounded-xs bg-[#e6e8ec]" />
+                Linea Bianca (0.18 m)
+              </span>
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <span className="w-2.5 h-1 rounded-xs bg-red-500" />
+                Cordolo Esterno
+              </span>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Collapsible Compact Right Panel (ONLY the 5 essential controls) */}
+      {/* Collapsible Right Panel with Explicit Mode Selector (Corsia Box vs Limiti Tracciato) */}
       <aside
         className={`absolute top-16 right-4 z-20 transition-transform duration-200 ${
           panelOpen ? 'translate-x-0' : 'translate-x-[calc(100%+16px)]'
         }`}
       >
-        <div className="w-[290px] max-h-[calc(100vh-8.5rem)] overflow-y-auto bg-zinc-950/92 border border-white/15 rounded-xl p-4 space-y-4">
+        <div className="w-[300px] max-h-[calc(100vh-8.5rem)] overflow-y-auto bg-zinc-950/92 border border-white/15 rounded-xl p-4 space-y-4">
           <div className="flex items-center justify-between border-b border-white/10 pb-2">
-            <span className="text-xs font-semibold text-white">Parametri Corsia Box</span>
+            <span className="text-xs font-semibold text-white">Modalità Editor 3D</span>
             <button
               onClick={() => setPanelOpen(false)}
               title="Comprimi pannello"
@@ -1961,6 +2455,56 @@ export default function TrackPitEditorModal({
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
+
+          {/* Selettore Canale: Corsia Box vs Limiti Tracciato & Linee Bianche */}
+          <div className="grid grid-cols-1 gap-1.5">
+            {(
+              [
+                {
+                  id: 'pit' as const,
+                  label: '🔧 Corsia Box',
+                  meta: `${customPoints.length} pt`,
+                  activeClass: 'bg-amber-500 border-amber-300 text-zinc-950',
+                },
+                {
+                  id: 'left' as const,
+                  label: '⬜ Bordo Sinistro',
+                  meta: `${edgesData.leftEdgePoints?.length ?? 0} pt${edgesData.leftEdgeClosed ? ' · ↻' : ''}`,
+                  activeClass: 'bg-zinc-100 border-white text-zinc-950',
+                },
+                {
+                  id: 'right' as const,
+                  label: '⬜ Bordo Destro',
+                  meta: `${edgesData.rightEdgePoints?.length ?? 0} pt${edgesData.rightEdgeClosed ? ' · ↻' : ''}`,
+                  activeClass: 'bg-zinc-100 border-white text-zinc-950',
+                },
+                {
+                  id: 'curb' as const,
+                  label: '🟥⬜ Cordolo Esterno',
+                  meta: `${edgesData.curbLimitPoints?.length ?? 0} pt`,
+                  activeClass: 'bg-rose-600 border-rose-300 text-white',
+                },
+              ]
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSelectEditorMode(item.id)}
+                className={`w-full px-3 py-2 rounded-lg border text-xs font-bold flex items-center justify-between cursor-pointer transition-colors ${
+                  editorMode === item.id
+                    ? item.activeClass
+                    : 'bg-zinc-900 border-white/10 text-zinc-200 hover:bg-zinc-800'
+                }`}
+              >
+                <span>{item.label}</span>
+                <span className="font-mono tabular-nums text-[10px] opacity-85">{item.meta}</span>
+              </button>
+            ))}
+          </div>
+
+          {editorMode === 'pit' ? (
+            <div className="border-t border-white/10 pt-3 space-y-4">
+              <div className="text-[11px] font-semibold text-zinc-300">Parametri Corsia Box</div>
 
           {/* 1. Lato Box */}
           <div className="space-y-1.5">
@@ -2065,103 +2609,105 @@ export default function TrackPitEditorModal({
             />
           </div>
 
-          {/* Bordi Pista & Cordoli (Disegno Libero) */}
-          <div className="border-t border-white/15 pt-3 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-white">🛣️ Bordi Pista &amp; Cordoli</span>
-              <span className="text-[10px] font-mono tabular-nums text-zinc-400">
-                {(edgesData.leftEdgePoints?.length ?? 0) +
-                  (edgesData.rightEdgePoints?.length ?? 0) +
-                  (edgesData.curbLimitPoints?.length ?? 0)}{' '}
-                pt
-              </span>
             </div>
+          ) : (
+            <div className="border-t border-white/10 pt-3 space-y-3">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-white">
+                  {editorMode === 'left'
+                    ? '⬜ Bordo Sinistro'
+                    : editorMode === 'right'
+                      ? '⬜ Bordo Destro'
+                      : '🟥⬜ Cordolo Esterno'}
+                </span>
+                <span className="font-mono tabular-nums text-amber-300">
+                  {editorMode === 'left'
+                    ? `${edgesData.leftEdgePoints?.length ?? 0} pt · ${edgesData.leftStrokeLengths?.length ?? (edgesData.leftEdgePoints?.length ? 1 : 0)} tratti`
+                    : editorMode === 'right'
+                      ? `${edgesData.rightEdgePoints?.length ?? 0} pt · ${edgesData.rightStrokeLengths?.length ?? (edgesData.rightEdgePoints?.length ? 1 : 0)} tratti`
+                      : `${edgesData.curbLimitPoints?.length ?? 0} pt · ${edgesData.curbStrokeLengths?.length ?? (edgesData.curbLimitPoints?.length ? 1 : 0)} tratti`}
+                </span>
+              </div>
 
-            <div className="grid grid-cols-1 gap-1">
-              {(
-                [
-                  {
-                    id: 'left' as const,
-                    label: '⬜ Bordo Sinistro',
-                    count: edgesData.leftEdgePoints?.length ?? 0,
-                    closed: Boolean(edgesData.leftEdgeClosed),
-                  },
-                  {
-                    id: 'right' as const,
-                    label: '⬜ Bordo Destro',
-                    count: edgesData.rightEdgePoints?.length ?? 0,
-                    closed: Boolean(edgesData.rightEdgeClosed),
-                  },
-                  {
-                    id: 'curb' as const,
-                    label: '🟥⬜ Cordolo Esterno',
-                    count: edgesData.curbLimitPoints?.length ?? 0,
-                    closed: false,
-                  },
-                ]
-              ).map((item) => (
+              {isMap2DMode ? (
+                <div className="w-full py-2.5 px-3 rounded-lg border border-sky-300/60 bg-sky-600/25 text-xs font-bold text-sky-100 text-center">
+                  🗺️ Vista Mappa 2D (S Pen) Attiva
+                </div>
+              ) : (
                 <button
-                  key={item.id}
                   type="button"
-                  onClick={() => setEdgeChannel(item.id)}
-                  className={`w-full px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center justify-between cursor-pointer transition-colors ${
-                    edgeChannel === item.id
-                      ? 'bg-zinc-800 border-amber-400 text-white'
-                      : 'bg-zinc-900 border-white/10 text-zinc-300 hover:bg-zinc-800/80'
+                  disabled={isLoading || loadStatus.phase === 'FALLBACK'}
+                  onClick={handleToggleFreehandEdgeMode}
+                  className={`w-full py-2.5 px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
+                    isFreehandEdgeMode
+                      ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-300 text-white'
+                      : 'bg-sky-600 hover:bg-sky-500 border-sky-300 text-white'
                   }`}
                 >
-                  <span>{item.label}</span>
-                  <span className="font-mono tabular-nums text-[10px] text-amber-300">
-                    {item.count}
-                    {item.closed ? ' · ↻' : ''}
-                  </span>
+                  {isFreehandEdgeMode
+                    ? '✏️ Disegno Libero ATTIVO (Sblocca Camera)'
+                    : '✏️ Disegno Libero (Blocca Camera)'}
                 </button>
-              ))}
-            </div>
+              )}
 
-            <button
-              type="button"
-              disabled={isLoading || loadStatus.phase === 'FALLBACK'}
-              onClick={handleToggleFreehandEdgeMode}
-              className={`w-full py-2 px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
-                isFreehandEdgeMode
-                  ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-300 text-white'
-                  : 'bg-sky-600 hover:bg-sky-500 border-sky-300 text-white'
-              }`}
-            >
-              {isFreehandEdgeMode
-                ? '✏️ Disegno Libero ATTIVO (Sblocca Camera)'
-                : '✏️ Disegno Libero (Blocca Camera)'}
-            </button>
+              <p className="text-[11px] leading-snug text-zinc-400">
+                {isMap2DMode
+                  ? '1 tocco o S Pen disegna sull’asfalto senza muovere la mappa. 2 dita fanno Pan e Zoom piatto (stile Google Maps). Ogni sollevamento crea un tratto separato.'
+                  : isFreehandEdgeMode
+                    ? 'Trascina sull’asfalto per campionare ogni 2.5 m. Sblocca la camera per spostarti: ogni ripresa crea un tratto separato.'
+                    : 'Spostati e zooma sulla curva, poi blocca la camera per tracciare il prossimo tratto senza coprire varchi box.'}
+              </p>
 
-            <div className="grid grid-cols-3 gap-1">
-              <button
-                type="button"
-                onClick={handleUndoEdgeStroke}
-                className="py-1.5 px-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-[10px] font-semibold text-zinc-200 cursor-pointer"
-                title="Annulla ultimo tratto"
-              >
-                ↩️ Tratto
-              </button>
-              <button
-                type="button"
-                disabled={edgeChannel === 'curb'}
-                onClick={handleToggleCloseEdgeLoop}
-                className="py-1.5 px-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-[10px] font-semibold text-zinc-200 cursor-pointer disabled:opacity-40"
-                title="Chiudi o apri anello"
-              >
-                🔄 Anello
-              </button>
-              <button
-                type="button"
-                onClick={handleResetEdgeChannel}
-                className="py-1.5 px-1.5 rounded-lg bg-zinc-900 hover:bg-rose-950/80 border border-rose-500/30 text-[10px] font-semibold text-rose-300 cursor-pointer"
-                title="Cancella solo questo canale"
-              >
-                🗑️ Reset
-              </button>
+              <div className="grid grid-cols-1 gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleUndoEdgeStroke}
+                  disabled={
+                    (edgeChannel === 'left'
+                      ? edgesData.leftEdgePoints?.length ?? 0
+                      : edgeChannel === 'right'
+                        ? edgesData.rightEdgePoints?.length ?? 0
+                        : edgesData.curbLimitPoints?.length ?? 0) === 0
+                  }
+                  className="w-full py-2 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-xs font-semibold text-zinc-200 cursor-pointer disabled:opacity-40"
+                >
+                  ↩️ Annulla Tratto
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    edgeChannel === 'curb' ||
+                    (edgeChannel === 'left'
+                      ? edgesData.leftEdgePoints?.length ?? 0
+                      : edgesData.rightEdgePoints?.length ?? 0) < 3
+                  }
+                  onClick={handleToggleCloseEdgeLoop}
+                  className={`w-full py-2 px-3 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-40 ${
+                    (edgeChannel === 'left' && edgesData.leftEdgeClosed) ||
+                    (edgeChannel === 'right' && edgesData.rightEdgeClosed)
+                      ? 'bg-amber-500 border-amber-300 text-zinc-950'
+                      : 'bg-zinc-900 hover:bg-zinc-800 border-white/15 text-zinc-200'
+                  }`}
+                >
+                  🔄 Chiudi Anello
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetEdgeChannel}
+                  disabled={
+                    (edgeChannel === 'left'
+                      ? edgesData.leftEdgePoints?.length ?? 0
+                      : edgeChannel === 'right'
+                        ? edgesData.rightEdgePoints?.length ?? 0
+                        : edgesData.curbLimitPoints?.length ?? 0) === 0
+                  }
+                  className="w-full py-2 px-3 rounded-lg bg-zinc-900 hover:bg-rose-950/80 border border-rose-500/30 text-xs font-semibold text-rose-300 cursor-pointer disabled:opacity-40"
+                >
+                  🗑️ Reset Canale
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </aside>
 

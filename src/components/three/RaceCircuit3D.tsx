@@ -36,6 +36,7 @@ import {
   buildSmoothEdgeSamples,
   createTrackEdgeBoundaryLookup,
   loadAllTrackEdges,
+  splitIntoStrokes,
   TrackEdgeBoundaryLookup,
   TrackEdgesData,
 } from '../../utils/trackEdgeGeometry';
@@ -2184,19 +2185,31 @@ function RaceCircuit3D({
         ? (x: number, refY: number, z: number, fb: number) => glb.sampleGroundYNear(x, refY, z, fb)
         : undefined;
 
-      const addEdgeRibbon = (pts: NonNullable<TrackEdgesData['leftEdgePoints']>, closed: boolean) => {
-        const samples = buildSmoothEdgeSamples(pts, closed, sampleYFn, 0.5, 0.015);
-        const geo = buildEdgeRibbonGeometry(samples, closed, 0.18);
-        if (!geo) return;
-        savedEdgeLinesDisposables.push(geo);
-        const mesh = new THREE.Mesh(geo, lineMat);
-        mesh.receiveShadow = true;
-        mesh.renderOrder = 3;
-        group.add(mesh);
+      const addEdgeRibbon = (
+        pts: NonNullable<TrackEdgesData['leftEdgePoints']>,
+        strokeLengths: number[] | undefined,
+        closed: boolean
+      ) => {
+        const strokes = closed ? [pts] : splitIntoStrokes(pts, strokeLengths);
+        for (const st of strokes) {
+          if (st.length < 2) continue;
+          const samples = buildSmoothEdgeSamples(st, closed, sampleYFn, 0.5, 0.015);
+          const geo = buildEdgeRibbonGeometry(samples, closed, 0.18);
+          if (!geo) continue;
+          savedEdgeLinesDisposables.push(geo);
+          const mesh = new THREE.Mesh(geo, lineMat);
+          mesh.receiveShadow = true;
+          mesh.renderOrder = 3;
+          group.add(mesh);
+        }
       };
 
-      if (hasLeft && leftPts) addEdgeRibbon(leftPts, Boolean(edges?.leftEdgeClosed));
-      if (hasRight && rightPts) addEdgeRibbon(rightPts, Boolean(edges?.rightEdgeClosed));
+      if (hasLeft && leftPts) {
+        addEdgeRibbon(leftPts, edges?.leftStrokeLengths, Boolean(edges?.leftEdgeClosed));
+      }
+      if (hasRight && rightPts) {
+        addEdgeRibbon(rightPts, edges?.rightStrokeLengths, Boolean(edges?.rightEdgeClosed));
+      }
 
       if (group.children.length > 0) {
         scene.add(group);

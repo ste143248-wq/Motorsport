@@ -370,39 +370,41 @@ export function createTrackEdgeBoundaryLookup(
   const maxSearchDist = Math.max(18, fallbackHalfWidth * 2.6);
 
   if (hasLeft && edges.leftEdgePoints) {
-    const samples = buildSmoothEdgeSamples(
-      edges.leftEdgePoints,
-      Boolean(edges.leftEdgeClosed),
-      undefined,
-      1.5,
-      0
-    );
-    for (let s = 0; s < samples.length; s++) {
-      const hit = projectPointToBucket(samples[s]);
-      if (hit.distXZ <= maxSearchDist && hit.signedLeft > 0.4) {
-        if (!hasLeftHit[hit.idx] || hit.signedLeft < leftDist[hit.idx]) {
-          leftDist[hit.idx] = hit.signedLeft;
-          hasLeftHit[hit.idx] = 1;
+    const isClosed = Boolean(edges.leftEdgeClosed);
+    const leftStrokes = isClosed
+      ? [edges.leftEdgePoints]
+      : splitIntoStrokes(edges.leftEdgePoints, edges.leftStrokeLengths);
+    for (const stroke of leftStrokes) {
+      if (stroke.length < 2) continue;
+      const samples = buildSmoothEdgeSamples(stroke, isClosed, undefined, 1.5, 0);
+      for (let s = 0; s < samples.length; s++) {
+        const hit = projectPointToBucket(samples[s]);
+        if (hit.distXZ <= maxSearchDist && hit.signedLeft > 0.4) {
+          if (!hasLeftHit[hit.idx] || hit.signedLeft < leftDist[hit.idx]) {
+            leftDist[hit.idx] = hit.signedLeft;
+            hasLeftHit[hit.idx] = 1;
+          }
         }
       }
     }
   }
 
   if (hasRight && edges.rightEdgePoints) {
-    const samples = buildSmoothEdgeSamples(
-      edges.rightEdgePoints,
-      Boolean(edges.rightEdgeClosed),
-      undefined,
-      1.5,
-      0
-    );
-    for (let s = 0; s < samples.length; s++) {
-      const hit = projectPointToBucket(samples[s]);
-      const mag = -hit.signedLeft;
-      if (hit.distXZ <= maxSearchDist && mag > 0.4) {
-        if (!hasRightHit[hit.idx] || mag < rightDist[hit.idx]) {
-          rightDist[hit.idx] = mag;
-          hasRightHit[hit.idx] = 1;
+    const isClosed = Boolean(edges.rightEdgeClosed);
+    const rightStrokes = isClosed
+      ? [edges.rightEdgePoints]
+      : splitIntoStrokes(edges.rightEdgePoints, edges.rightStrokeLengths);
+    for (const stroke of rightStrokes) {
+      if (stroke.length < 2) continue;
+      const samples = buildSmoothEdgeSamples(stroke, isClosed, undefined, 1.5, 0);
+      for (let s = 0; s < samples.length; s++) {
+        const hit = projectPointToBucket(samples[s]);
+        const mag = -hit.signedLeft;
+        if (hit.distXZ <= maxSearchDist && mag > 0.4) {
+          if (!hasRightHit[hit.idx] || mag < rightDist[hit.idx]) {
+            rightDist[hit.idx] = mag;
+            hasRightHit[hit.idx] = 1;
+          }
         }
       }
     }
