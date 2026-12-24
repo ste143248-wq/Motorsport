@@ -1057,20 +1057,39 @@ export default function TrackPitEditorModal({
     };
     interface ControlNodeHandle {
       mesh: THREE.Mesh;
-      channel: 'left' | 'right';
+      channel: EdgeChannel;
       index: number;
     }
+    interface EdgeRibbonPickSegment {
+      channel: EdgeChannel;
+      strokeIndex: number;
+      ax: number;
+      az: number;
+      bx: number;
+      bz: number;
+    }
     let controlNodeHandles: ControlNodeHandle[] = [];
+    let edgeRibbonPickSegments: EdgeRibbonPickSegment[] = [];
     const nodeDrag = {
       active: false,
       pointerId: -1,
       pointerType: 'mouse',
-      channel: 'left' as 'left' | 'right',
+      channel: 'left' as EdgeChannel,
       index: -1,
       mesh: null as THREE.Mesh | null,
       rafPending: false,
       pendingTuple: null as EdgePointTuple | null,
+      startX: 0,
+      startY: 0,
+      moved: false,
     };
+    let lastNodeTap: {
+      channel: EdgeChannel;
+      index: number;
+      time: number;
+      x: number;
+      y: number;
+    } | null = null;
     const _projVec = new THREE.Vector3();
     const mapTouchPointers = new Map<number, { x: number; y: number }>();
     let mapPinchState: { prevMidX: number; prevMidY: number; prevDist: number } | null = null;
@@ -1208,20 +1227,230 @@ export default function TrackPitEditorModal({
       return best;
     };
 
-    const startNodeDrag = (e: PointerEvent, hit: ControlNodeHandle) => {
+    const getEdgeChannelKeys = (ch: EdgeChannel) => {
+      if (ch === 'left') {
+        return {
+          ptsKey: 'leftEdgePoints' as const,
+          lenKey: 'leftStrokeLengths' as const,
+          closedKey: 'leftEdgeClosed' as const,
+        };
+      }
+      if (ch === 'right') {
+        return {
+          ptsKey: 'rightEdgePoints' as const,
+          lenKey: 'rightStrokeLengths' as const,
+          closedKey: 'rightEdgeClosed' as const,
+        };
+      }
+      return {
+        ptsKey: 'curbLimitPoints' as const,
+        lenKey: 'curbStrokeLengths' as const,
+        closedKey: null,
+      };
+    };
+
+    const isEdgeEditPointerAllowed = (e: PointerEvent): boolean =>
+      e.pointerType === 'pen' || (e.pointerType === 'mouse' && e.button === 0);
+
+    const findNearestEdgeSegmentInsert = (
+      hp: THREE.Vector3,
+      maxDistM = 2.5
+    ): { channel: EdgeChannel; strokeIndex: number; insertIndex: number } | null => {
+      if (edgeRibbonPickSegments.length === 0) return null;
+      const activeCh = edgeChannelRef.current;
+      let bestSeg: EdgeRibbonPickSegment | null = null;
+      let bestScore = maxDistM * maxDistM;
+      let bestHitX = hp.x;
+      let bestHitZ = hp.z;
+
+      for (let i = 0; i < edgeRibbonPickSegments.length; i++) {
+        const seg = edgeRibbonPickSegments[i];
+        const abx = seg.bx - seg.ax;
+        const abz = seg.bz - seg.az;
+        const abLenSq = abx * abx + abz * abz;
+        let t = 0;
+        if (abLenSq > 1e-6) {
+          t = ((hp.x - seg.ax) * abx + (hp.z - seg.az) * abz) / abLenSq;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+        }
+        const cx = seg.ax + abx * t;
+        const cz = seg.az + abz * t;
+        const dx = hp.x - cx;
+        const dz = hp.z - cz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > maxDistM * maxDistM) continue;
+        // Slight preference for the currently active channel when lines overlap
+        const score = seg.channel === activeCh ? dSq * 0.85 : dSq;
+        if (score < bestScore) {
+          bestScore = score;
+          bestSeg = seg;
+          bestHitX = cx;
+          bestHitZ = cz;
+        }
+      }
+      if (!bestSeg) return null;
+
+      const ed = edgesDataRef.current;
+      const { ptsKey, lenKey, closedKey } = getEdgeChannelKeys(bestSeg.channel);
+      const pts = ed[ptsKey];
+      if (!pts || pts.length < 2) return null;
+      const closed = closedKey ? Boolean(ed[closedKey]) : false;
+      const strokes = closed ? [pts] : splitIntoStrokes(pts, ed[lenKey]);
+      const st = strokes[bestSeg.strokeIndex];
+      if (!st || st.length < 2) return null;
+
+      let globalOffset = 0;
+      for (let si = 0; si < bestSeg.strokeIndex; si++) {
+        globalOffset += strokes[si].length;
+      }
+
+      const segCount = closed && st.length >= 3 ? st.length : st.length - 1;
+      let bestLocalIdx = 0;
+      let bestDetour = Infinity;
+      for (let i = 0; i < segCount; i++) {
+        const a = st[i];
+        const b = st[(i + 1) % st.length];
+        const dAH = Math.hypot(bestHitX - a[0], bestHitZ - a[2]);
+        const dHB = Math.hypot(b[0] - bestHitX, b[2] - bestHitZ);
+        const dAB = Math.hypot(b[0] - a[0], b[2] - a[2]);
+        const detour = dAH + dHB - dAB;
+        if (detour < bestDetour) {
+          bestDetour = detour;
+          bestLocalIdx = i;
+        }
+      }
+
+      return {
+        channel: bestSeg.channel,
+        strokeIndex: bestSeg.strokeIndex,
+        insertIndex: globalOffset + bestLocalIdx + 1,
+      };
+    };
+
+    const insertEdgeNodeAt = (
+      channel: EdgeChannel,
+      strokeIndex: number,
+      insertIndex: number,
+      tuple: EdgePointTuple
+    ) => {
+      setEdgesData((prev) => {
+        const { ptsKey, lenKey, closedKey } = getEdgeChannelKeys(channel);
+        const src = prev[ptsKey];
+        if (!src || src.length === 0) return prev;
+        const clampedIdx = Math.max(0, Math.min(src.length, insertIndex));
+        const nextPts = src.slice();
+        nextPts.splice(clampedIdx, 0, tuple);
+
+        const closed = closedKey ? Boolean(prev[closedKey]) : false;
+        const prevLens = prev[lenKey];
+        if (!closed && prevLens && prevLens.length > 0) {
+          const normLens = splitIntoStrokes(src, prevLens).map((s) => s.length);
+          const safeSi = Math.max(0, Math.min(normLens.length - 1, strokeIndex));
+          normLens[safeSi] += 1;
+          return {
+            ...prev,
+            [ptsKey]: nextPts,
+            [lenKey]: normLens,
+          };
+        }
+        return {
+          ...prev,
+          [ptsKey]: nextPts,
+        };
+      });
+      setSaveFeedback(false);
+    };
+
+    const deleteEdgeNodeAt = (channel: EdgeChannel, index: number) => {
+      setEdgesData((prev) => {
+        const { ptsKey, lenKey, closedKey } = getEdgeChannelKeys(channel);
+        const src = prev[ptsKey];
+        if (!src || index < 0 || index >= src.length) return prev;
+
+        const nextPts = src.slice();
+        nextPts.splice(index, 1);
+
+        const patch: Partial<TrackEdgesData> = {
+          [ptsKey]: nextPts.length > 0 ? nextPts : undefined,
+        };
+
+        const closed = closedKey ? Boolean(prev[closedKey]) : false;
+        if (closedKey && nextPts.length < 3) {
+          patch[closedKey] = false;
+        }
+
+        const prevLens = prev[lenKey];
+        if (!closed && prevLens && prevLens.length > 0) {
+          const normLens = splitIntoStrokes(src, prevLens).map((s) => s.length);
+          let cursor = 0;
+          for (let si = 0; si < normLens.length; si++) {
+            const len = normLens[si];
+            if (index < cursor + len) {
+              normLens[si] = len - 1;
+              break;
+            }
+            cursor += len;
+          }
+          const filteredLens = normLens.filter((n) => n > 0);
+          patch[lenKey] = filteredLens.length > 0 ? filteredLens : undefined;
+        } else if (nextPts.length === 0) {
+          patch[lenKey] = undefined;
+        }
+
+        return {
+          ...prev,
+          ...patch,
+        };
+      });
+      setSaveFeedback(false);
+    };
+
+    const startNodeDrag = (
+      e: PointerEvent,
+      channel: EdgeChannel,
+      index: number,
+      mesh: THREE.Mesh | null
+    ) => {
       nodeDrag.active = true;
       nodeDrag.pointerId = e.pointerId;
       nodeDrag.pointerType = e.pointerType;
-      nodeDrag.channel = hit.channel;
-      nodeDrag.index = hit.index;
-      nodeDrag.mesh = hit.mesh;
+      nodeDrag.channel = channel;
+      nodeDrag.index = index;
+      nodeDrag.mesh = mesh;
       nodeDrag.pendingTuple = null;
+      nodeDrag.startX = e.clientX;
+      nodeDrag.startY = e.clientY;
+      nodeDrag.moved = false;
       controls.enabled = false;
       try {
         renderer.domElement.setPointerCapture(e.pointerId);
       } catch {
         // ignore
       }
+    };
+
+    const handleEdgeNodePointerDown = (e: PointerEvent, nodeHit: ControlNodeHandle) => {
+      const now = performance.now();
+      if (
+        lastNodeTap &&
+        lastNodeTap.channel === nodeHit.channel &&
+        lastNodeTap.index === nodeHit.index &&
+        now - lastNodeTap.time <= 380 &&
+        Math.hypot(e.clientX - lastNodeTap.x, e.clientY - lastNodeTap.y) <= 28
+      ) {
+        lastNodeTap = null;
+        deleteEdgeNodeAt(nodeHit.channel, nodeHit.index);
+        return;
+      }
+      lastNodeTap = {
+        channel: nodeHit.channel,
+        index: nodeHit.index,
+        time: now,
+        x: e.clientX,
+        y: e.clientY,
+      };
+      startNodeDrag(e, nodeHit.channel, nodeHit.index, nodeHit.mesh);
     };
 
     const flushNodeDragUpdate = () => {
@@ -1231,14 +1460,14 @@ export default function TrackPitEditorModal({
       const ch = nodeDrag.channel;
       const idx = nodeDrag.index;
       setEdgesData((prev) => {
-        const key = ch === 'left' ? 'leftEdgePoints' : 'rightEdgePoints';
-        const src = prev[key];
+        const { ptsKey } = getEdgeChannelKeys(ch);
+        const src = prev[ptsKey];
         if (!src || idx < 0 || idx >= src.length) return prev;
         const next = src.slice();
         next[idx] = tuple;
         return {
           ...prev,
-          [key]: next,
+          [ptsKey]: next,
         };
       });
       setSaveFeedback(false);
@@ -1247,10 +1476,14 @@ export default function TrackPitEditorModal({
     const endNodeDrag = () => {
       if (!nodeDrag.active) return;
       flushNodeDragUpdate();
+      if (nodeDrag.moved) {
+        lastNodeTap = null;
+      }
       nodeDrag.active = false;
       nodeDrag.pointerId = -1;
       nodeDrag.mesh = null;
       nodeDrag.rafPending = false;
+      nodeDrag.moved = false;
       if (!isMap2DModeRef.current && !isFreehandEdgeModeRef.current) {
         controls.enabled = true;
       }
@@ -1258,8 +1491,11 @@ export default function TrackPitEditorModal({
 
     const onPointerDown = (e: PointerEvent) => {
       const isEdgeChannel = editorModeRef.current !== 'pit';
+      const allowEdgeEdit = isEdgeEditPointerAllowed(e);
 
-      // Google Maps style 2D Top-Down Mode: 2 fingers pan/zoom; 1 touch or S Pen drags nodes or draws!
+      // Google Maps style 2D Top-Down Mode:
+      // - In edge mode: fingers/palm (touch) strictly pan & pinch-zoom; ONLY S Pen (or desktop left mouse) edits nodes/draws.
+      // - In pit mode: existing behavior preserved.
       if (isMap2DModeRef.current) {
         e.preventDefault();
 
@@ -1268,11 +1504,23 @@ export default function TrackPitEditorModal({
           if (isEdgeChannel) {
             const nodeHit = findControlNodeAtScreenPos(e.clientX, e.clientY, false);
             if (nodeHit) {
-              startNodeDrag(e, nodeHit);
+              handleEdgeNodePointerDown(e, nodeHit);
               return;
             }
             const hp = raycastAsphaltPoint(e.clientX, e.clientY);
             if (!hp) return;
+            const segHit = findNearestEdgeSegmentInsert(hp, 2.5);
+            if (segHit) {
+              const tuple: EdgePointTuple = [
+                Math.round(hp.x * 100) / 100,
+                Math.round(hp.y * 100) / 100,
+                Math.round(hp.z * 100) / 100,
+              ];
+              lastNodeTap = null;
+              insertEdgeNodeAt(segHit.channel, segHit.strokeIndex, segHit.insertIndex, tuple);
+              startNodeDrag(e, segHit.channel, segHit.insertIndex, null);
+              return;
+            }
             freehandStrokeActive.active = true;
             freehandStrokeActive.pointerId = e.pointerId;
             freehandStrokeActive.pointerType = 'pen';
@@ -1293,9 +1541,6 @@ export default function TrackPitEditorModal({
         if (e.pointerType === 'touch') {
           mapTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
           if (mapTouchPointers.size >= 2) {
-            if (nodeDrag.active && nodeDrag.pointerType === 'touch') {
-              endNodeDrag();
-            }
             if (freehandStrokeActive.active && freehandStrokeActive.pointerType === 'touch') {
               // Roll back accidental tiny dot started < 280ms before the 2nd finger landed
               if (performance.now() - freehandStrokeActive.startedAt < 280 && freehandStrokeActive.count <= 3) {
@@ -1309,25 +1554,9 @@ export default function TrackPitEditorModal({
             startPinchFromMapPointers();
             return;
           }
-          if (isEdgeChannel && activeGlb) {
-            const nodeHit = findControlNodeAtScreenPos(e.clientX, e.clientY, true);
-            if (nodeHit) {
-              startNodeDrag(e, nodeHit);
-              return;
-            }
-            const hp = raycastAsphaltPoint(e.clientX, e.clientY);
-            if (!hp) return;
-            freehandStrokeActive.active = true;
-            freehandStrokeActive.pointerId = e.pointerId;
-            freehandStrokeActive.pointerType = 'touch';
-            freehandStrokeActive.startedAt = performance.now();
-            freehandStrokeActive.count = 0;
-            try {
-              renderer.domElement.setPointerCapture(e.pointerId);
-            } catch {
-              // ignore
-            }
-            appendEdgeSample(hp);
+          // Total palm rejection in edge mode: single finger touch strictly pans the 2D map
+          if (isEdgeChannel) {
+            mapMousePan = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
             return;
           }
           if (isDrawModeRef.current) {
@@ -1338,7 +1567,7 @@ export default function TrackPitEditorModal({
           return;
         }
 
-        // Mouse in 2D mode: right/middle button pans; left button drags nodes/draws (edge) or taps/pans (pit)
+        // Mouse in 2D mode: right/middle button pans; left button edits nodes/draws (edge) or taps/pans (pit)
         if (e.button === 1 || e.button === 2) {
           mapMousePan = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
           try {
@@ -1352,11 +1581,23 @@ export default function TrackPitEditorModal({
           if (isEdgeChannel && activeGlb) {
             const nodeHit = findControlNodeAtScreenPos(e.clientX, e.clientY, false);
             if (nodeHit) {
-              startNodeDrag(e, nodeHit);
+              handleEdgeNodePointerDown(e, nodeHit);
               return;
             }
             const hp = raycastAsphaltPoint(e.clientX, e.clientY);
             if (!hp) return;
+            const segHit = findNearestEdgeSegmentInsert(hp, 2.5);
+            if (segHit) {
+              const tuple: EdgePointTuple = [
+                Math.round(hp.x * 100) / 100,
+                Math.round(hp.y * 100) / 100,
+                Math.round(hp.z * 100) / 100,
+              ];
+              lastNodeTap = null;
+              insertEdgeNodeAt(segHit.channel, segHit.strokeIndex, segHit.insertIndex, tuple);
+              startNodeDrag(e, segHit.channel, segHit.insertIndex, null);
+              return;
+            }
             freehandStrokeActive.active = true;
             freehandStrokeActive.pointerId = e.pointerId;
             freehandStrokeActive.pointerType = 'mouse';
@@ -1377,32 +1618,48 @@ export default function TrackPitEditorModal({
         return;
       }
 
-      // 3D mode: allow grabbing any visible red control node directly with S Pen / left mouse / single touch
-      if (isEdgeChannel && activeGlb && (e.pointerType !== 'mouse' || e.button === 0)) {
-        const nodeHit = findControlNodeAtScreenPos(e.clientX, e.clientY, e.pointerType === 'touch');
+      // 3D mode: edge editing (grab/drag, double-tap delete, 1-tap insert, freehand draw) strictly requires S Pen or desktop left mouse!
+      if (isEdgeChannel && activeGlb && allowEdgeEdit) {
+        const nodeHit = findControlNodeAtScreenPos(e.clientX, e.clientY, false);
         if (nodeHit) {
           e.preventDefault();
-          startNodeDrag(e, nodeHit);
+          handleEdgeNodePointerDown(e, nodeHit);
           return;
         }
-      }
-
-      if (isFreehandEdgeModeRef.current && activeGlb) {
-        if (e.pointerType === 'mouse' && e.button !== 0) return;
-        e.preventDefault();
         const hp = raycastAsphaltPoint(e.clientX, e.clientY);
-        if (!hp) return;
-        freehandStrokeActive.active = true;
-        freehandStrokeActive.pointerId = e.pointerId;
-        freehandStrokeActive.pointerType = e.pointerType;
-        freehandStrokeActive.startedAt = performance.now();
-        freehandStrokeActive.count = 0;
-        try {
-          renderer.domElement.setPointerCapture(e.pointerId);
-        } catch {
-          // ignore
+        if (hp) {
+          const segHit = findNearestEdgeSegmentInsert(hp, 2.5);
+          if (segHit) {
+            e.preventDefault();
+            const tuple: EdgePointTuple = [
+              Math.round(hp.x * 100) / 100,
+              Math.round(hp.y * 100) / 100,
+              Math.round(hp.z * 100) / 100,
+            ];
+            lastNodeTap = null;
+            insertEdgeNodeAt(segHit.channel, segHit.strokeIndex, segHit.insertIndex, tuple);
+            startNodeDrag(e, segHit.channel, segHit.insertIndex, null);
+            return;
+          }
+          if (isFreehandEdgeModeRef.current) {
+            e.preventDefault();
+            freehandStrokeActive.active = true;
+            freehandStrokeActive.pointerId = e.pointerId;
+            freehandStrokeActive.pointerType = e.pointerType;
+            freehandStrokeActive.startedAt = performance.now();
+            freehandStrokeActive.count = 0;
+            try {
+              renderer.domElement.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+            appendEdgeSample(hp);
+            return;
+          }
         }
-        appendEdgeSample(hp);
+      }
+      if (isEdgeChannel && e.pointerType === 'touch') {
+        // Total palm rejection: fingers/palm only operate OrbitControls in 3D edge editing
         return;
       }
       activePointers.add(e.pointerId);
@@ -1423,6 +1680,10 @@ export default function TrackPitEditorModal({
       }
       if (nodeDrag.active && e.pointerId === nodeDrag.pointerId) {
         e.preventDefault();
+        if (!nodeDrag.moved && Math.hypot(e.clientX - nodeDrag.startX, e.clientY - nodeDrag.startY) > 10) {
+          nodeDrag.moved = true;
+          lastNodeTap = null;
+        }
         const hp = raycastAsphaltPoint(e.clientX, e.clientY);
         if (!hp) return;
         const tuple: EdgePointTuple = [
@@ -1870,8 +2131,9 @@ export default function TrackPitEditorModal({
         }
       }
 
-      // Reset draggable control nodes list on every overlay rebuild
+      // Reset draggable control nodes and red-line pick segments on every overlay rebuild
       controlNodeHandles = [];
+      edgeRibbonPickSegments = [];
 
       // Render high-contrast bright red boundaries (#ff1e27, emissive 0.5, 0.34m) while editing
       const ed = edgesDataRef.current;
@@ -1911,26 +2173,11 @@ export default function TrackPitEditorModal({
         });
         overlayDisposables.push(redEdgeMat, nodeGeo, nodeMatActive, nodeMatOther, ringGeo, ringMat);
 
-        const renderRedEdge = (
-          channel: 'left' | 'right',
-          edgePts: EdgePointTuple[] | undefined,
-          strokeLengths: number[] | undefined,
-          closed: boolean
+        const pushControlNodes = (
+          channel: EdgeChannel,
+          edgePts: EdgePointTuple[]
         ) => {
-          if (!edgePts || edgePts.length === 0) return;
           const isChannelActive = edgeChannelRef.current === channel;
-          const strokes = closed ? [edgePts] : splitIntoStrokes(edgePts, strokeLengths);
-          for (const st of strokes) {
-            if (st.length < 2) continue;
-            const samples = buildSmoothEdgeSamples(st, closed, undefined, 1.5, 0.02);
-            const geo = buildEdgeRibbonGeometry(samples, closed, 0.34);
-            if (!geo) continue;
-            overlayDisposables.push(geo);
-            const mesh = new THREE.Mesh(geo, redEdgeMat);
-            mesh.renderOrder = 14;
-            group.add(mesh);
-          }
-          // Render draggable red control nodes for quick S Pen curve/chicane adjustments
           for (let ni = 0; ni < edgePts.length; ni++) {
             const p = edgePts[ni];
             const nodeY = p[1] + 0.25;
@@ -1946,6 +2193,49 @@ export default function TrackPitEditorModal({
               nodeDrag.mesh = nodeMesh;
             }
           }
+        };
+
+        const pushPickSegments = (
+          channel: EdgeChannel,
+          strokeIndex: number,
+          samples: THREE.Vector3[]
+        ) => {
+          for (let si = 0; si < samples.length - 1; si++) {
+            const a = samples[si];
+            const b = samples[si + 1];
+            edgeRibbonPickSegments.push({
+              channel,
+              strokeIndex,
+              ax: a.x,
+              az: a.z,
+              bx: b.x,
+              bz: b.z,
+            });
+          }
+        };
+
+        const renderRedEdge = (
+          channel: 'left' | 'right',
+          edgePts: EdgePointTuple[] | undefined,
+          strokeLengths: number[] | undefined,
+          closed: boolean
+        ) => {
+          if (!edgePts || edgePts.length === 0) return;
+          const strokes = closed ? [edgePts] : splitIntoStrokes(edgePts, strokeLengths);
+          for (let strokeIdx = 0; strokeIdx < strokes.length; strokeIdx++) {
+            const st = strokes[strokeIdx];
+            if (st.length < 2) continue;
+            const samples = buildSmoothEdgeSamples(st, closed, undefined, 1.5, 0.02);
+            pushPickSegments(channel, strokeIdx, samples);
+            const geo = buildEdgeRibbonGeometry(samples, closed, 0.34);
+            if (!geo) continue;
+            overlayDisposables.push(geo);
+            const mesh = new THREE.Mesh(geo, redEdgeMat);
+            mesh.renderOrder = 14;
+            group.add(mesh);
+          }
+          // Render draggable red control nodes for quick S Pen curve/chicane adjustments
+          pushControlNodes(channel, edgePts);
         };
 
         renderRedEdge('left', ed.leftEdgePoints, ed.leftStrokeLengths, Boolean(ed.leftEdgeClosed));
@@ -1964,19 +2254,11 @@ export default function TrackPitEditorModal({
           });
           overlayDisposables.push(curbTex, curbMat);
           const curbStrokes = splitIntoStrokes(ed.curbLimitPoints, ed.curbStrokeLengths);
-          for (const st of curbStrokes) {
-            if (st.length === 1) {
-              const dotGeo = new THREE.SphereGeometry(0.32, 10, 10);
-              const dotMat = new THREE.MeshBasicMaterial({ color: 0xff1e27 });
-              overlayDisposables.push(dotGeo, dotMat);
-              const dot = new THREE.Mesh(dotGeo, dotMat);
-              dot.position.set(st[0][0], st[0][1] + 0.08, st[0][2]);
-              dot.renderOrder = 15;
-              group.add(dot);
-              continue;
-            }
+          for (let strokeIdx = 0; strokeIdx < curbStrokes.length; strokeIdx++) {
+            const st = curbStrokes[strokeIdx];
             if (st.length < 2) continue;
             const samples = buildSmoothEdgeSamples(st, false, undefined, 1.5, 0.02);
+            pushPickSegments('curb', strokeIdx, samples);
             const curbGeo = buildEdgeRibbonGeometry(samples, false, 0.48);
             const redGeo = buildEdgeRibbonGeometry(samples, false, 0.34);
             if (curbGeo) {
@@ -1992,6 +2274,8 @@ export default function TrackPitEditorModal({
               group.add(redMesh);
             }
           }
+          // Also expose draggable red control nodes on Cordolo Esterno
+          pushControlNodes('curb', ed.curbLimitPoints);
         }
       }
 
@@ -3009,10 +3293,10 @@ export default function TrackPitEditorModal({
 
               <p className="text-[11px] leading-snug text-zinc-400">
                 {isMap2DMode
-                  ? 'Afferra e trascina i pallini rossi con la S Pen per rifinire le curve, oppure disegna su asfalto libero. 2 dita fanno Pan e Zoom.'
+                  ? 'Solo S Pen: trascina un pallino, tocca la linea rossa per aggiungerne uno, doppio tocco per eliminarlo. Le dita muovono e zoomano la mappa.'
                   : isFreehandEdgeMode
-                    ? 'Trascina i pallini rossi per correggere le curve, oppure disegna sull’asfalto per nuovi tratti.'
-                    : 'Usa ✨ Genera Traccia Auto come base, poi trascina i pallini rossi o blocca la camera per disegnare.'}
+                    ? 'Solo S Pen: trascina pallini, tocca la linea rossa per aggiungerne uno, doppio tocco per eliminare, o disegna sull’asfalto.'
+                    : 'Solo S Pen: trascina pallini, tocca la linea rossa per aggiungerne uno, doppio tocco per eliminare. Le dita muovono la visuale.'}
               </p>
 
               <div className="grid grid-cols-1 gap-1.5">
