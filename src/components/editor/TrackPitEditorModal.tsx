@@ -38,6 +38,7 @@ import {
   rotateGlbCurveToLongestStraight,
   sampleCustomPitPathAtOffset,
 } from '../../utils/trackPitGeometry';
+import { getMeshMaterialNames } from '../../utils/trackSplineExtractor';
 import {
   bridgeFreehandStrokeWithEndpoints,
   buildEdgeRibbonGeometry,
@@ -2698,13 +2699,144 @@ export default function TrackPitEditorModal({
     };
 
     const autoGenerateTrackEdges = () => {
-      if (!activeCurve) return;
+      if (!activeCurve || !activeGlb) return;
       const totalLen = Math.max(100, activeCurve.getLength());
-      const halfW = 7.5;
-      const offsetM = halfW * 0.88;
-      const numSamples = THREE.MathUtils.clamp(Math.round(totalLen / 65), 75, 90);
 
-      // Detect saved pit entry/exit U interval & side ('left' | 'right') so pit side gets a clean gap
+      // 1. Adaptive sampling along the lap: 14m on straights, 6m where heading angle changes (curves/chicanes)
+      const uSamples: number[] = [];
+      const tan0 = new THREE.Vector3();
+      const tanPrev = new THREE.Vector3();
+      const tanNext = new THREE.Vector3();
+      const probeStepU = Math.min(0.05, 6.0 / totalLen);
+      let dist = 0;
+      while (dist < totalLen) {
+        const u = dist / totalLen;
+        uSamples.push(u);
+        activeCurve.getTangentAt(u, tan0);
+        tan0.y = 0;
+        const len0 = tan0.length();
+        if (len0 > 1e-6) tan0.divideScalar(len0);
+
+        const uPrev = ((u - probeStepU) % 1 + 1) % 1;
+        const uNext = (u + probeStepU) % 1;
+        activeCurve.getTangentAt(uPrev, tanPrev);
+        activeCurve.getTangentAt(uNext, tanNext);
+        tanPrev.y = 0;
+        tanNext.y = 0;
+        const lenP = tanPrev.length();
+        const lenN = tanNext.length();
+        if (lenP > 1e-6) tanPrev.divideScalar(lenP);
+        if (lenN > 1e-6) tanNext.divideScalar(lenN);
+
+        const minDot = Math.min(tan0.dot(tanPrev), tan0.dot(tanNext));
+        // Tighten to 6m whenever heading changes (~5° over 6m) to hug curves, hairpins, and chicanes
+        dist += minDot < 0.996 ? 6.0 : 14.0;
+      }
+      if (uSamples.length < 16) return;
+
+      // 2. Build filtered road + pit mesh registry with precomputed world XZ bboxes for fast raycasting
+      const NON_ASPHALT_PATTERN =
+        /(grass|terrain|ground|grs|sand|gravel|ghiaia|erba|tree|leaf|wall|barrier|barriera|fence|pit|pitlane|box|garage|building|stand|gstand|roof|curb|kerb|water|lake|bridge|oval|rumble|astroturf|runoff|dirt|mud|soil|rock)/i;
+      const pitMeshSet = new Set<THREE.Object3D>(activeGlb.pitMeshes);
+
+      interface BoundedMesh {
+        mesh: THREE.Mesh;
+        minX: number;
+        maxX: number;
+        minZ: number;
+        maxZ: number;
+        isPit: boolean;
+      }
+
+      const roadCandidates: THREE.Mesh[] = [];
+      for (const m of activeGlb.roadMeshes) {
+        if (pitMeshSet.has(m)) continue;
+        const matNames = getMeshMaterialNames(m).join(' ');
+        const combined = `${m.name || ''} ${matNames}`;
+        if (NON_ASPHALT_PATTERN.test(combined)) continue;
+        roadCandidates.push(m);
+      }
+      const effectiveRoadMeshes =
+        roadCandidates.length > 0
+          ? roadCandidates
+          : activeGlb.roadMeshes.filter((m) => !pitMeshSet.has(m));
+
+      const allCheckMeshes: BoundedMesh[] = [];
+      const tmpBox = new THREE.Box3();
+      const registerMesh = (m: THREE.Mesh, isPit: boolean) => {
+        m.updateWorldMatrix(true, false);
+        tmpBox.setFromObject(m);
+        if (tmpBox.isEmpty()) return;
+        allCheckMeshes.push({
+          mesh: m,
+          minX: tmpBox.min.x - 0.5,
+          maxX: tmpBox.max.x + 0.5,
+          minZ: tmpBox.min.z - 0.5,
+          maxZ: tmpBox.max.z + 0.5,
+          isPit,
+        });
+      };
+      for (const m of effectiveRoadMeshes) registerMesh(m, false);
+      // Include pit meshes as blockers so edges never bleed onto the pit lane apron
+      for (const m of activeGlb.pitMeshes) registerMesh(m, true);
+
+      const rc = new THREE.Raycaster();
+      const origin = new THREE.Vector3();
+      const down = new THREE.Vector3(0, -1, 0);
+      const nMat = new THREE.Matrix3();
+      const fNorm = new THREE.Vector3();
+      const nearbyTargets: THREE.Object3D[] = [];
+
+      const getHitMaterialName = (hit: THREE.Intersection): string => {
+        const mesh = hit.object as THREE.Mesh;
+        const mat = mesh.material;
+        if (Array.isArray(mat)) {
+          const idx = hit.face?.materialIndex ?? 0;
+          const m = mat[idx] ?? mat[0];
+          return m && 'name' in m ? String(m.name || '') : '';
+        }
+        return mat && 'name' in mat ? String(mat.name || '') : '';
+      };
+
+      /**
+       * Casts straight down at (x, z) and checks the topmost walkable surface within ±2.2m of refY.
+       * Returns the exact hit point ONLY if that topmost surface belongs to track asphalt
+       * (never grass, gravel, sand, curb, or pit lane).
+       */
+      const probeRealAsphalt = (x: number, z: number, refY: number): THREE.Vector3 | null => {
+        nearbyTargets.length = 0;
+        for (let i = 0; i < allCheckMeshes.length; i++) {
+          const bm = allCheckMeshes[i];
+          if (x >= bm.minX && x <= bm.maxX && z >= bm.minZ && z <= bm.maxZ) {
+            nearbyTargets.push(bm.mesh);
+          }
+        }
+        if (nearbyTargets.length === 0) return null;
+
+        origin.set(x, refY + 4.0, z);
+        rc.set(origin, down);
+        rc.near = 0.2;
+        rc.far = 9.0;
+        const hits = rc.intersectObjects(nearbyTargets, false);
+        for (let i = 0; i < hits.length; i++) {
+          const hit = hits[i];
+          if (!hit.face) continue;
+          if (Math.abs(hit.point.y - refY) > 2.2) continue;
+          nMat.getNormalMatrix(hit.object.matrixWorld);
+          fNorm.copy(hit.face.normal).applyMatrix3(nMat).normalize();
+          if (fNorm.y <= 0.65) continue;
+
+          // Topmost walkable surface found: reject if pit lane or non-asphalt material/mesh name
+          if (pitMeshSet.has(hit.object)) return null;
+          const matName = getHitMaterialName(hit);
+          if (matName && NON_ASPHALT_PATTERN.test(matName)) return null;
+          if (hit.object.name && NON_ASPHALT_PATTERN.test(hit.object.name)) return null;
+          return hit.point;
+        }
+        return null;
+      };
+
+      // 3. Detect saved pit entry/exit U interval & side ('left' | 'right') so pit side gets a clean gap
       const findNearestU = (target: THREE.Vector3): { u: number; signedLeft: number } => {
         let bestU = 0;
         let bestDistSq = Infinity;
@@ -2723,7 +2855,6 @@ export default function TrackPitEditorModal({
             bestU = u;
             activeCurve!.getTangentAt(u, tan);
             const tLen = Math.hypot(tan.x, tan.z) || 1;
-            // up × tan = (tan.z, 0, -tan.x) -> LEFT unit vector
             bestLeft = (dx * tan.z - dz * tan.x) / tLen;
           }
         }
@@ -2767,47 +2898,168 @@ export default function TrackPitEditorModal({
         return u >= gapStartU || u <= gapEndU;
       };
 
-      const sampleEdgePoint = (u: number, sideSign: 1 | -1): EdgePointTuple => {
-        const pt = new THREE.Vector3();
-        const tan = new THREE.Vector3();
-        activeCurve!.getPointAt(u, pt);
-        activeCurve!.getTangentAt(u, tan);
-        const tLen = Math.hypot(tan.x, tan.z) || 1;
-        // up × tan = (tan.z, 0, -tan.x) -> LEFT (+1 = left, -1 = right)
-        const lx = tan.z / tLen;
-        const lz = -tan.x / tLen;
-        const ex = pt.x + lx * sideSign * offsetM;
-        const ez = pt.z + lz * sideSign * offsetM;
-        const ey = pt.y;
-        return [
-          Math.round(ex * 100) / 100,
-          Math.round(ey * 100) / 100,
-          Math.round(ez * 100) / 100,
-        ];
-      };
+      // 4. Center-outward real edge scan at 0.4m precision (coarse 2.0m jump + fine 0.4m refinement)
+      const MAX_SCAN_M = 16.0;
+      const COARSE_STEP_M = 2.0;
+      const FINE_STEP_M = 0.4;
+      let prevLeftDist = 7.0;
+      let prevRightDist = 7.0;
 
-      const buildFullClosed = (sideSign: 1 | -1): EdgePointTuple[] => {
-        const out: EdgePointTuple[] = [];
-        for (let i = 0; i < numSamples; i++) {
-          out.push(sampleEdgePoint(i / numSamples, sideSign));
+      const ptTmp = new THREE.Vector3();
+      const tanTmp = new THREE.Vector3();
+
+      const scanEdgeSide = (
+        cx: number,
+        cy: number,
+        cz: number,
+        lx: number,
+        lz: number,
+        sideSign: 1 | -1,
+        fallbackDist: number
+      ): { tuple: EdgePointTuple; dist: number } => {
+        // Confirm real road anchor near centerline (allows ±2.0m tolerance on tight chicanes)
+        let startD = 0;
+        let refY = cy;
+        let anchorHit = probeRealAsphalt(cx, cz, refY);
+        if (!anchorHit) {
+          for (let off = FINE_STEP_M; off <= 2.4; off += FINE_STEP_M) {
+            const hOut = probeRealAsphalt(
+              cx + lx * sideSign * off,
+              cz + lz * sideSign * off,
+              refY
+            );
+            if (hOut) {
+              anchorHit = hOut;
+              startD = off;
+              break;
+            }
+          }
         }
-        return out;
+        if (!anchorHit) {
+          const fx = cx + lx * sideSign * fallbackDist;
+          const fz = cz + lz * sideSign * fallbackDist;
+          return {
+            tuple: [
+              Math.round(fx * 100) / 100,
+              Math.round(cy * 100) / 100,
+              Math.round(fz * 100) / 100,
+            ],
+            dist: fallbackDist,
+          };
+        }
+
+        refY = anchorHit.y;
+        let lastValidD = startD;
+        let lastValidX = anchorHit.x;
+        let lastValidY = anchorHit.y;
+        let lastValidZ = anchorHit.z;
+
+        // Coarse outward scan in 2.0m jumps
+        let bracketEnd = startD;
+        for (let d = startD + COARSE_STEP_M; d <= MAX_SCAN_M; d += COARSE_STEP_M) {
+          const px = cx + lx * sideSign * d;
+          const pz = cz + lz * sideSign * d;
+          const h = probeRealAsphalt(px, pz, refY);
+          if (h) {
+            lastValidD = d;
+            lastValidX = h.x;
+            lastValidY = h.y;
+            lastValidZ = h.z;
+            refY = h.y;
+          } else {
+            bracketEnd = d;
+            break;
+          }
+        }
+
+        // Fine outward scan in exact 0.4m steps from the last valid coarse hit
+        const scanFrom = lastValidD + FINE_STEP_M;
+        const scanTo = bracketEnd > lastValidD ? Math.min(MAX_SCAN_M, bracketEnd + FINE_STEP_M) : MAX_SCAN_M;
+        let consecutiveMisses = 0;
+        for (let d = scanFrom; d <= scanTo; d += FINE_STEP_M) {
+          const px = cx + lx * sideSign * d;
+          const pz = cz + lz * sideSign * d;
+          const h = probeRealAsphalt(px, pz, refY);
+          if (h) {
+            lastValidD = d;
+            lastValidX = h.x;
+            lastValidY = h.y;
+            lastValidZ = h.z;
+            refY = h.y;
+            consecutiveMisses = 0;
+          } else {
+            consecutiveMisses += 1;
+            if (consecutiveMisses >= 2) break;
+          }
+        }
+
+        // Guard against implausibly narrow hits caused by tiny spline seams
+        if (lastValidD < 2.8) {
+          const fx = cx + lx * sideSign * fallbackDist;
+          const fz = cz + lz * sideSign * fallbackDist;
+          return {
+            tuple: [
+              Math.round(fx * 100) / 100,
+              Math.round(cy * 100) / 100,
+              Math.round(fz * 100) / 100,
+            ],
+            dist: fallbackDist,
+          };
+        }
+
+        return {
+          tuple: [
+            Math.round(lastValidX * 100) / 100,
+            Math.round(lastValidY * 100) / 100,
+            Math.round(lastValidZ * 100) / 100,
+          ],
+          dist: THREE.MathUtils.clamp(lastValidD, 2.8, 15.0),
+        };
       };
 
-      const buildGappedOpen = (sideSign: 1 | -1): EdgePointTuple[] => {
-        // Walk full ring starting immediately after gapEndU so the entire non-pit stretch is one clean stroke
+      const sampleRealPair = (u: number): { left: EdgePointTuple; right: EdgePointTuple } => {
+        activeCurve!.getPointAt(u, ptTmp);
+        activeCurve!.getTangentAt(u, tanTmp);
+        const tLen = Math.hypot(tanTmp.x, tanTmp.z) || 1;
+        // up × tan = (tan.z, 0, -tan.x) -> LEFT (+1 = left, -1 = right)
+        const lx = tanTmp.z / tLen;
+        const lz = -tanTmp.x / tLen;
+
+        const leftRes = scanEdgeSide(ptTmp.x, ptTmp.y, ptTmp.z, lx, lz, 1, prevLeftDist);
+        const rightRes = scanEdgeSide(ptTmp.x, ptTmp.y, ptTmp.z, lx, lz, -1, prevRightDist);
+        prevLeftDist = leftRes.dist;
+        prevRightDist = rightRes.dist;
+        return { left: leftRes.tuple, right: rightRes.tuple };
+      };
+
+      const allLeft: EdgePointTuple[] = new Array(uSamples.length);
+      const allRight: EdgePointTuple[] = new Array(uSamples.length);
+      for (let i = 0; i < uSamples.length; i++) {
+        const pair = sampleRealPair(uSamples[i]);
+        allLeft[i] = pair.left;
+        allRight[i] = pair.right;
+      }
+
+      const buildGappedFromSampled = (pts: EdgePointTuple[]): EdgePointTuple[] => {
+        let startIdx = 0;
+        for (let i = 0; i < uSamples.length; i++) {
+          if (uSamples[i] >= gapEndU) {
+            startIdx = i;
+            break;
+          }
+        }
         const out: EdgePointTuple[] = [];
-        for (let i = 0; i < numSamples; i++) {
-          const u = (gapEndU + i / numSamples) % 1;
-          if (!isInGap(u)) {
-            out.push(sampleEdgePoint(u, sideSign));
+        for (let i = 0; i < uSamples.length; i++) {
+          const idx = (startIdx + i) % uSamples.length;
+          if (!isInGap(uSamples[idx])) {
+            out.push(pts[idx]);
           }
         }
         return out;
       };
 
-      const leftPts = gapSide === 'left' ? buildGappedOpen(1) : buildFullClosed(1);
-      const rightPts = gapSide === 'right' ? buildGappedOpen(-1) : buildFullClosed(-1);
+      const leftPts = gapSide === 'left' ? buildGappedFromSampled(allLeft) : allLeft;
+      const rightPts = gapSide === 'right' ? buildGappedFromSampled(allRight) : allRight;
 
       lastInsertedNodeRef.current = null;
       setEdgesData((prev) => ({
