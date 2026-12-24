@@ -2974,7 +2974,7 @@ function RaceCircuit3D({
     const tick = () => {
       if (disposed) return;
       const now = performance.now();
-      const frameDelta = Math.min(0.05, clock.getDelta());
+      const frameDelta = Math.min(0.05, clock.getDelta()) * 0.78;
       const speed = raceSpeedRef.current;
       const curSession = sessionModeRef.current;
       const totalTrackLength = Math.max(500, activeCurve.getLength());
