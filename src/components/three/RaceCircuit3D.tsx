@@ -88,6 +88,7 @@ interface RaceCircuit3DProps {
   onTrackSplineReady?: (points: [number, number, number][]) => void;
   onStartLightsChange?: (lightsLit: number, raceStarted: boolean) => void;
   onCircuitReadyChange?: (ready: boolean) => void;
+  isEditorOpen?: boolean;
 }
 
 const TRACK_WIDTH = 20.0;
@@ -1110,6 +1111,7 @@ function RaceCircuit3D({
   onTrackSplineReady,
   onStartLightsChange,
   onCircuitReadyChange,
+  isEditorOpen = false,
 }: RaceCircuit3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const cameraModeRef = useRef<BroadcastCameraMode>(cameraMode);
@@ -1127,6 +1129,8 @@ function RaceCircuit3D({
   const onTrackSplineReadyRef = useRef(onTrackSplineReady);
   const onStartLightsRef = useRef(onStartLightsChange);
   const onCircuitReadyRef = useRef(onCircuitReadyChange);
+  const isEditorOpenRef = useRef<boolean>(isEditorOpen);
+  const rebuildSavedEdgeLinesFnRef = useRef<(() => void) | null>(null);
   const resetStartLightsFnRef = useRef<(() => void) | null>(null);
 
   const biome: TrackBiome =
@@ -1158,6 +1162,11 @@ function RaceCircuit3D({
   onStartLightsRef.current = onStartLightsChange;
   onCircuitReadyRef.current = onCircuitReadyChange;
   safetyCarActiveRef.current = safetyCarActive;
+
+  useEffect(() => {
+    isEditorOpenRef.current = isEditorOpen;
+    rebuildSavedEdgeLinesFnRef.current?.();
+  }, [isEditorOpen]);
 
   useEffect(() => {
     const prev = sessionModeRef.current;
@@ -2157,63 +2166,171 @@ function RaceCircuit3D({
       }
     };
 
+    let currentSavedEdges: TrackEdgesData | undefined;
+
     const rebuildSavedEdgeLines = (
       edges: TrackEdgesData | undefined,
-      glb: LoadedGlbTrack | null
+      glb: LoadedGlbTrack | null,
+      editorOpen = isEditorOpenRef.current
     ) => {
       disposeSavedEdgeLinesGroup();
       const leftPts = edges?.leftEdgePoints;
       const rightPts = edges?.rightEdgePoints;
+      const curbPts = edges?.curbLimitPoints;
       const hasLeft = Boolean(leftPts && leftPts.length >= 2);
       const hasRight = Boolean(rightPts && rightPts.length >= 2);
-      if (!hasLeft && !hasRight) return;
+      const hasCurb = Boolean(curbPts && curbPts.length >= 2);
+      if (!hasLeft && !hasRight && !(editorOpen && hasCurb)) return;
 
       const group = new THREE.Group();
       group.name = 'saved_track_edge_lines';
-      const lineMat = new THREE.MeshStandardMaterial({
-        color: 0xe6e8ec,
-        roughness: 0.85,
-        metalness: 0.05,
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
-      });
-      savedEdgeLinesDisposables.push(lineMat);
 
       const sampleYFn = glb
         ? (x: number, refY: number, z: number, fb: number) => glb.sampleGroundYNear(x, refY, z, fb)
         : undefined;
 
-      const addEdgeRibbon = (
-        pts: NonNullable<TrackEdgesData['leftEdgePoints']>,
-        strokeLengths: number[] | undefined,
-        closed: boolean
-      ) => {
-        const strokes = closed ? [pts] : splitIntoStrokes(pts, strokeLengths);
-        for (const st of strokes) {
-          if (st.length < 2) continue;
-          const samples = buildSmoothEdgeSamples(st, closed, sampleYFn, 0.5, 0.015);
-          const geo = buildEdgeRibbonGeometry(samples, closed, 0.18);
-          if (!geo) continue;
-          savedEdgeLinesDisposables.push(geo);
-          const mesh = new THREE.Mesh(geo, lineMat);
-          mesh.receiveShadow = true;
-          mesh.renderOrder = 3;
-          group.add(mesh);
-        }
-      };
+      if (editorOpen) {
+        // High-contrast bright red strokes while editing boundaries on light asphalt
+        const redMat = new THREE.MeshStandardMaterial({
+          color: 0xff1e27,
+          emissive: 0xff1e27,
+          emissiveIntensity: 0.5,
+          roughness: 0.5,
+          metalness: 0.0,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -3,
+          polygonOffsetUnits: -3,
+        });
+        savedEdgeLinesDisposables.push(redMat);
 
-      if (hasLeft && leftPts) {
-        addEdgeRibbon(leftPts, edges?.leftStrokeLengths, Boolean(edges?.leftEdgeClosed));
-      }
-      if (hasRight && rightPts) {
-        addEdgeRibbon(rightPts, edges?.rightStrokeLengths, Boolean(edges?.rightEdgeClosed));
+        const addRedRibbon = (
+          pts: NonNullable<TrackEdgesData['leftEdgePoints']>,
+          strokeLengths: number[] | undefined,
+          closed: boolean
+        ) => {
+          const strokes = closed ? [pts] : splitIntoStrokes(pts, strokeLengths);
+          for (const st of strokes) {
+            if (st.length < 2) continue;
+            const samples = buildSmoothEdgeSamples(st, closed, sampleYFn, 0.5, 0.02);
+            const geo = buildEdgeRibbonGeometry(samples, closed, 0.34);
+            if (!geo) continue;
+            savedEdgeLinesDisposables.push(geo);
+            const mesh = new THREE.Mesh(geo, redMat);
+            mesh.renderOrder = 4;
+            group.add(mesh);
+          }
+        };
+
+        if (hasLeft && leftPts) {
+          addRedRibbon(leftPts, edges?.leftStrokeLengths, Boolean(edges?.leftEdgeClosed));
+        }
+        if (hasRight && rightPts) {
+          addRedRibbon(rightPts, edges?.rightStrokeLengths, Boolean(edges?.rightEdgeClosed));
+        }
+        if (hasCurb && curbPts) {
+          addRedRibbon(curbPts, edges?.curbStrokeLengths, false);
+        }
+      } else {
+        // Race mode: auto-generate thin white lines (#e6e8ec, 0.18m) inset 0.35m toward track interior
+        const lineMat = new THREE.MeshStandardMaterial({
+          color: 0xe6e8ec,
+          roughness: 0.85,
+          metalness: 0.05,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        });
+        savedEdgeLinesDisposables.push(lineMat);
+
+        const CENTER_SAMPLES = 720;
+        const centerX = new Float32Array(CENTER_SAMPLES);
+        const centerZ = new Float32Array(CENTER_SAMPLES);
+        const centerProbe = new THREE.Vector3();
+        for (let k = 0; k < CENTER_SAMPLES; k++) {
+          activeCurve.getPointAt(k / CENTER_SAMPLES, centerProbe);
+          centerX[k] = centerProbe.x;
+          centerZ[k] = centerProbe.z;
+        }
+
+        const WHITE_LINE_INSET_M = 0.35;
+        const addInsetWhiteRibbon = (
+          pts: NonNullable<TrackEdgesData['leftEdgePoints']>,
+          strokeLengths: number[] | undefined,
+          closed: boolean
+        ) => {
+          const strokes = closed ? [pts] : splitIntoStrokes(pts, strokeLengths);
+          for (const st of strokes) {
+            if (st.length < 2) continue;
+            const rawSamples = buildSmoothEdgeSamples(st, closed, sampleYFn, 0.5, 0.015);
+            const n = rawSamples.length;
+            if (n < 2) continue;
+
+            const insetSamples: THREE.Vector3[] = new Array(n);
+            for (let i = 0; i < n; i++) {
+              const p = rawSamples[i];
+              const prev = i > 0 ? rawSamples[i - 1] : closed ? rawSamples[n - 2] : rawSamples[0];
+              const next = i < n - 1 ? rawSamples[i + 1] : closed ? rawSamples[1] : rawSamples[n - 1];
+              let tx = next.x - prev.x;
+              let tz = next.z - prev.z;
+              const tLen = Math.hypot(tx, tz) || 1;
+              tx /= tLen;
+              tz /= tLen;
+              let nx = -tz;
+              let nz = tx;
+
+              let bestIdx = 0;
+              let bestDistSq = Infinity;
+              for (let k = 0; k < CENTER_SAMPLES; k++) {
+                const dx = p.x - centerX[k];
+                const dz = p.z - centerZ[k];
+                const dSq = dx * dx + dz * dz;
+                if (dSq < bestDistSq) {
+                  bestDistSq = dSq;
+                  bestIdx = k;
+                }
+              }
+              const toCenterX = centerX[bestIdx] - p.x;
+              const toCenterZ = centerZ[bestIdx] - p.z;
+              if (nx * toCenterX + nz * toCenterZ < 0) {
+                nx = -nx;
+                nz = -nz;
+              }
+
+              const ix = p.x + nx * WHITE_LINE_INSET_M;
+              const iz = p.z + nz * WHITE_LINE_INSET_M;
+              const iy = sampleYFn ? sampleYFn(ix, p.y, iz, p.y) + 0.015 : p.y + 0.015;
+              insetSamples[i] = new THREE.Vector3(ix, iy, iz);
+            }
+
+            const geo = buildEdgeRibbonGeometry(insetSamples, closed, 0.18);
+            if (!geo) continue;
+            savedEdgeLinesDisposables.push(geo);
+            const mesh = new THREE.Mesh(geo, lineMat);
+            mesh.receiveShadow = true;
+            mesh.renderOrder = 3;
+            group.add(mesh);
+          }
+        };
+
+        if (hasLeft && leftPts) {
+          addInsetWhiteRibbon(leftPts, edges?.leftStrokeLengths, Boolean(edges?.leftEdgeClosed));
+        }
+        if (hasRight && rightPts) {
+          addInsetWhiteRibbon(rightPts, edges?.rightStrokeLengths, Boolean(edges?.rightEdgeClosed));
+        }
       }
 
       if (group.children.length > 0) {
         scene.add(group);
         savedEdgeLinesGroup = group;
+      }
+    };
+
+    rebuildSavedEdgeLinesFnRef.current = () => {
+      if (activeGlb && currentSavedEdges) {
+        rebuildSavedEdgeLines(currentSavedEdges, activeGlb, isEditorOpenRef.current);
       }
     };
 
@@ -3079,13 +3196,14 @@ function RaceCircuit3D({
 
           // Load optional user-traced track edge lines & curb limits for anti-grass containment
           const savedEdges = loadAllTrackEdges()[glbTrack.key];
+          currentSavedEdges = savedEdges;
           edgeBoundaryLookup = createTrackEdgeBoundaryLookup(
             activeCurve,
             savedEdges,
             trackHalfWidth,
-            carWidth * 0.5
+            carWidth * 0.5 + 0.35
           );
-          rebuildSavedEdgeLines(savedEdges, loaded);
+          rebuildSavedEdgeLines(savedEdges, loaded, isEditorOpenRef.current);
 
           // Mark circuit ready (triggers Intro TV fade-out and allows F1 lights to start!)
           isCircuitReady = true;
@@ -3098,6 +3216,7 @@ function RaceCircuit3D({
           proceduralGroup.visible = true;
           currentCarMeshScale = 1.0;
           trackHalfWidth = HALF_TRACK;
+          currentSavedEdges = undefined;
           edgeBoundaryLookup = null;
           disposeSavedEdgeLinesGroup();
           rebuildStartingGrid(curve, trackHalfWidth, null);
@@ -5426,6 +5545,7 @@ function RaceCircuit3D({
       savedTreeMatState.clear();
       disposeGridGroup();
       disposeSavedEdgeLinesGroup();
+      rebuildSavedEdgeLinesFnRef.current = null;
       if (activeGlb) {
         scene.remove(activeGlb.root);
         activeGlb.dispose();
