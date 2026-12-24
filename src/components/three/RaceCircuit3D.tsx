@@ -1947,6 +1947,7 @@ function RaceCircuit3D({
     // Measure real 3D car dimensions via THREE.Box3 (world units at current scale)
     let carLength = 4.6 * CAR_SCALE;
     let carWidth = 1.9 * CAR_SCALE;
+    let carFrontTipLocal = 2.74 * CAR_SCALE;
     const sampleCarHandle = initialCars[0] ? carHandles.get(initialCars[0].driverId) : undefined;
     if (sampleCarHandle) {
       const carBox = new THREE.Box3();
@@ -1956,11 +1957,13 @@ function RaceCircuit3D({
       carBox.getSize(carSize);
       carLength = Math.max(0.5, carSize.z);
       carWidth = Math.max(0.3, carSize.x);
+      carFrontTipLocal = Math.max(0.3, carBox.max.z);
     }
     const baseCarLength = carLength / CAR_SCALE;
     const baseCarWidth = carWidth / CAR_SCALE;
     const GLB_CAR_SCALE = 0.68;
     let currentCarMeshScale = 1.0;
+    let carFrontTip = carFrontTipLocal;
 
     const scHandle = buildSafetyCar3D(CAR_SCALE * 1.12);
     scHandle.group.traverse((obj) => {
@@ -2166,12 +2169,250 @@ function RaceCircuit3D({
       }
     };
 
+    interface TrackEdgeSliceData {
+      stations: number;
+      stationStepM: number;
+      cPos: THREE.Vector3[];
+      cLeftX: Float32Array;
+      cLeftZ: Float32Array;
+      leftPts: (THREE.Vector3 | null)[];
+      rightPts: (THREE.Vector3 | null)[];
+      leftLats: Float32Array;
+      rightLats: Float32Array;
+      sampleAtU: (u: number) => {
+        left: THREE.Vector3 | null;
+        right: THREE.Vector3 | null;
+      };
+    }
+
     let currentSavedEdges: TrackEdgesData | undefined;
+    let currentEdgeSlices: TrackEdgeSliceData | null = null;
+
+    const buildTrackEdgeSlices = (
+      edges: TrackEdgesData | undefined,
+      targetCurve: THREE.CatmullRomCurve3,
+      fallbackHalfW: number
+    ): TrackEdgeSliceData | null => {
+      const leftRaw = edges?.leftEdgePoints;
+      const rightRaw = edges?.rightEdgePoints;
+      if (!leftRaw || leftRaw.length < 2 || !rightRaw || rightRaw.length < 2) {
+        return null;
+      }
+
+      const leftClosed = Boolean(edges.leftEdgeClosed);
+      const rightClosed = Boolean(edges.rightEdgeClosed);
+      const leftStrokes = (leftClosed ? [leftRaw] : splitIntoStrokes(leftRaw, edges.leftStrokeLengths))
+        .filter((st) => st.length >= 2)
+        .map((st) => buildSmoothEdgeSamples(st, leftClosed, undefined, 1.5, 0));
+      const rightStrokes = (rightClosed ? [rightRaw] : splitIntoStrokes(rightRaw, edges.rightStrokeLengths))
+        .filter((st) => st.length >= 2)
+        .map((st) => buildSmoothEdgeSamples(st, rightClosed, undefined, 1.5, 0));
+      if (leftStrokes.length === 0 || rightStrokes.length === 0) {
+        return null;
+      }
+
+      const totalLen = Math.max(100, targetCurve.getLength());
+      const STATIONS = Math.max(900, Math.min(3600, Math.round(totalLen / 1.8)));
+      const stationStepM = totalLen / STATIONS;
+      const cPos: THREE.Vector3[] = new Array(STATIONS);
+      const cFwdX = new Float32Array(STATIONS);
+      const cFwdZ = new Float32Array(STATIONS);
+      const cLeftX = new Float32Array(STATIONS);
+      const cLeftZ = new Float32Array(STATIONS);
+
+      for (let i = 0; i < STATIONS; i++) {
+        const u = i / STATIONS;
+        const p = targetCurve.getPointAt(u);
+        const t = targetCurve.getTangentAt(u);
+        const lenXZ = Math.hypot(t.x, t.z) || 1;
+        const fx = t.x / lenXZ;
+        const fz = t.z / lenXZ;
+        cPos[i] = p;
+        cFwdX[i] = fx;
+        cFwdZ[i] = fz;
+        cLeftX[i] = fz;
+        cLeftZ[i] = -fx;
+      }
+
+      const maxSearchDist = Math.max(24, fallbackHalfW * 3.0);
+      const maxSearchSq = maxSearchDist * maxSearchDist;
+      const maxGapStations = Math.max(4, Math.round(50 / Math.max(0.5, stationStepM)));
+
+      const findNearestStation = (p: THREE.Vector3, hint: number): number => {
+        if (hint >= 0) {
+          let bestI = hint;
+          let bestDSq = Infinity;
+          for (let d = -30; d <= 30; d++) {
+            const idx = ((hint + d) % STATIONS + STATIONS) % STATIONS;
+            const dx = p.x - cPos[idx].x;
+            const dz = p.z - cPos[idx].z;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < bestDSq) {
+              bestDSq = dSq;
+              bestI = idx;
+            }
+          }
+          if (bestDSq <= maxSearchSq * 1.5) return bestI;
+        }
+        let bestI = 0;
+        let bestDSq = Infinity;
+        for (let i = 0; i < STATIONS; i++) {
+          const dx = p.x - cPos[i].x;
+          const dz = p.z - cPos[i].z;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < bestDSq) {
+            bestDSq = dSq;
+            bestI = i;
+          }
+        }
+        return bestI;
+      };
+
+      const matchChannel = (
+        strokes: THREE.Vector3[][],
+        expectedSign: 1 | -1
+      ): { pts: (THREE.Vector3 | null)[]; lats: Float32Array } => {
+        const pts: (THREE.Vector3 | null)[] = new Array(STATIONS).fill(null);
+        const lats = new Float32Array(STATIONS);
+        const hitQuality = new Uint8Array(STATIONS);
+
+        for (const stroke of strokes) {
+          if (stroke.length < 2) continue;
+          const nearest = new Int32Array(stroke.length);
+          let hint = -1;
+          for (let k = 0; k < stroke.length; k++) {
+            hint = findNearestStation(stroke[k], hint);
+            nearest[k] = hint;
+          }
+
+          for (let k = 0; k < stroke.length - 1; k++) {
+            const A = stroke[k];
+            const B = stroke[k + 1];
+            const iA = nearest[k];
+            const iB = nearest[k + 1];
+            let delta = iB - iA;
+            if (delta > STATIONS * 0.5) delta -= STATIONS;
+            if (delta < -STATIONS * 0.5) delta += STATIONS;
+
+            const candidateIndices: number[] = [];
+            if (Math.abs(delta) <= 80) {
+              const startD = Math.min(0, delta) - 10;
+              const endD = Math.max(0, delta) + 10;
+              for (let d = startD; d <= endD; d++) {
+                candidateIndices.push(((iA + d) % STATIONS + STATIONS) % STATIONS);
+              }
+            } else {
+              for (let d = -12; d <= 12; d++) {
+                candidateIndices.push(((iA + d) % STATIONS + STATIONS) % STATIONS);
+                candidateIndices.push(((iB + d) % STATIONS + STATIONS) % STATIONS);
+              }
+            }
+
+            for (let ci = 0; ci < candidateIndices.length; ci++) {
+              const i = candidateIndices[ci];
+              const zA = (A.x - cPos[i].x) * cFwdX[i] + (A.z - cPos[i].z) * cFwdZ[i];
+              const zB = (B.x - cPos[i].x) * cFwdX[i] + (B.z - cPos[i].z) * cFwdZ[i];
+              if ((zA <= 0 && zB >= 0) || (zA >= 0 && zB <= 0)) {
+                const denom = zA - zB;
+                const t = Math.abs(denom) > 1e-6 ? THREE.MathUtils.clamp(zA / denom, 0, 1) : 0.5;
+                const px = A.x + (B.x - A.x) * t;
+                const py = A.y + (B.y - A.y) * t;
+                const pz = A.z + (B.z - A.z) * t;
+                const lat = (px - cPos[i].x) * cLeftX[i] + (pz - cPos[i].z) * cLeftZ[i];
+                if (Math.abs(lat) > maxSearchDist) continue;
+                const isPreferred = lat * expectedSign > 0.2;
+                const isFallback = !isPreferred && lat * expectedSign > -2.5;
+                if (!isPreferred && !isFallback) continue;
+                const q = isPreferred ? 2 : 1;
+                if (
+                  hitQuality[i] === 0 ||
+                  q > hitQuality[i] ||
+                  (q === hitQuality[i] && Math.abs(lat) < Math.abs(lats[i]))
+                ) {
+                  hitQuality[i] = q;
+                  lats[i] = lat;
+                  pts[i] = new THREE.Vector3(px, py, pz);
+                }
+              }
+            }
+          }
+        }
+
+        // Smoothly bridge short gaps (e.g., pit lane openings or tiny stroke splits <= 50m) along curve coordinates
+        let firstValid = -1;
+        for (let i = 0; i < STATIONS; i++) {
+          if (hitQuality[i] > 0) {
+            firstValid = i;
+            break;
+          }
+        }
+        if (firstValid >= 0) {
+          let prevValid = firstValid;
+          for (let step = 1; step <= STATIONS; step++) {
+            const idx = (firstValid + step) % STATIONS;
+            if (hitQuality[idx] > 0) {
+              const gapSteps = ((idx - prevValid) % STATIONS + STATIONS) % STATIONS;
+              if (gapSteps > 1 && gapSteps <= maxGapStations + 1) {
+                const pStart = pts[prevValid]!;
+                const pEnd = pts[idx]!;
+                const latStart = lats[prevValid];
+                const latEnd = lats[idx];
+                for (let g = 1; g < gapSteps; g++) {
+                  const j = (prevValid + g) % STATIONS;
+                  const a = g / gapSteps;
+                  const lat = THREE.MathUtils.lerp(latStart, latEnd, a);
+                  const y = THREE.MathUtils.lerp(pStart.y, pEnd.y, a);
+                  lats[j] = lat;
+                  pts[j] = new THREE.Vector3(
+                    cPos[j].x + cLeftX[j] * lat,
+                    y,
+                    cPos[j].z + cLeftZ[j] * lat
+                  );
+                }
+              }
+              prevValid = idx;
+            }
+          }
+        }
+
+        return { pts, lats };
+      };
+
+      const leftMatch = matchChannel(leftStrokes, 1);
+      const rightMatch = matchChannel(rightStrokes, -1);
+
+      return {
+        stations: STATIONS,
+        stationStepM,
+        cPos,
+        cLeftX,
+        cLeftZ,
+        leftPts: leftMatch.pts,
+        rightPts: rightMatch.pts,
+        leftLats: leftMatch.lats,
+        rightLats: rightMatch.lats,
+        sampleAtU: (u: number) => {
+          const nu = ((u % 1) + 1) % 1;
+          const f = nu * STATIONS;
+          const i0 = Math.floor(f) % STATIONS;
+          const i1 = (i0 + 1) % STATIONS;
+          const a = f - Math.floor(f);
+          const lp0 = leftMatch.pts[i0];
+          const lp1 = leftMatch.pts[i1];
+          const rp0 = rightMatch.pts[i0];
+          const rp1 = rightMatch.pts[i1];
+          const left = lp0 && lp1 ? lp0.clone().lerp(lp1, a) : (lp0 ?? lp1)?.clone() ?? null;
+          const right = rp0 && rp1 ? rp0.clone().lerp(rp1, a) : (rp0 ?? rp1)?.clone() ?? null;
+          return { left, right };
+        },
+      };
+    };
 
     const rebuildSavedEdgeLines = (
       edges: TrackEdgesData | undefined,
       _glb: LoadedGlbTrack | null,
-      editorOpen = isEditorOpenRef.current
+      editorOpen = isEditorOpenRef.current,
+      precomputedSlices: TrackEdgeSliceData | null = currentEdgeSlices
     ) => {
       disposeSavedEdgeLinesGroup();
       const leftPts = edges?.leftEdgePoints;
@@ -2241,7 +2482,243 @@ function RaceCircuit3D({
           addEditorRibbon(curbPts, edges?.curbStrokeLengths, false, curbGoldMat, 5);
         }
       } else {
-        // Race mode: auto-generate thin white lines (#e6e8ec, 0.18m) inset 0.04m (4 cm) toward track interior
+        const sliceData =
+          hasLeft && hasRight
+            ? precomputedSlices ?? buildTrackEdgeSlices(edges, activeCurve, trackHalfWidth)
+            : null;
+
+        // 1. Clean uniform asphalt cover (#2c2f36, roughness 0.90) strictly between Bordo Sinistro & Bordo Destro (+0.008m)
+        if (sliceData) {
+          const STATIONS = sliceData.stations;
+          const validSlice = new Uint8Array(STATIONS);
+          for (let i = 0; i < STATIONS; i++) {
+            const lp = sliceData.leftPts[i];
+            const rp = sliceData.rightPts[i];
+            if (lp && rp && sliceData.leftLats[i] > sliceData.rightLats[i] + 1.5) {
+              validSlice[i] = 1;
+            }
+          }
+
+          const runs: number[][] = [];
+          let firstInvalid = -1;
+          for (let i = 0; i < STATIONS; i++) {
+            if (!validSlice[i]) {
+              firstInvalid = i;
+              break;
+            }
+          }
+          if (firstInvalid === -1) {
+            const closedRun: number[] = new Array(STATIONS + 1);
+            for (let i = 0; i < STATIONS; i++) closedRun[i] = i;
+            closedRun[STATIONS] = 0;
+            runs.push(closedRun);
+          } else {
+            let cur: number[] = [];
+            for (let step = 0; step < STATIONS; step++) {
+              const idx = (firstInvalid + 1 + step) % STATIONS;
+              if (validSlice[idx]) {
+                cur.push(idx);
+              } else if (cur.length > 0) {
+                if (cur.length >= 2) runs.push(cur);
+                cur = [];
+              }
+            }
+            if (cur.length >= 2) runs.push(cur);
+          }
+
+          if (runs.length > 0) {
+            const cleanAsphaltMat = new THREE.MeshStandardMaterial({
+              color: 0x2c2f36,
+              roughness: 0.9,
+              metalness: 0.04,
+              side: THREE.DoubleSide,
+              polygonOffset: true,
+              polygonOffsetFactor: -1,
+              polygonOffsetUnits: -1,
+            });
+            savedEdgeLinesDisposables.push(cleanAsphaltMat);
+
+            const COLS = 5; // 5 transverse samples (0, 0.25, 0.5, 0.75, 1.0) to hug road crown/camber cleanly
+            for (const run of runs) {
+              const rows = run.length;
+              const positions = new Float32Array(rows * COLS * 3);
+              const uvs = new Float32Array(rows * COLS * 2);
+              const indices: number[] = [];
+
+              for (let r = 0; r < rows; r++) {
+                const idx = run[r];
+                const rp = sliceData.rightPts[idx]!;
+                const lp = sliceData.leftPts[idx]!;
+                for (let c = 0; c < COLS; c++) {
+                  const s = c / (COLS - 1);
+                  const vx = THREE.MathUtils.lerp(rp.x, lp.x, s);
+                  const vz = THREE.MathUtils.lerp(rp.z, lp.z, s);
+                  const lerpY = THREE.MathUtils.lerp(rp.y, lp.y, s);
+                  let vy = lerpY + 0.008;
+                  if (_glb && c > 0 && c < COLS - 1) {
+                    const sampled = _glb.sampleGroundYNear(vx, lerpY, vz, lerpY);
+                    const clampedY = THREE.MathUtils.clamp(sampled, lerpY - 0.15, lerpY + 0.35);
+                    vy = Math.max(lerpY, clampedY) + 0.008;
+                  }
+                  const pBase = (r * COLS + c) * 3;
+                  positions[pBase] = vx;
+                  positions[pBase + 1] = vy;
+                  positions[pBase + 2] = vz;
+
+                  const uvBase = (r * COLS + c) * 2;
+                  uvs[uvBase] = s;
+                  uvs[uvBase + 1] = r * 0.25;
+                }
+              }
+
+              for (let r = 0; r < rows - 1; r++) {
+                for (let c = 0; c < COLS - 1; c++) {
+                  const a = r * COLS + c;
+                  const b = a + 1;
+                  const cIdx = (r + 1) * COLS + c;
+                  const d = cIdx + 1;
+                  indices.push(a, cIdx, b, b, cIdx, d);
+                }
+              }
+
+              const asphaltGeo = new THREE.BufferGeometry();
+              asphaltGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+              asphaltGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+              asphaltGeo.setIndex(indices);
+              asphaltGeo.computeVertexNormals();
+              savedEdgeLinesDisposables.push(asphaltGeo);
+
+              const asphaltMesh = new THREE.Mesh(asphaltGeo, cleanAsphaltMat);
+              asphaltMesh.castShadow = false;
+              asphaltMesh.receiveShadow = true;
+              asphaltMesh.renderOrder = 1;
+              group.add(asphaltMesh);
+            }
+          }
+
+          // 2. F1 Start/Finish Line at trackProgress = 0 (0.45m solid white line + 3 alternating B/W checkered rows at +0.017m)
+          const sf = sliceData.sampleAtU(0);
+          if (sf.left && sf.right) {
+            const sfRight = sf.right;
+            const sfLeft = sf.left;
+            const sfWidth = Math.hypot(sfLeft.x - sfRight.x, sfLeft.z - sfRight.z);
+            if (sfWidth >= 3.0) {
+              const rx = (sfLeft.x - sfRight.x) / sfWidth;
+              const rz = (sfLeft.z - sfRight.z) / sfWidth;
+              const fx = -rz;
+              const fz = rx;
+
+              const numCols = Math.max(10, Math.round(sfWidth / 0.65));
+              const sqSize = sfWidth / numCols;
+              const numRows = 3;
+              const whiteLineDepth = 0.45;
+
+              const colX = new Float32Array(numCols + 1);
+              const colZ = new Float32Array(numCols + 1);
+              const colY = new Float32Array(numCols + 1);
+              for (let c = 0; c <= numCols; c++) {
+                const s = c / numCols;
+                const x = THREE.MathUtils.lerp(sfRight.x, sfLeft.x, s);
+                const z = THREE.MathUtils.lerp(sfRight.z, sfLeft.z, s);
+                const lerpY = THREE.MathUtils.lerp(sfRight.y, sfLeft.y, s);
+                let baseY = lerpY;
+                if (_glb) {
+                  const sampled = _glb.sampleGroundYNear(x, lerpY, z, lerpY);
+                  baseY = Math.max(lerpY, THREE.MathUtils.clamp(sampled, lerpY - 0.15, lerpY + 0.35));
+                }
+                colX[c] = x;
+                colZ[c] = z;
+                colY[c] = baseY + 0.017;
+              }
+
+              const whitePos: number[] = [];
+              const whiteIdx: number[] = [];
+              const blackPos: number[] = [];
+              const blackIdx: number[] = [];
+
+              const pushQuad = (
+                posArr: number[],
+                idxArr: number[],
+                c0: number,
+                c1: number,
+                z0: number,
+                z1: number
+              ) => {
+                const base = posArr.length / 3;
+                posArr.push(
+                  colX[c0] + fx * z0, colY[c0], colZ[c0] + fz * z0,
+                  colX[c1] + fx * z0, colY[c1], colZ[c1] + fz * z0,
+                  colX[c0] + fx * z1, colY[c0], colZ[c0] + fz * z1,
+                  colX[c1] + fx * z1, colY[c1], colZ[c1] + fz * z1
+                );
+                idxArr.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+              };
+
+              // Continuous 0.45m white timing/finish line right at trackProgress = 0
+              for (let c = 0; c < numCols; c++) {
+                pushQuad(whitePos, whiteIdx, c, c + 1, 0, whiteLineDepth);
+              }
+              // 3 alternating black & white checkered rows immediately adjacent behind the finish line
+              for (let r = 0; r < numRows; r++) {
+                const z0 = -(r + 1) * sqSize;
+                const z1 = -r * sqSize;
+                for (let c = 0; c < numCols; c++) {
+                  if ((r + c) % 2 === 0) {
+                    pushQuad(whitePos, whiteIdx, c, c + 1, z0, z1);
+                  } else {
+                    pushQuad(blackPos, blackIdx, c, c + 1, z0, z1);
+                  }
+                }
+              }
+
+              if (whitePos.length > 0) {
+                const sfWhiteMat = new THREE.MeshStandardMaterial({
+                  color: 0xf8fafc,
+                  roughness: 0.55,
+                  metalness: 0.04,
+                  side: THREE.DoubleSide,
+                  polygonOffset: true,
+                  polygonOffsetFactor: -3,
+                  polygonOffsetUnits: -3,
+                });
+                const sfWhiteGeo = new THREE.BufferGeometry();
+                sfWhiteGeo.setAttribute('position', new THREE.Float32BufferAttribute(whitePos, 3));
+                sfWhiteGeo.setIndex(whiteIdx);
+                sfWhiteGeo.computeVertexNormals();
+                savedEdgeLinesDisposables.push(sfWhiteMat, sfWhiteGeo);
+                const sfWhiteMesh = new THREE.Mesh(sfWhiteGeo, sfWhiteMat);
+                sfWhiteMesh.castShadow = false;
+                sfWhiteMesh.receiveShadow = true;
+                sfWhiteMesh.renderOrder = 4;
+                group.add(sfWhiteMesh);
+              }
+
+              if (blackPos.length > 0) {
+                const sfBlackMat = new THREE.MeshStandardMaterial({
+                  color: 0x111318,
+                  roughness: 0.72,
+                  metalness: 0.04,
+                  side: THREE.DoubleSide,
+                  polygonOffset: true,
+                  polygonOffsetFactor: -3,
+                  polygonOffsetUnits: -3,
+                });
+                const sfBlackGeo = new THREE.BufferGeometry();
+                sfBlackGeo.setAttribute('position', new THREE.Float32BufferAttribute(blackPos, 3));
+                sfBlackGeo.setIndex(blackIdx);
+                sfBlackGeo.computeVertexNormals();
+                savedEdgeLinesDisposables.push(sfBlackMat, sfBlackGeo);
+                const sfBlackMesh = new THREE.Mesh(sfBlackGeo, sfBlackMat);
+                sfBlackMesh.castShadow = false;
+                sfBlackMesh.receiveShadow = true;
+                sfBlackMesh.renderOrder = 4;
+                group.add(sfBlackMesh);
+              }
+            }
+          }
+        }
+
+        // 3. Race mode: thin white lines (#e6e8ec, 0.18m) inset 0.04m (4 cm) toward track interior at +0.016m
         const lineMat = new THREE.MeshStandardMaterial({
           color: 0xe6e8ec,
           roughness: 0.85,
@@ -2272,7 +2749,7 @@ function RaceCircuit3D({
           const strokes = closed ? [pts] : splitIntoStrokes(pts, strokeLengths);
           for (const st of strokes) {
             if (st.length < 2) continue;
-            const rawSamples = buildSmoothEdgeSamples(st, closed, undefined, 1.5, 0.02);
+            const rawSamples = buildSmoothEdgeSamples(st, closed, undefined, 1.5, 0.016);
             const n = rawSamples.length;
             if (n < 2) continue;
 
@@ -2339,7 +2816,7 @@ function RaceCircuit3D({
 
     rebuildSavedEdgeLinesFnRef.current = () => {
       if (activeGlb && currentSavedEdges) {
-        rebuildSavedEdgeLines(currentSavedEdges, activeGlb, isEditorOpenRef.current);
+        rebuildSavedEdgeLines(currentSavedEdges, activeGlb, isEditorOpenRef.current, currentEdgeSlices);
       }
     };
 
@@ -2422,11 +2899,13 @@ function RaceCircuit3D({
 
       const maxSafeLat = Math.min(2.35, halfW * 0.46);
       const latMag = Math.min(1.35, maxSafeLat, Math.max(0.75, halfW * 0.42));
-      const lateralOffset = (slotIndex % 2 === 0 ? -1 : 1) * latMag;
+      const anchorLat = startingGridAnchors[slotIndex]?.lateralOffset;
+      const lateralOffset =
+        anchorLat !== undefined ? anchorLat : (slotIndex % 2 === 0 ? -1 : 1) * latMag;
 
-      const carHalfLength = carLength * 0.5;
+      const backFromFrontLine = carFrontTip + 0.12;
       const carProgress =
-        boxProgress + (GRID_FRONT_LINE_INNER_Z - (carHalfLength + 0.15)) / safeLen;
+        boxProgress + (GRID_FRONT_LINE_INNER_Z - backFromFrontLine) / safeLen;
       const uCar = ((carProgress % 1) + 1) % 1;
 
       return { uBox, boxProgress, uCar, carProgress, lateralOffset, latMag };
@@ -2435,7 +2914,8 @@ function RaceCircuit3D({
     const rebuildStartingGrid = (
       targetCurve: THREE.CatmullRomCurve3,
       halfW: number,
-      glb: LoadedGlbTrack | null
+      glb: LoadedGlbTrack | null,
+      sliceData: TrackEdgeSliceData | null = null
     ) => {
       disposeGridGroup();
       startingGridAnchors.length = 0;
@@ -2462,7 +2942,23 @@ function RaceCircuit3D({
         const gTan = targetCurve.getTangentAt(u).normalize();
         const fwdXZ = new THREE.Vector3(gTan.x, 0, gTan.z).normalize();
         const sideXZ = new THREE.Vector3().crossVectors(_up, fwdXZ).normalize();
-        const sideOffset = slot.lateralOffset;
+
+        let sideOffset = slot.lateralOffset;
+        let edgeSurfaceY: number | null = null;
+        if (sliceData) {
+          const slice = sliceData.sampleAtU(u);
+          if (slice.left && slice.right) {
+            const leftLat = (slice.left.x - gp.x) * sideXZ.x + (slice.left.z - gp.z) * sideXZ.z;
+            const rightLat = (slice.right.x - gp.x) * sideXZ.x + (slice.right.z - gp.z) * sideXZ.z;
+            if (leftLat > rightLat + 3.5) {
+              const realCenterLat = (leftLat + rightLat) * 0.5;
+              const realWidth = leftLat - rightLat;
+              const rowSign = i % 2 === 0 ? -1 : 1;
+              sideOffset = realCenterLat + rowSign * (realWidth * 0.26);
+              edgeSurfaceY = (slice.left.y + slice.right.y) * 0.5;
+            }
+          }
+        }
 
         const cx = gp.x + sideXZ.x * sideOffset;
         const cz = gp.z + sideXZ.z * sideOffset;
@@ -2470,12 +2966,13 @@ function RaceCircuit3D({
         const fwd3D = fwdXZ.clone();
 
         if (glb) {
-          const fallbackY = gp.y - 0.34;
+          const fallbackY = edgeSurfaceY ?? gp.y - 0.34;
           const hC = glb.sampleGroundYNear(cx, gp.y, cz, fallbackY);
           const hF = glb.sampleGroundYNear(cx + fwdXZ.x * 2.1, gp.y, cz + fwdXZ.z * 2.1, hC);
           const hR = glb.sampleGroundYNear(cx - fwdXZ.x * 2.1, gp.y, cz - fwdXZ.z * 2.1, hC);
           const slope = THREE.MathUtils.clamp((hF - hR) / 4.2, -0.2, 0.2);
-          cy = Math.max(hC, (hF + hR) * 0.5) + 0.06;
+          const baseGroundY = Math.max(hC, (hF + hR) * 0.5, edgeSurfaceY ?? -Infinity);
+          cy = baseGroundY + 0.025;
           fwd3D.set(fwdXZ.x, slope, fwdXZ.z).normalize();
         }
 
@@ -2522,7 +3019,7 @@ function RaceCircuit3D({
     };
 
     if (!glbTrack) {
-      rebuildStartingGrid(curve, trackHalfWidth, null);
+      rebuildStartingGrid(curve, trackHalfWidth, null, null);
     }
 
     // Shared curve rotation helper lives in src/utils/trackPitGeometry.ts so editor and race match 1:1
@@ -3111,6 +3608,7 @@ function RaceCircuit3D({
           scHandle.group.scale.setScalar(0.72);
           carLength = baseCarLength * GLB_CAR_SCALE;
           carWidth = baseCarWidth * GLB_CAR_SCALE;
+          carFrontTip = carFrontTipLocal * GLB_CAR_SCALE;
 
           // Compute exact real track bounding box center & max radius for Panoramica & inward pit lane side
           const bSize = new THREE.Vector3();
@@ -3200,19 +3698,19 @@ function RaceCircuit3D({
             detectRealPitLaneOnStraight(loaded);
             bakeNativeGlbPitStalls(loaded);
           }
-          // Align all 20 starting grid boxes cleanly onto the real .glb asphalt before S/F
-          rebuildStartingGrid(activeCurve, trackHalfWidth, loaded);
-
-          // Load optional user-traced track edge lines & curb limits for anti-grass containment
+          // Load optional user-traced track edge lines & curb limits for anti-grass containment, clean asphalt & centered grid
           const savedEdges = loadAllTrackEdges()[glbTrack.key];
           currentSavedEdges = savedEdges;
+          currentEdgeSlices = buildTrackEdgeSlices(savedEdges, activeCurve, trackHalfWidth);
           edgeBoundaryLookup = createTrackEdgeBoundaryLookup(
             activeCurve,
             savedEdges,
             trackHalfWidth,
             carWidth * 0.5 + 0.04
           );
-          rebuildSavedEdgeLines(savedEdges, loaded, isEditorOpenRef.current);
+          // Align all 20 starting grid boxes cleanly onto the real .glb asphalt before S/F (centered between traced edges if present)
+          rebuildStartingGrid(activeCurve, trackHalfWidth, loaded, currentEdgeSlices);
+          rebuildSavedEdgeLines(savedEdges, loaded, isEditorOpenRef.current, currentEdgeSlices);
 
           // Mark circuit ready (triggers Intro TV fade-out and allows F1 lights to start!)
           isCircuitReady = true;
@@ -3224,11 +3722,13 @@ function RaceCircuit3D({
           console.warn('[GLB Track Loader] Failed to load GLB track:', err);
           proceduralGroup.visible = true;
           currentCarMeshScale = 1.0;
+          carFrontTip = carFrontTipLocal;
           trackHalfWidth = HALF_TRACK;
           currentSavedEdges = undefined;
+          currentEdgeSlices = null;
           edgeBoundaryLookup = null;
           disposeSavedEdgeLinesGroup();
-          rebuildStartingGrid(curve, trackHalfWidth, null);
+          rebuildStartingGrid(curve, trackHalfWidth, null, null);
           isCircuitReady = true;
           onGlbStatusRef.current?.({
             phase: 'FALLBACK',
@@ -4064,8 +4564,7 @@ function RaceCircuit3D({
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
           const slot = getGridSlotPlacement(gridSlot, totalTrackLength, trackHalfWidth);
           const anchor = startingGridAnchors[gridSlot];
-          const carHalfLength = carLength * 0.5;
-          const backFromFrontLine = carHalfLength + 0.15;
+          const backFromFrontLine = carFrontTip + 0.12;
 
           if (anchor) {
             const carProgress =
