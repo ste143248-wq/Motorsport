@@ -1272,20 +1272,17 @@ export default function TrackPitEditorModal({
           const newStroke = allPts.slice(splitAt);
           const wasClosed = closedKey ? Boolean(prev[closedKey]) : false;
 
-          const endSnap = findClosestOpenStrokeEndpoint(
-            prevPts,
-            prev[lenKey],
-            wasClosed,
-            endTuple,
-            3.0
-          );
+          const isCurbChannel = ch === 'curb';
+          const endSnap = isCurbChannel
+            ? null
+            : findClosestOpenStrokeEndpoint(prevPts, prev[lenKey], wasClosed, endTuple, 3.0);
 
           const result = bridgeFreehandStrokeWithEndpoints(
             prevPts,
             prev[lenKey],
             wasClosed,
             newStroke,
-            startSnap,
+            isCurbChannel ? null : startSnap,
             endSnap,
             closedKey !== null
           );
@@ -1353,8 +1350,11 @@ export default function TrackPitEditorModal({
       const hitRadiusPx = isTouch ? 26 : 22;
       let best: ControlNodeHandle | null = null;
       let bestDistSq = hitRadiusPx * hitRadiusPx;
+      const isCurbActive = edgeChannelRef.current === 'curb';
       for (let i = 0; i < controlNodeHandles.length; i++) {
         const h = controlNodeHandles[i];
+        // Total protection of red boundary lines while editing Cordolo Esterno
+        if (isCurbActive && h.channel !== 'curb') continue;
         _projVec.copy(h.mesh.position).project(activeCam);
         if (_projVec.z < -1 || _projVec.z > 1) continue;
         const sx = rect.left + (_projVec.x * 0.5 + 0.5) * rect.width;
@@ -1408,6 +1408,8 @@ export default function TrackPitEditorModal({
 
       for (let i = 0; i < edgeRibbonPickSegments.length; i++) {
         const seg = edgeRibbonPickSegments[i];
+        // Total protection of red boundary lines while editing Cordolo Esterno
+        if (activeCh === 'curb' && seg.channel !== 'curb') continue;
         const abx = seg.bx - seg.ax;
         const abz = seg.bz - seg.az;
         const abLenSq = abx * abx + abz * abz;
@@ -1535,6 +1537,7 @@ export default function TrackPitEditorModal({
       index: number,
       mesh: THREE.Mesh | null
     ) => {
+      if (edgeChannelRef.current === 'curb' && channel !== 'curb') return;
       nodeDrag.active = true;
       nodeDrag.pointerId = e.pointerId;
       nodeDrag.pointerType = e.pointerType;
@@ -1555,6 +1558,7 @@ export default function TrackPitEditorModal({
     };
 
     const handleEdgeNodePointerDown = (e: PointerEvent, nodeHit: ControlNodeHandle) => {
+      if (edgeChannelRef.current === 'curb' && nodeHit.channel !== 'curb') return;
       const now = performance.now();
       if (
         lastNodeTap &&
@@ -1614,14 +1618,10 @@ export default function TrackPitEditorModal({
           updatedPts[idx] = finalTuple;
 
           const closed = closedKey ? Boolean(prev[closedKey]) : false;
-          const snapHit = findStrokeEndpointSnap(
-            updatedPts,
-            prev[lenKey],
-            closed,
-            idx,
-            finalTuple,
-            2.5
-          );
+          const snapHit =
+            ch === 'curb'
+              ? null
+              : findStrokeEndpointSnap(updatedPts, prev[lenKey], closed, idx, finalTuple, 2.5);
           if (snapHit) {
             lastInsertedNodeRef.current = null;
             const merged = mergeTwoEdgeStrokes(
@@ -1684,16 +1684,20 @@ export default function TrackPitEditorModal({
             const hp = raycastAsphaltPoint(e.clientX, e.clientY);
             if (!hp) return;
             const curEd = edgesDataRef.current;
+            const activeCh = edgeChannelRef.current;
             const { ptsKey: chPtsKey, lenKey: chLenKey, closedKey: chClosedKey } = getEdgeChannelKeys(
-              edgeChannelRef.current
+              activeCh
             );
-            const startSnap = findClosestOpenStrokeEndpoint(
-              curEd[chPtsKey],
-              curEd[chLenKey],
-              chClosedKey ? Boolean(curEd[chClosedKey]) : false,
-              [Math.round(hp.x * 100) / 100, Math.round(hp.y * 100) / 100, Math.round(hp.z * 100) / 100],
-              3.0
-            );
+            const startSnap =
+              activeCh === 'curb'
+                ? null
+                : findClosestOpenStrokeEndpoint(
+                    curEd[chPtsKey],
+                    curEd[chLenKey],
+                    chClosedKey ? Boolean(curEd[chClosedKey]) : false,
+                    [Math.round(hp.x * 100) / 100, Math.round(hp.y * 100) / 100, Math.round(hp.z * 100) / 100],
+                    3.0
+                  );
             if (!startSnap) {
               const segHit = findNearestEdgeSegmentInsert(hp, 2.5);
               if (segHit) {
@@ -1779,16 +1783,20 @@ export default function TrackPitEditorModal({
             const hp = raycastAsphaltPoint(e.clientX, e.clientY);
             if (!hp) return;
             const curEd = edgesDataRef.current;
+            const activeCh = edgeChannelRef.current;
             const { ptsKey: chPtsKey, lenKey: chLenKey, closedKey: chClosedKey } = getEdgeChannelKeys(
-              edgeChannelRef.current
+              activeCh
             );
-            const startSnap = findClosestOpenStrokeEndpoint(
-              curEd[chPtsKey],
-              curEd[chLenKey],
-              chClosedKey ? Boolean(curEd[chClosedKey]) : false,
-              [Math.round(hp.x * 100) / 100, Math.round(hp.y * 100) / 100, Math.round(hp.z * 100) / 100],
-              3.0
-            );
+            const startSnap =
+              activeCh === 'curb'
+                ? null
+                : findClosestOpenStrokeEndpoint(
+                    curEd[chPtsKey],
+                    curEd[chLenKey],
+                    chClosedKey ? Boolean(curEd[chClosedKey]) : false,
+                    [Math.round(hp.x * 100) / 100, Math.round(hp.y * 100) / 100, Math.round(hp.z * 100) / 100],
+                    3.0
+                  );
             if (!startSnap) {
               const segHit = findNearestEdgeSegmentInsert(hp, 2.5);
               if (segHit) {
@@ -1839,18 +1847,20 @@ export default function TrackPitEditorModal({
         const hp = raycastAsphaltPoint(e.clientX, e.clientY);
         if (hp) {
           const curEd = edgesDataRef.current;
+          const activeCh = edgeChannelRef.current;
           const { ptsKey: chPtsKey, lenKey: chLenKey, closedKey: chClosedKey } = getEdgeChannelKeys(
-            edgeChannelRef.current
+            activeCh
           );
-          const startSnap = isFreehandEdgeModeRef.current
-            ? findClosestOpenStrokeEndpoint(
-                curEd[chPtsKey],
-                curEd[chLenKey],
-                chClosedKey ? Boolean(curEd[chClosedKey]) : false,
-                [Math.round(hp.x * 100) / 100, Math.round(hp.y * 100) / 100, Math.round(hp.z * 100) / 100],
-                3.0
-              )
-            : null;
+          const startSnap =
+            isFreehandEdgeModeRef.current && activeCh !== 'curb'
+              ? findClosestOpenStrokeEndpoint(
+                  curEd[chPtsKey],
+                  curEd[chLenKey],
+                  chClosedKey ? Boolean(curEd[chClosedKey]) : false,
+                  [Math.round(hp.x * 100) / 100, Math.round(hp.y * 100) / 100, Math.round(hp.z * 100) / 100],
+                  3.0
+                )
+              : null;
           if (!startSnap) {
             const segHit = findNearestEdgeSegmentInsert(hp, 2.5);
             if (segHit) {
@@ -1927,7 +1937,7 @@ export default function TrackPitEditorModal({
           nodeDrag.channel
         );
         const curPts = curEd[dragPtsKey];
-        if (curPts) {
+        if (curPts && nodeDrag.channel !== 'curb') {
           const curClosed = dragClosedKey ? Boolean(curEd[dragClosedKey]) : false;
           const snapHit = findStrokeEndpointSnap(
             curPts,
@@ -2448,6 +2458,17 @@ export default function TrackPitEditorModal({
           polygonOffsetFactor: -3,
           polygonOffsetUnits: -3,
         });
+        const curbEdgeMat = new THREE.MeshStandardMaterial({
+          color: 0xffd000,
+          emissive: 0xffd000,
+          emissiveIntensity: 0.55,
+          roughness: 0.45,
+          metalness: 0.0,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -4,
+          polygonOffsetUnits: -4,
+        });
         const nodeGeo = new THREE.SphereGeometry(0.62, 10, 10);
         const nodeMatActive = new THREE.MeshStandardMaterial({
           color: 0xff1e27,
@@ -2461,31 +2482,65 @@ export default function TrackPitEditorModal({
           emissiveIntensity: 0.55,
           roughness: 0.4,
         });
+        const curbNodeMatActive = new THREE.MeshStandardMaterial({
+          color: 0xffd000,
+          emissive: 0xffd000,
+          emissiveIntensity: 0.9,
+          roughness: 0.25,
+        });
+        const curbNodeMatOther = new THREE.MeshStandardMaterial({
+          color: 0xeab308,
+          emissive: 0xca8a04,
+          emissiveIntensity: 0.55,
+          roughness: 0.35,
+        });
         const ringGeo = new THREE.SphereGeometry(0.84, 10, 10);
         const ringMat = new THREE.MeshBasicMaterial({
           color: 0xffffff,
           side: THREE.BackSide,
         });
-        overlayDisposables.push(redEdgeMat, nodeGeo, nodeMatActive, nodeMatOther, ringGeo, ringMat);
+        overlayDisposables.push(
+          redEdgeMat,
+          curbEdgeMat,
+          nodeGeo,
+          nodeMatActive,
+          nodeMatOther,
+          curbNodeMatActive,
+          curbNodeMatOther,
+          ringGeo,
+          ringMat
+        );
 
         const pushControlNodes = (
           channel: EdgeChannel,
           edgePts: EdgePointTuple[]
         ) => {
-          const isChannelActive = edgeChannelRef.current === channel;
+          const activeCh = edgeChannelRef.current;
+          const isChannelActive = activeCh === channel;
+          const isCurb = channel === 'curb';
+          const isLockedByCurbMode = activeCh === 'curb' && !isCurb;
+          const mat = isCurb
+            ? isChannelActive
+              ? curbNodeMatActive
+              : curbNodeMatOther
+            : isChannelActive
+              ? nodeMatActive
+              : nodeMatOther;
           for (let ni = 0; ni < edgePts.length; ni++) {
             const p = edgePts[ni];
             const nodeY = p[1] + 0.25;
-            const nodeMesh = new THREE.Mesh(nodeGeo, isChannelActive ? nodeMatActive : nodeMatOther);
+            const nodeMesh = new THREE.Mesh(nodeGeo, mat);
             nodeMesh.position.set(p[0], nodeY, p[2]);
-            nodeMesh.renderOrder = 16;
+            nodeMesh.renderOrder = isCurb ? 17 : 16;
             const outline = new THREE.Mesh(ringGeo, ringMat);
-            outline.renderOrder = 15;
+            outline.renderOrder = isCurb ? 16 : 15;
             nodeMesh.add(outline);
             group.add(nodeMesh);
-            controlNodeHandles.push({ mesh: nodeMesh, channel, index: ni });
-            if (nodeDrag.active && nodeDrag.channel === channel && nodeDrag.index === ni) {
-              nodeDrag.mesh = nodeMesh;
+            if (!isLockedByCurbMode) {
+              controlNodeHandles.push({ mesh: nodeMesh, channel, index: ni });
+              if (nodeDrag.active && nodeDrag.channel === channel && nodeDrag.index === ni) {
+                nodeDrag.mesh = nodeMesh;
+              }
             }
           }
         };
@@ -2495,6 +2550,8 @@ export default function TrackPitEditorModal({
           strokeIndex: number,
           samples: THREE.Vector3[]
         ) => {
+          // Lock left/right pick segments while editing Cordolo Esterno
+          if (edgeChannelRef.current === 'curb' && channel !== 'curb') return;
           for (let si = 0; si < samples.length - 1; si++) {
             const a = samples[si];
             const b = samples[si + 1];
@@ -2537,39 +2594,21 @@ export default function TrackPitEditorModal({
         renderRedEdge('right', ed.rightEdgePoints, ed.rightStrokeLengths, Boolean(ed.rightEdgeClosed));
 
         if (ed.curbLimitPoints && ed.curbLimitPoints.length >= 1) {
-          const curbTex = createCurbStripeTexture();
-          const curbMat = new THREE.MeshStandardMaterial({
-            map: curbTex,
-            roughness: 0.8,
-            metalness: 0.0,
-            side: THREE.DoubleSide,
-            polygonOffset: true,
-            polygonOffsetFactor: -2,
-            polygonOffsetUnits: -2,
-          });
-          overlayDisposables.push(curbTex, curbMat);
           const curbStrokes = splitIntoStrokes(ed.curbLimitPoints, ed.curbStrokeLengths);
           for (let strokeIdx = 0; strokeIdx < curbStrokes.length; strokeIdx++) {
             const st = curbStrokes[strokeIdx];
             if (st.length < 2) continue;
             const samples = buildSmoothEdgeSamples(st, false, undefined, 1.5, 0.02);
             pushPickSegments('curb', strokeIdx, samples);
-            const curbGeo = buildEdgeRibbonGeometry(samples, false, 0.48);
-            const redGeo = buildEdgeRibbonGeometry(samples, false, 0.34);
-            if (curbGeo) {
-              overlayDisposables.push(curbGeo);
-              const curbMesh = new THREE.Mesh(curbGeo, curbMat);
-              curbMesh.renderOrder = 13;
-              group.add(curbMesh);
-            }
-            if (redGeo) {
-              overlayDisposables.push(redGeo);
-              const redMesh = new THREE.Mesh(redGeo, redEdgeMat);
-              redMesh.renderOrder = 14;
-              group.add(redMesh);
+            const goldGeo = buildEdgeRibbonGeometry(samples, false, 0.34);
+            if (goldGeo) {
+              overlayDisposables.push(goldGeo);
+              const goldMesh = new THREE.Mesh(goldGeo, curbEdgeMat);
+              goldMesh.renderOrder = 15;
+              group.add(goldMesh);
             }
           }
-          // Also expose draggable red control nodes on Cordolo Esterno
+          // Expose independent neon gold control nodes on Cordolo Esterno
           pushControlNodes('curb', ed.curbLimitPoints);
         }
       }

@@ -2198,12 +2198,25 @@ function RaceCircuit3D({
           polygonOffsetFactor: -3,
           polygonOffsetUnits: -3,
         });
-        savedEdgeLinesDisposables.push(redMat);
+        const curbGoldMat = new THREE.MeshStandardMaterial({
+          color: 0xffd000,
+          emissive: 0xffd000,
+          emissiveIntensity: 0.55,
+          roughness: 0.45,
+          metalness: 0.0,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -4,
+          polygonOffsetUnits: -4,
+        });
+        savedEdgeLinesDisposables.push(redMat, curbGoldMat);
 
-        const addRedRibbon = (
+        const addEditorRibbon = (
           pts: NonNullable<TrackEdgesData['leftEdgePoints']>,
           strokeLengths: number[] | undefined,
-          closed: boolean
+          closed: boolean,
+          mat: THREE.MeshStandardMaterial,
+          renderOrder: number
         ) => {
           const strokes = closed ? [pts] : splitIntoStrokes(pts, strokeLengths);
           for (const st of strokes) {
@@ -2212,20 +2225,20 @@ function RaceCircuit3D({
             const geo = buildEdgeRibbonGeometry(samples, closed, 0.34);
             if (!geo) continue;
             savedEdgeLinesDisposables.push(geo);
-            const mesh = new THREE.Mesh(geo, redMat);
-            mesh.renderOrder = 4;
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.renderOrder = renderOrder;
             group.add(mesh);
           }
         };
 
         if (hasLeft && leftPts) {
-          addRedRibbon(leftPts, edges?.leftStrokeLengths, Boolean(edges?.leftEdgeClosed));
+          addEditorRibbon(leftPts, edges?.leftStrokeLengths, Boolean(edges?.leftEdgeClosed), redMat, 4);
         }
         if (hasRight && rightPts) {
-          addRedRibbon(rightPts, edges?.rightStrokeLengths, Boolean(edges?.rightEdgeClosed));
+          addEditorRibbon(rightPts, edges?.rightStrokeLengths, Boolean(edges?.rightEdgeClosed), redMat, 4);
         }
         if (hasCurb && curbPts) {
-          addRedRibbon(curbPts, edges?.curbStrokeLengths, false);
+          addEditorRibbon(curbPts, edges?.curbStrokeLengths, false, curbGoldMat, 5);
         }
       } else {
         // Race mode: auto-generate thin white lines (#e6e8ec, 0.18m) inset 0.35m toward track interior
