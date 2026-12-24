@@ -2188,11 +2188,24 @@ function RaceCircuit3D({
       return THREE.MathUtils.clamp(sumHalfW / samples, 5.0, 11.0);
     };
 
+    const GRID_FRONT_BAR_DEPTH = 0.24;
+    const GRID_FRONT_BAR_CENTER_Z = 2.18;
+    const GRID_FRONT_LINE_INNER_Z = GRID_FRONT_BAR_CENTER_Z - GRID_FRONT_BAR_DEPTH * 0.5;
+    const GRID_SIDE_ARM_LEN = 1.3;
+    const GRID_SIDE_ARM_CENTER_Z = GRID_FRONT_LINE_INNER_Z - GRID_SIDE_ARM_LEN * 0.5;
+
+    const startingGridAnchors: Array<{
+      frontLineXZ: THREE.Vector3;
+      fwdXZ: THREE.Vector3;
+      lateralOffset: number;
+      boxProgress: number;
+    }> = [];
+
     const getGridSlotPlacement = (
       slotIndex: number,
       totalLen: number,
       halfW: number,
-      meshScale = currentCarMeshScale
+      _meshScale = currentCarMeshScale
     ) => {
       const safeLen = Math.max(500, totalLen);
       const uPitch = 8.5 / safeLen;
@@ -2203,10 +2216,9 @@ function RaceCircuit3D({
       const latMag = Math.min(1.35, maxSafeLat, Math.max(0.75, halfW * 0.42));
       const lateralOffset = (slotIndex % 2 === 0 ? -1 : 1) * latMag;
 
-      const carNoseOffset = 2.74 * CAR_SCALE * meshScale;
-      const frontLineInnerEdge = 2.02;
+      const carHalfLength = carLength * 0.5;
       const carProgress =
-        boxProgress - (carNoseOffset - frontLineInnerEdge) / safeLen + 2.5 / safeLen;
+        boxProgress + (GRID_FRONT_LINE_INNER_Z - (carHalfLength + 0.15)) / safeLen;
       const uCar = ((carProgress % 1) + 1) % 1;
 
       return { uBox, boxProgress, uCar, carProgress, lateralOffset, latMag };
@@ -2218,6 +2230,7 @@ function RaceCircuit3D({
       glb: LoadedGlbTrack | null
     ) => {
       disposeGridGroup();
+      startingGridAnchors.length = 0;
       const group = new THREE.Group();
       const mat = new THREE.MeshBasicMaterial({
         color: 0xf8fafc,
@@ -2226,9 +2239,9 @@ function RaceCircuit3D({
         polygonOffsetFactor: -3,
         polygonOffsetUnits: -3,
       });
-      const frontBarGeo = new THREE.PlaneGeometry(2.4, 0.24);
+      const frontBarGeo = new THREE.PlaneGeometry(2.4, GRID_FRONT_BAR_DEPTH);
       frontBarGeo.rotateX(-Math.PI / 2);
-      const sideBarGeo = new THREE.PlaneGeometry(0.24, 4.6);
+      const sideBarGeo = new THREE.PlaneGeometry(0.24, GRID_SIDE_ARM_LEN);
       sideBarGeo.rotateX(-Math.PI / 2);
       gridDisposables.push(mat, frontBarGeo, sideBarGeo);
 
@@ -2267,22 +2280,33 @@ function RaceCircuit3D({
         slotGroup.quaternion.setFromRotationMatrix(basis);
 
         const front = new THREE.Mesh(frontBarGeo, mat);
-        front.position.set(0, 0, 2.18);
+        front.position.set(0, 0, GRID_FRONT_BAR_CENTER_Z);
         front.castShadow = false;
         front.receiveShadow = true;
 
         const left = new THREE.Mesh(sideBarGeo, mat);
-        left.position.set(-1.08, 0, 0);
+        left.position.set(-1.08, 0, GRID_SIDE_ARM_CENTER_Z);
         left.castShadow = false;
         left.receiveShadow = true;
 
         const right = new THREE.Mesh(sideBarGeo, mat);
-        right.position.set(1.08, 0, 0);
+        right.position.set(1.08, 0, GRID_SIDE_ARM_CENTER_Z);
         right.castShadow = false;
         right.receiveShadow = true;
 
         slotGroup.add(front, left, right);
         group.add(slotGroup);
+
+        startingGridAnchors[i] = {
+          frontLineXZ: new THREE.Vector3(
+            cx + fwdXZ.x * GRID_FRONT_LINE_INNER_Z,
+            0,
+            cz + fwdXZ.z * GRID_FRONT_LINE_INNER_Z
+          ),
+          fwdXZ: fwdXZ.clone(),
+          lateralOffset: sideOffset,
+          boxProgress: slot.boxProgress,
+        };
       }
 
       scene.add(group);
@@ -3802,15 +3826,33 @@ function RaceCircuit3D({
           pitMotionMap.delete(car.driverId);
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
           const slot = getGridSlotPlacement(gridSlot, totalTrackLength, trackHalfWidth);
+          const anchor = startingGridAnchors[gridSlot];
+          const carHalfLength = carLength * 0.5;
+          const backFromFrontLine = carHalfLength + 0.15;
 
-          activeCurve.getPointAt(slot.uCar, _pt);
-          activeCurve.getTangentAt(slot.uCar, _tan).normalize();
-          _side.crossVectors(_up, _tan).normalize();
+          if (anchor) {
+            const carProgress =
+              anchor.boxProgress +
+              (GRID_FRONT_LINE_INNER_Z - backFromFrontLine) / Math.max(500, totalTrackLength);
+            const uCar = ((carProgress % 1) + 1) % 1;
+            activeCurve.getPointAt(uCar, _pt);
+            _tan.copy(anchor.fwdXZ);
+            _side.crossVectors(_up, _tan).normalize();
 
-          car.trackProgress = slot.carProgress;
-          car.smoothLateral = slot.lateralOffset;
-          _carPos.copy(_pt).addScaledVector(_side, slot.lateralOffset);
-          _carPos.y = activeGlb ? _pt.y : Y_CARS;
+            car.trackProgress = carProgress;
+            car.smoothLateral = anchor.lateralOffset;
+            _carPos.copy(anchor.frontLineXZ).addScaledVector(anchor.fwdXZ, -backFromFrontLine);
+            _carPos.y = activeGlb ? _pt.y : Y_CARS;
+          } else {
+            activeCurve.getPointAt(slot.uCar, _pt);
+            activeCurve.getTangentAt(slot.uCar, _tan).normalize();
+            _side.crossVectors(_up, _tan).normalize();
+
+            car.trackProgress = slot.carProgress;
+            car.smoothLateral = slot.lateralOffset;
+            _carPos.copy(_pt).addScaledVector(_side, slot.lateralOffset);
+            _carPos.y = activeGlb ? _pt.y : Y_CARS;
+          }
         } else if (car.inPitLane) {
           const gridSlot = gridSlotMap.get(car.driverId) ?? idx;
           // 10 dedicated team garages (both drivers of the same team share the same stall index 0..9)
