@@ -1065,11 +1065,11 @@ function getHorizontalTurnAngle(a: THREE.Vector3, b: THREE.Vector3): number {
 // Exact TV Broadcast 3/4 camera constants relative to followed car (forward = tangent, right = (-tangent.z, 0, tangent.x))
 const P1_CAM_BACK = 5.0;
 const P1_CAM_HEIGHT = 19.0;
-const P1_CAM_LOOK_AHEAD = 7.5;
+const P1_CAM_LOOK_AHEAD = 1.5;
 
 const P2_CAM_BACK = 5.0;
 const P2_CAM_HEIGHT = 19.0;
-const P2_CAM_LOOK_AHEAD = 7.5;
+const P2_CAM_LOOK_AHEAD = 1.5;
 
 const P_CAM_RIGHT = 24.0;
 const P_CAM_LOOK_Y = 0.4;
@@ -1077,7 +1077,7 @@ const P_CAM_LOOK_Y = 0.4;
 const MEDIA_CAM_BACK = 7.0;
 const MEDIA_CAM_RIGHT = 33.0;
 const MEDIA_CAM_HEIGHT = 26.5;
-const MEDIA_CAM_LOOK_AHEAD = 9.5;
+const MEDIA_CAM_LOOK_AHEAD = 1.5;
 const MEDIA_CAM_LOOK_Y = 0.4;
 
 function RaceCircuit3D({
@@ -2205,7 +2205,8 @@ function RaceCircuit3D({
 
       const carNoseOffset = 2.74 * CAR_SCALE * meshScale;
       const frontLineInnerEdge = 2.02;
-      const carProgress = boxProgress - (carNoseOffset - frontLineInnerEdge) / safeLen;
+      const carProgress =
+        boxProgress - (carNoseOffset - frontLineInnerEdge) / safeLen + 2.5 / safeLen;
       const uCar = ((carProgress % 1) + 1) % 1;
 
       return { uBox, boxProgress, uCar, carProgress, lateralOffset, latMag };
