@@ -39,15 +39,18 @@ import {
   sampleCustomPitPathAtOffset,
 } from '../../utils/trackPitGeometry';
 import {
+  bridgeFreehandStrokeWithEndpoints,
   buildEdgeRibbonGeometry,
   buildSmoothEdgeSamples,
   deleteAndSplitEdgeNode,
   EdgeChannel,
   EdgePointTuple,
+  findClosestOpenStrokeEndpoint,
   findStrokeEndpointSnap,
   loadAllTrackEdges,
   mergeNearestEdgeStrokes,
   mergeTwoEdgeStrokes,
+  OpenStrokeEndpointHit,
   saveTrackEdges,
   splitIntoStrokes,
   TrackEdgesData,
@@ -1149,7 +1152,9 @@ export default function TrackPitEditorModal({
       pointerType: 'mouse',
       startedAt: 0,
       lastPt: new THREE.Vector3(),
+      lastHoverPt: new THREE.Vector3(),
       count: 0,
+      startSnap: null as OpenStrokeEndpointHit | null,
     };
     interface ControlNodeHandle {
       mesh: THREE.Mesh;
@@ -1237,12 +1242,20 @@ export default function TrackPitEditorModal({
       setSaveFeedback(false);
     };
 
-    const finishFreehandStroke = () => {
+    const finishFreehandStroke = (releasePt?: THREE.Vector3 | null) => {
       if (!freehandStrokeActive.active) return;
       const addedCount = freehandStrokeActive.count;
+      const startSnap = freehandStrokeActive.startSnap;
+      const finalPt = releasePt ?? freehandStrokeActive.lastHoverPt;
+      const endTuple: EdgePointTuple = [
+        Math.round(finalPt.x * 100) / 100,
+        Math.round(finalPt.y * 100) / 100,
+        Math.round(finalPt.z * 100) / 100,
+      ];
       freehandStrokeActive.active = false;
       freehandStrokeActive.pointerId = -1;
       freehandStrokeActive.count = 0;
+      freehandStrokeActive.startSnap = null;
       if (addedCount > 0) {
         const ch = edgeChannelRef.current;
         lastInsertedNodeRef.current = null;
@@ -1254,20 +1267,37 @@ export default function TrackPitEditorModal({
           const closedKey =
             ch === 'left' ? 'leftEdgeClosed' : ch === 'right' ? 'rightEdgeClosed' : null;
           const allPts = prev[ptsKey] ?? [];
-          const prevCount = Math.max(0, allPts.length - addedCount);
+          const splitAt = Math.max(0, allPts.length - addedCount);
+          const prevPts = allPts.slice(0, splitAt);
+          const newStroke = allPts.slice(splitAt);
           const wasClosed = closedKey ? Boolean(prev[closedKey]) : false;
-          const prevLens =
-            prevCount > 0
-              ? wasClosed
-                ? [prevCount]
-                : splitIntoStrokes(allPts.slice(0, prevCount), prev[lenKey]).map((s) => s.length)
-              : [];
+
+          const endSnap = findClosestOpenStrokeEndpoint(
+            prevPts,
+            prev[lenKey],
+            wasClosed,
+            endTuple,
+            3.0
+          );
+
+          const result = bridgeFreehandStrokeWithEndpoints(
+            prevPts,
+            prev[lenKey],
+            wasClosed,
+            newStroke,
+            startSnap,
+            endSnap,
+            closedKey !== null
+          );
+
           return {
             ...prev,
-            ...(closedKey && prevCount > 0 && wasClosed ? { [closedKey]: false } : {}),
-            [lenKey]: [...prevLens, addedCount],
+            [ptsKey]: result.points,
+            [lenKey]: result.strokeLengths,
+            ...(closedKey ? { [closedKey]: result.closed } : {}),
           };
         });
+        setSaveFeedback(false);
       }
     };
 
@@ -1277,6 +1307,7 @@ export default function TrackPitEditorModal({
       freehandStrokeActive.active = false;
       freehandStrokeActive.pointerId = -1;
       freehandStrokeActive.count = 0;
+      freehandStrokeActive.startSnap = null;
       if (dropCount > 0) {
         const ch = edgeChannelRef.current;
         setEdgesData((prev) => {
@@ -1652,29 +1683,47 @@ export default function TrackPitEditorModal({
             }
             const hp = raycastAsphaltPoint(e.clientX, e.clientY);
             if (!hp) return;
-            const segHit = findNearestEdgeSegmentInsert(hp, 2.5);
-            if (segHit) {
-              const tuple: EdgePointTuple = [
-                Math.round(hp.x * 100) / 100,
-                Math.round(hp.y * 100) / 100,
-                Math.round(hp.z * 100) / 100,
-              ];
-              lastNodeTap = null;
-              insertEdgeNodeAt(segHit.channel, segHit.strokeIndex, segHit.insertIndex, tuple);
-              startNodeDrag(e, segHit.channel, segHit.insertIndex, null);
-              return;
+            const curEd = edgesDataRef.current;
+            const { ptsKey: chPtsKey, lenKey: chLenKey, closedKey: chClosedKey } = getEdgeChannelKeys(
+              edgeChannelRef.current
+            );
+            const startSnap = findClosestOpenStrokeEndpoint(
+              curEd[chPtsKey],
+              curEd[chLenKey],
+              chClosedKey ? Boolean(curEd[chClosedKey]) : false,
+              [Math.round(hp.x * 100) / 100, Math.round(hp.y * 100) / 100, Math.round(hp.z * 100) / 100],
+              3.0
+            );
+            if (!startSnap) {
+              const segHit = findNearestEdgeSegmentInsert(hp, 2.5);
+              if (segHit) {
+                const tuple: EdgePointTuple = [
+                  Math.round(hp.x * 100) / 100,
+                  Math.round(hp.y * 100) / 100,
+                  Math.round(hp.z * 100) / 100,
+                ];
+                lastNodeTap = null;
+                insertEdgeNodeAt(segHit.channel, segHit.strokeIndex, segHit.insertIndex, tuple);
+                startNodeDrag(e, segHit.channel, segHit.insertIndex, null);
+                return;
+              }
             }
+            const startVec = startSnap
+              ? new THREE.Vector3(startSnap.pt[0], startSnap.pt[1], startSnap.pt[2])
+              : hp;
             freehandStrokeActive.active = true;
             freehandStrokeActive.pointerId = e.pointerId;
             freehandStrokeActive.pointerType = 'pen';
             freehandStrokeActive.startedAt = performance.now();
             freehandStrokeActive.count = 0;
+            freehandStrokeActive.startSnap = startSnap;
+            freehandStrokeActive.lastHoverPt.copy(hp);
             try {
               renderer.domElement.setPointerCapture(e.pointerId);
             } catch {
               // ignore
             }
-            appendEdgeSample(hp);
+            appendEdgeSample(startVec);
           } else if (isDrawModeRef.current) {
             pointerDownPos = { x: e.clientX, y: e.clientY, active: true, id: e.pointerId };
           }
@@ -1729,29 +1778,47 @@ export default function TrackPitEditorModal({
             }
             const hp = raycastAsphaltPoint(e.clientX, e.clientY);
             if (!hp) return;
-            const segHit = findNearestEdgeSegmentInsert(hp, 2.5);
-            if (segHit) {
-              const tuple: EdgePointTuple = [
-                Math.round(hp.x * 100) / 100,
-                Math.round(hp.y * 100) / 100,
-                Math.round(hp.z * 100) / 100,
-              ];
-              lastNodeTap = null;
-              insertEdgeNodeAt(segHit.channel, segHit.strokeIndex, segHit.insertIndex, tuple);
-              startNodeDrag(e, segHit.channel, segHit.insertIndex, null);
-              return;
+            const curEd = edgesDataRef.current;
+            const { ptsKey: chPtsKey, lenKey: chLenKey, closedKey: chClosedKey } = getEdgeChannelKeys(
+              edgeChannelRef.current
+            );
+            const startSnap = findClosestOpenStrokeEndpoint(
+              curEd[chPtsKey],
+              curEd[chLenKey],
+              chClosedKey ? Boolean(curEd[chClosedKey]) : false,
+              [Math.round(hp.x * 100) / 100, Math.round(hp.y * 100) / 100, Math.round(hp.z * 100) / 100],
+              3.0
+            );
+            if (!startSnap) {
+              const segHit = findNearestEdgeSegmentInsert(hp, 2.5);
+              if (segHit) {
+                const tuple: EdgePointTuple = [
+                  Math.round(hp.x * 100) / 100,
+                  Math.round(hp.y * 100) / 100,
+                  Math.round(hp.z * 100) / 100,
+                ];
+                lastNodeTap = null;
+                insertEdgeNodeAt(segHit.channel, segHit.strokeIndex, segHit.insertIndex, tuple);
+                startNodeDrag(e, segHit.channel, segHit.insertIndex, null);
+                return;
+              }
             }
+            const startVec = startSnap
+              ? new THREE.Vector3(startSnap.pt[0], startSnap.pt[1], startSnap.pt[2])
+              : hp;
             freehandStrokeActive.active = true;
             freehandStrokeActive.pointerId = e.pointerId;
             freehandStrokeActive.pointerType = 'mouse';
             freehandStrokeActive.startedAt = performance.now();
             freehandStrokeActive.count = 0;
+            freehandStrokeActive.startSnap = startSnap;
+            freehandStrokeActive.lastHoverPt.copy(hp);
             try {
               renderer.domElement.setPointerCapture(e.pointerId);
             } catch {
               // ignore
             }
-            appendEdgeSample(hp);
+            appendEdgeSample(startVec);
           } else if (isDrawModeRef.current) {
             pointerDownPos = { x: e.clientX, y: e.clientY, active: true, id: e.pointerId };
           } else {
@@ -1771,32 +1838,52 @@ export default function TrackPitEditorModal({
         }
         const hp = raycastAsphaltPoint(e.clientX, e.clientY);
         if (hp) {
-          const segHit = findNearestEdgeSegmentInsert(hp, 2.5);
-          if (segHit) {
-            e.preventDefault();
-            const tuple: EdgePointTuple = [
-              Math.round(hp.x * 100) / 100,
-              Math.round(hp.y * 100) / 100,
-              Math.round(hp.z * 100) / 100,
-            ];
-            lastNodeTap = null;
-            insertEdgeNodeAt(segHit.channel, segHit.strokeIndex, segHit.insertIndex, tuple);
-            startNodeDrag(e, segHit.channel, segHit.insertIndex, null);
-            return;
+          const curEd = edgesDataRef.current;
+          const { ptsKey: chPtsKey, lenKey: chLenKey, closedKey: chClosedKey } = getEdgeChannelKeys(
+            edgeChannelRef.current
+          );
+          const startSnap = isFreehandEdgeModeRef.current
+            ? findClosestOpenStrokeEndpoint(
+                curEd[chPtsKey],
+                curEd[chLenKey],
+                chClosedKey ? Boolean(curEd[chClosedKey]) : false,
+                [Math.round(hp.x * 100) / 100, Math.round(hp.y * 100) / 100, Math.round(hp.z * 100) / 100],
+                3.0
+              )
+            : null;
+          if (!startSnap) {
+            const segHit = findNearestEdgeSegmentInsert(hp, 2.5);
+            if (segHit) {
+              e.preventDefault();
+              const tuple: EdgePointTuple = [
+                Math.round(hp.x * 100) / 100,
+                Math.round(hp.y * 100) / 100,
+                Math.round(hp.z * 100) / 100,
+              ];
+              lastNodeTap = null;
+              insertEdgeNodeAt(segHit.channel, segHit.strokeIndex, segHit.insertIndex, tuple);
+              startNodeDrag(e, segHit.channel, segHit.insertIndex, null);
+              return;
+            }
           }
           if (isFreehandEdgeModeRef.current) {
             e.preventDefault();
+            const startVec = startSnap
+              ? new THREE.Vector3(startSnap.pt[0], startSnap.pt[1], startSnap.pt[2])
+              : hp;
             freehandStrokeActive.active = true;
             freehandStrokeActive.pointerId = e.pointerId;
             freehandStrokeActive.pointerType = e.pointerType;
             freehandStrokeActive.startedAt = performance.now();
             freehandStrokeActive.count = 0;
+            freehandStrokeActive.startSnap = startSnap;
+            freehandStrokeActive.lastHoverPt.copy(hp);
             try {
               renderer.domElement.setPointerCapture(e.pointerId);
             } catch {
               // ignore
             }
-            appendEdgeSample(hp);
+            appendEdgeSample(startVec);
             return;
           }
         }
@@ -1962,6 +2049,7 @@ export default function TrackPitEditorModal({
       e.preventDefault();
       const hp = raycastAsphaltPoint(e.clientX, e.clientY);
       if (!hp) return;
+      freehandStrokeActive.lastHoverPt.copy(hp);
       if (hp.distanceTo(freehandStrokeActive.lastPt) >= 2.5) {
         appendEdgeSample(hp);
       }
@@ -1978,7 +2066,7 @@ export default function TrackPitEditorModal({
       }
       if (mapMousePan?.pointerId === e.pointerId) mapMousePan = null;
       if (freehandStrokeActive.active && e.pointerId === freehandStrokeActive.pointerId) {
-        finishFreehandStroke();
+        finishFreehandStroke(raycastAsphaltPoint(e.clientX, e.clientY));
         return;
       }
       activePointers.delete(e.pointerId);
@@ -1997,7 +2085,7 @@ export default function TrackPitEditorModal({
       }
       if (mapMousePan?.pointerId === e.pointerId) mapMousePan = null;
       if (freehandStrokeActive.active && e.pointerId === freehandStrokeActive.pointerId) {
-        finishFreehandStroke();
+        finishFreehandStroke(raycastAsphaltPoint(e.clientX, e.clientY));
         return;
       }
       activePointers.delete(e.pointerId);

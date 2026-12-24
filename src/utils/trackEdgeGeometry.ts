@@ -767,3 +767,194 @@ export function mergeNearestEdgeStrokes(
   );
 }
 
+export interface OpenStrokeEndpointHit {
+  strokeIndex: number;
+  end: StrokeEnd;
+  pt: EdgePointTuple;
+  distSq: number;
+}
+
+/**
+ * Finds the closest start or end node of any existing open stroke within `maxDistM` (XZ plane).
+ */
+export function findClosestOpenStrokeEndpoint(
+  points: EdgePointTuple[] | undefined,
+  strokeLengths: number[] | undefined,
+  closed: boolean,
+  targetPos: EdgePointTuple,
+  maxDistM = 3.0
+): OpenStrokeEndpointHit | null {
+  if (closed || !points || points.length === 0) return null;
+  const strokes = splitIntoStrokes(points, strokeLengths);
+  let best: OpenStrokeEndpointHit | null = null;
+  let bestDistSq = maxDistM * maxDistM;
+
+  for (let si = 0; si < strokes.length; si++) {
+    const st = strokes[si];
+    if (st.length === 0) continue;
+    const candidates: Array<{ end: StrokeEnd; pt: EdgePointTuple }> = [
+      { end: 'start', pt: st[0] },
+    ];
+    if (st.length > 1) {
+      candidates.push({ end: 'end', pt: st[st.length - 1] });
+    }
+    for (const c of candidates) {
+      const dx = targetPos[0] - c.pt[0];
+      const dz = targetPos[2] - c.pt[2];
+      const dSq = dx * dx + dz * dz;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        best = {
+          strokeIndex: si,
+          end: c.end,
+          pt: [c.pt[0], c.pt[1], c.pt[2]],
+          distSq: dSq,
+        };
+      }
+    }
+  }
+  return best;
+}
+
+function trimNearEndpoint(pts: EdgePointTuple[], target: EdgePointTuple, minDistM = 1.2): EdgePointTuple[] {
+  const out = pts.slice();
+  const minDistSq = minDistM * minDistM;
+  while (out.length > 0) {
+    const last = out[out.length - 1];
+    const dx = last[0] - target[0];
+    const dz = last[2] - target[2];
+    if (dx * dx + dz * dz < minDistSq) {
+      out.pop();
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Integrates a newly drawn freehand stroke with optional start/end endpoint snaps:
+ * - start + end on different strokes: bridges both into one continuous stroke.
+ * - start + end on opposite ends of the same stroke: joins cleanly (closing loop if allowed).
+ * - start only: extends the existing stroke continuously.
+ * - end only: prepends/merges into the existing stroke continuously.
+ * - neither: appends as a new independent stroke.
+ */
+export function bridgeFreehandStrokeWithEndpoints(
+  prevPoints: EdgePointTuple[],
+  prevStrokeLengths: number[] | undefined,
+  prevClosed: boolean,
+  newStroke: EdgePointTuple[],
+  startSnap: OpenStrokeEndpointHit | null,
+  endSnap: OpenStrokeEndpointHit | null,
+  allowCloseLoop: boolean
+): StrokeSplitResult {
+  const prevStrokes =
+    prevPoints.length === 0
+      ? []
+      : prevClosed
+        ? [prevPoints]
+        : splitIntoStrokes(prevPoints, prevStrokeLengths);
+
+  const validStart =
+    !prevClosed &&
+    startSnap &&
+    startSnap.strokeIndex >= 0 &&
+    startSnap.strokeIndex < prevStrokes.length &&
+    prevStrokes[startSnap.strokeIndex].length > 0
+      ? startSnap
+      : null;
+
+  const validEnd =
+    !prevClosed &&
+    endSnap &&
+    endSnap.strokeIndex >= 0 &&
+    endSnap.strokeIndex < prevStrokes.length &&
+    prevStrokes[endSnap.strokeIndex].length > 0
+      ? endSnap
+      : null;
+
+  // Ignore endSnap if it landed right back on the exact same endpoint where the stroke started
+  const effectiveEnd =
+    validStart &&
+    validEnd &&
+    validStart.strokeIndex === validEnd.strokeIndex &&
+    validStart.end === validEnd.end
+      ? null
+      : validEnd;
+
+  // Case 1: Bridge two distinct strokes A -> newStroke -> B
+  if (validStart && effectiveEnd && validStart.strokeIndex !== effectiveEnd.strokeIndex) {
+    const stA = prevStrokes[validStart.strokeIndex];
+    const stB = prevStrokes[effectiveEnd.strokeIndex];
+    const orderedA = validStart.end === 'end' ? stA.slice() : stA.slice().reverse();
+    const orderedB = effectiveEnd.end === 'start' ? stB.slice() : stB.slice().reverse();
+    const interior = trimNearEndpoint(newStroke.slice(1), effectiveEnd.pt, 1.2);
+    const merged: EdgePointTuple[] = [...orderedA, ...interior, ...orderedB];
+
+    const nextStrokes: EdgePointTuple[][] = [];
+    for (let i = 0; i < prevStrokes.length; i++) {
+      if (i === validStart.strokeIndex) nextStrokes.push(merged);
+      else if (i === effectiveEnd.strokeIndex) continue;
+      else nextStrokes.push(prevStrokes[i]);
+    }
+    const flat = flattenStrokes(nextStrokes);
+    return { points: flat.points, strokeLengths: flat.strokeLengths, closed: false };
+  }
+
+  // Case 2: Connect opposite ends of the same open stroke
+  if (validStart && effectiveEnd && validStart.strokeIndex === effectiveEnd.strokeIndex) {
+    const stA = prevStrokes[validStart.strokeIndex];
+    const orderedA = validStart.end === 'end' ? stA.slice() : stA.slice().reverse();
+    const interior = trimNearEndpoint(newStroke.slice(1), effectiveEnd.pt, 1.2);
+
+    if (allowCloseLoop && prevStrokes.length === 1 && orderedA.length + interior.length >= 3) {
+      return {
+        points: [...orderedA, ...interior],
+        strokeLengths: undefined,
+        closed: true,
+      };
+    }
+
+    const closedLine: EdgePointTuple[] = [...orderedA, ...interior, effectiveEnd.pt];
+    const nextStrokes = prevStrokes.map((s, i) => (i === validStart.strokeIndex ? closedLine : s));
+    const flat = flattenStrokes(nextStrokes);
+    return { points: flat.points, strokeLengths: flat.strokeLengths, closed: false };
+  }
+
+  // Case 3: Extend existing stroke from startSnap
+  if (validStart) {
+    const interior = newStroke.slice(1);
+    if (interior.length === 0) {
+      const flat = flattenStrokes(prevStrokes);
+      return { points: flat.points, strokeLengths: flat.strokeLengths, closed: prevClosed };
+    }
+    const stA = prevStrokes[validStart.strokeIndex];
+    const orderedA = validStart.end === 'end' ? stA.slice() : stA.slice().reverse();
+    const extended = [...orderedA, ...interior];
+    const nextStrokes = prevStrokes.map((s, i) => (i === validStart.strokeIndex ? extended : s));
+    const flat = flattenStrokes(nextStrokes);
+    return { points: flat.points, strokeLengths: flat.strokeLengths, closed: false };
+  }
+
+  // Case 4: Merge end of new stroke directly into existing stroke's endpoint
+  if (effectiveEnd) {
+    const interior = trimNearEndpoint(newStroke, effectiveEnd.pt, 1.2);
+    const stB = prevStrokes[effectiveEnd.strokeIndex];
+    const orderedB = effectiveEnd.end === 'start' ? stB.slice() : stB.slice().reverse();
+    const extended = [...interior, ...orderedB];
+    const nextStrokes = prevStrokes.map((s, i) => (i === effectiveEnd.strokeIndex ? extended : s));
+    const flat = flattenStrokes(nextStrokes);
+    return { points: flat.points, strokeLengths: flat.strokeLengths, closed: false };
+  }
+
+  // Case 5: Standalone freehand stroke
+  if (newStroke.length === 0) {
+    const flat = flattenStrokes(prevStrokes);
+    return { points: flat.points, strokeLengths: flat.strokeLengths, closed: prevClosed };
+  }
+  const flat = flattenStrokes([...prevStrokes, newStroke]);
+  return { points: flat.points, strokeLengths: flat.strokeLengths, closed: false };
+}
+
+
