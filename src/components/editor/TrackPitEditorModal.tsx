@@ -606,6 +606,7 @@ export default function TrackPitEditorModal({
   const isMap2DModeRef = useRef<boolean>(isMap2DMode);
   const applyMap2DModeFnRef = useRef<((enabled: boolean) => void) | null>(null);
   const autoGenerateEdgesFnRef = useRef<(() => void) | null>(null);
+  const lastInsertedNodeRef = useRef<{ channel: EdgeChannel; strokeIndex: number; index: number } | null>(null);
 
   configRef.current = config;
   customPointsRef.current = customPoints;
@@ -695,24 +696,91 @@ export default function TrackPitEditorModal({
 
   const handleUndoEdgeStroke = useCallback(() => {
     const ch = edgeChannelRef.current;
+    const lastInserted = lastInsertedNodeRef.current;
+    if (lastInserted && lastInserted.channel === ch) {
+      lastInsertedNodeRef.current = null;
+      setEdgesData((prev) => {
+        const ptsKey =
+          ch === 'left' ? 'leftEdgePoints' : ch === 'right' ? 'rightEdgePoints' : 'curbLimitPoints';
+        const lenKey =
+          ch === 'left' ? 'leftStrokeLengths' : ch === 'right' ? 'rightStrokeLengths' : 'curbStrokeLengths';
+        const closedKey =
+          ch === 'left' ? 'leftEdgeClosed' : ch === 'right' ? 'rightEdgeClosed' : null;
+        const src = prev[ptsKey];
+        if (!src || lastInserted.index < 0 || lastInserted.index >= src.length) return prev;
+
+        const nextPts = src.slice();
+        nextPts.splice(lastInserted.index, 1);
+
+        const closed = closedKey ? Boolean(prev[closedKey]) : false;
+        const prevLens = prev[lenKey];
+        const patch: Partial<TrackEdgesData> = {
+          [ptsKey]: nextPts.length > 0 ? nextPts : undefined,
+        };
+        if (closedKey && nextPts.length < 3) {
+          patch[closedKey] = false;
+        }
+        if (!closed && prevLens && prevLens.length > 0) {
+          const normLens = splitIntoStrokes(src, prevLens).map((s) => s.length);
+          const safeSi = Math.max(0, Math.min(normLens.length - 1, lastInserted.strokeIndex));
+          normLens[safeSi] = Math.max(0, normLens[safeSi] - 1);
+          const filtered = normLens.filter((n) => n > 0);
+          patch[lenKey] = filtered.length > 0 ? filtered : undefined;
+        } else if (nextPts.length === 0) {
+          patch[lenKey] = undefined;
+        }
+        return {
+          ...prev,
+          ...patch,
+        };
+      });
+      setSaveFeedback(false);
+      return;
+    }
+
     setEdgesData((prev) => {
       const ptsKey =
         ch === 'left' ? 'leftEdgePoints' : ch === 'right' ? 'rightEdgePoints' : 'curbLimitPoints';
       const lenKey =
         ch === 'left' ? 'leftStrokeLengths' : ch === 'right' ? 'rightStrokeLengths' : 'curbStrokeLengths';
-      const pts = [...(prev[ptsKey] ?? [])];
-      if (pts.length === 0) return prev;
-      const lens = [...(prev[lenKey] ?? [])];
-      if (lens.length > 0) {
-        const lastLen = lens.pop()!;
-        pts.splice(Math.max(0, pts.length - lastLen), lastLen);
-      } else {
-        pts.pop();
+      const closedKey =
+        ch === 'left' ? 'leftEdgeClosed' : ch === 'right' ? 'rightEdgeClosed' : null;
+      const src = prev[ptsKey];
+      if (!src || src.length === 0) return prev;
+
+      const closed = closedKey ? Boolean(prev[closedKey]) : false;
+      const strokes = closed ? [src] : splitIntoStrokes(src, prev[lenKey]);
+
+      if (strokes.length >= 2) {
+        // Delete ONLY the last single drawn stroke; leave all previous strokes untouched
+        strokes.pop();
+        const nextPts: EdgePointTuple[] = [];
+        const nextLens: number[] = [];
+        for (const st of strokes) {
+          if (st.length === 0) continue;
+          for (const p of st) nextPts.push(p);
+          nextLens.push(st.length);
+        }
+        return {
+          ...prev,
+          [ptsKey]: nextPts.length > 0 ? nextPts : undefined,
+          [lenKey]: nextLens.length > 0 ? nextLens : undefined,
+        };
+      }
+
+      // Single stroke: never wipe the entire line — remove only the last single node/segment
+      const nextPts = src.slice(0, -1);
+      const patch: Partial<TrackEdgesData> = {
+        [ptsKey]: nextPts.length > 0 ? nextPts : undefined,
+        [lenKey]:
+          !closed && prev[lenKey]?.length && nextPts.length > 0 ? [nextPts.length] : undefined,
+      };
+      if (closedKey && nextPts.length < 3) {
+        patch[closedKey] = false;
       }
       return {
         ...prev,
-        [ptsKey]: pts.length > 0 ? pts : undefined,
-        [lenKey]: lens.length > 0 ? lens : undefined,
+        ...patch,
       };
     });
     setSaveFeedback(false);
@@ -731,6 +799,7 @@ export default function TrackPitEditorModal({
   }, []);
 
   const handleMergeNearestEdgeStrokes = useCallback(() => {
+    lastInsertedNodeRef.current = null;
     const ch = edgeChannelRef.current;
     setEdgesData((prev) => {
       const ptsKey =
@@ -1176,12 +1245,27 @@ export default function TrackPitEditorModal({
       freehandStrokeActive.count = 0;
       if (addedCount > 0) {
         const ch = edgeChannelRef.current;
+        lastInsertedNodeRef.current = null;
         setEdgesData((prev) => {
+          const ptsKey =
+            ch === 'left' ? 'leftEdgePoints' : ch === 'right' ? 'rightEdgePoints' : 'curbLimitPoints';
           const lenKey =
             ch === 'left' ? 'leftStrokeLengths' : ch === 'right' ? 'rightStrokeLengths' : 'curbStrokeLengths';
+          const closedKey =
+            ch === 'left' ? 'leftEdgeClosed' : ch === 'right' ? 'rightEdgeClosed' : null;
+          const allPts = prev[ptsKey] ?? [];
+          const prevCount = Math.max(0, allPts.length - addedCount);
+          const wasClosed = closedKey ? Boolean(prev[closedKey]) : false;
+          const prevLens =
+            prevCount > 0
+              ? wasClosed
+                ? [prevCount]
+                : splitIntoStrokes(allPts.slice(0, prevCount), prev[lenKey]).map((s) => s.length)
+              : [];
           return {
             ...prev,
-            [lenKey]: [...(prev[lenKey] ?? []), addedCount],
+            ...(closedKey && prevCount > 0 && wasClosed ? { [closedKey]: false } : {}),
+            [lenKey]: [...prevLens, addedCount],
           };
         });
       }
@@ -1362,6 +1446,7 @@ export default function TrackPitEditorModal({
       insertIndex: number,
       tuple: EdgePointTuple
     ) => {
+      lastInsertedNodeRef.current = { channel, strokeIndex, index: insertIndex };
       setEdgesData((prev) => {
         const { ptsKey, lenKey, closedKey } = getEdgeChannelKeys(channel);
         const src = prev[ptsKey];
@@ -1504,9 +1589,10 @@ export default function TrackPitEditorModal({
             closed,
             idx,
             finalTuple,
-            2.0
+            2.5
           );
           if (snapHit) {
+            lastInsertedNodeRef.current = null;
             const merged = mergeTwoEdgeStrokes(
               updatedPts,
               prev[lenKey],
@@ -1748,7 +1834,7 @@ export default function TrackPitEditorModal({
           Math.round(hp.y * 100) / 100,
           Math.round(hp.z * 100) / 100,
         ];
-        // Magnetic snap preview when dragging a stroke endpoint within 2.0m of another stroke endpoint
+        // Immediate union as soon as a dragged stroke endpoint comes within 2.5m of another stroke endpoint
         const curEd = edgesDataRef.current;
         const { ptsKey: dragPtsKey, lenKey: dragLenKey, closedKey: dragClosedKey } = getEdgeChannelKeys(
           nodeDrag.channel
@@ -1762,10 +1848,53 @@ export default function TrackPitEditorModal({
             curClosed,
             nodeDrag.index,
             tuple,
-            2.0
+            2.5
           );
           if (snapHit) {
-            tuple = snapHit.snapPos;
+            const dragCh = nodeDrag.channel;
+            const dragIdx = nodeDrag.index;
+            const dragPointerId = nodeDrag.pointerId;
+            nodeDrag.pendingTuple = null;
+            nodeDrag.lastTuple = null;
+            nodeDrag.active = false;
+            nodeDrag.pointerId = -1;
+            nodeDrag.mesh = null;
+            nodeDrag.rafPending = false;
+            nodeDrag.moved = false;
+            lastNodeTap = null;
+            lastInsertedNodeRef.current = null;
+            try {
+              renderer.domElement.releasePointerCapture(dragPointerId);
+            } catch {
+              // ignore
+            }
+            if (!isMap2DModeRef.current && !isFreehandEdgeModeRef.current) {
+              controls.enabled = true;
+            }
+            setEdgesData((prev) => {
+              const { ptsKey, lenKey } = getEdgeChannelKeys(dragCh);
+              const src = prev[ptsKey];
+              if (!src || dragIdx < 0 || dragIdx >= src.length) return prev;
+              const updatedPts = src.slice();
+              updatedPts[dragIdx] = snapHit.snapPos;
+              const merged = mergeTwoEdgeStrokes(
+                updatedPts,
+                prev[lenKey],
+                snapHit.ownStrokeIdx,
+                snapHit.ownEnd,
+                snapHit.targetStrokeIdx,
+                snapHit.targetEnd,
+                snapHit.snapPos
+              );
+              if (!merged) return prev;
+              return {
+                ...prev,
+                [ptsKey]: merged.points,
+                [lenKey]: merged.strokeLengths,
+              };
+            });
+            setSaveFeedback(false);
+            return;
           }
         }
         if (nodeDrag.mesh) {
@@ -2553,6 +2682,7 @@ export default function TrackPitEditorModal({
       const leftPts = gapSide === 'left' ? buildGappedOpen(1) : buildFullClosed(1);
       const rightPts = gapSide === 'right' ? buildGappedOpen(-1) : buildFullClosed(-1);
 
+      lastInsertedNodeRef.current = null;
       setEdgesData((prev) => ({
         ...prev,
         leftEdgePoints: leftPts,
