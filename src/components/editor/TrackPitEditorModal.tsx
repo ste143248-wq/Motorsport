@@ -1417,6 +1417,10 @@ export default function TrackPitEditorModal({
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      // Never run hover/node raycasts during pointermove when not actively dragging a node or drawing
+      if (!nodeDrag.active && !freehandStrokeActive.active && !isMap2DModeRef.current) {
+        return;
+      }
       if (nodeDrag.active && e.pointerId === nodeDrag.pointerId) {
         e.preventDefault();
         const hp = raycastAsphaltPoint(e.clientX, e.clientY);
@@ -2080,7 +2084,7 @@ export default function TrackPitEditorModal({
       const totalLen = Math.max(100, activeCurve.getLength());
       const halfW = 7.5;
       const offsetM = halfW * 0.88;
-      const numSamples = Math.max(24, Math.round(totalLen / 18));
+      const numSamples = THREE.MathUtils.clamp(Math.round(totalLen / 65), 75, 90);
 
       // Detect saved pit entry/exit U interval & side ('left' | 'right') so pit side gets a clean gap
       const findNearestU = (target: THREE.Vector3): { u: number; signedLeft: number } => {
