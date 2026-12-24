@@ -2170,7 +2170,7 @@ function RaceCircuit3D({
 
     const rebuildSavedEdgeLines = (
       edges: TrackEdgesData | undefined,
-      glb: LoadedGlbTrack | null,
+      _glb: LoadedGlbTrack | null,
       editorOpen = isEditorOpenRef.current
     ) => {
       disposeSavedEdgeLinesGroup();
@@ -2184,10 +2184,6 @@ function RaceCircuit3D({
 
       const group = new THREE.Group();
       group.name = 'saved_track_edge_lines';
-
-      const sampleYFn = glb
-        ? (x: number, refY: number, z: number, fb: number) => glb.sampleGroundYNear(x, refY, z, fb)
-        : undefined;
 
       if (editorOpen) {
         // High-contrast bright red strokes while editing boundaries on light asphalt
@@ -2212,7 +2208,7 @@ function RaceCircuit3D({
           const strokes = closed ? [pts] : splitIntoStrokes(pts, strokeLengths);
           for (const st of strokes) {
             if (st.length < 2) continue;
-            const samples = buildSmoothEdgeSamples(st, closed, sampleYFn, 0.5, 0.02);
+            const samples = buildSmoothEdgeSamples(st, closed, undefined, 1.5, 0.02);
             const geo = buildEdgeRibbonGeometry(samples, closed, 0.34);
             if (!geo) continue;
             savedEdgeLinesDisposables.push(geo);
@@ -2263,7 +2259,7 @@ function RaceCircuit3D({
           const strokes = closed ? [pts] : splitIntoStrokes(pts, strokeLengths);
           for (const st of strokes) {
             if (st.length < 2) continue;
-            const rawSamples = buildSmoothEdgeSamples(st, closed, sampleYFn, 0.5, 0.015);
+            const rawSamples = buildSmoothEdgeSamples(st, closed, undefined, 1.5, 0.02);
             const n = rawSamples.length;
             if (n < 2) continue;
 
@@ -2300,7 +2296,7 @@ function RaceCircuit3D({
 
               const ix = p.x + nx * WHITE_LINE_INSET_M;
               const iz = p.z + nz * WHITE_LINE_INSET_M;
-              const iy = sampleYFn ? sampleYFn(ix, p.y, iz, p.y) + 0.015 : p.y + 0.015;
+              const iy = p.y;
               insetSamples[i] = new THREE.Vector3(ix, iy, iz);
             }
 

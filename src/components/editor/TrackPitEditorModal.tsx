@@ -1918,7 +1918,7 @@ export default function TrackPitEditorModal({
           const strokes = closed ? [edgePts] : splitIntoStrokes(edgePts, strokeLengths);
           for (const st of strokes) {
             if (st.length < 2) continue;
-            const samples = buildSmoothEdgeSamples(st, closed, sampleGlbY, 0.5, 0.02);
+            const samples = buildSmoothEdgeSamples(st, closed, undefined, 1.5, 0.02);
             const geo = buildEdgeRibbonGeometry(samples, closed, 0.34);
             if (!geo) continue;
             overlayDisposables.push(geo);
@@ -1929,7 +1929,7 @@ export default function TrackPitEditorModal({
           // Render draggable red control nodes for quick S Pen curve/chicane adjustments
           for (let ni = 0; ni < edgePts.length; ni++) {
             const p = edgePts[ni];
-            const nodeY = sampleGlbY(p[0], p[1], p[2], p[1]) + 0.25;
+            const nodeY = p[1] + 0.25;
             const nodeMesh = new THREE.Mesh(nodeGeo, isChannelActive ? nodeMatActive : nodeMatOther);
             nodeMesh.position.set(p[0], nodeY, p[2]);
             nodeMesh.renderOrder = 16;
@@ -1966,13 +1966,13 @@ export default function TrackPitEditorModal({
               const dotMat = new THREE.MeshBasicMaterial({ color: 0xff1e27 });
               overlayDisposables.push(dotGeo, dotMat);
               const dot = new THREE.Mesh(dotGeo, dotMat);
-              dot.position.set(st[0][0], sampleGlbY(st[0][0], st[0][1], st[0][2], st[0][1]) + 0.08, st[0][2]);
+              dot.position.set(st[0][0], st[0][1] + 0.08, st[0][2]);
               dot.renderOrder = 15;
               group.add(dot);
               continue;
             }
             if (st.length < 2) continue;
-            const samples = buildSmoothEdgeSamples(st, false, sampleGlbY, 0.5, 0.02);
+            const samples = buildSmoothEdgeSamples(st, false, undefined, 1.5, 0.02);
             const curbGeo = buildEdgeRibbonGeometry(samples, false, 0.48);
             const redGeo = buildEdgeRibbonGeometry(samples, false, 0.34);
             if (curbGeo) {
@@ -2075,64 +2075,12 @@ export default function TrackPitEditorModal({
       camTransitionActive = true;
     };
 
-    const measureEditorTrackHalfWidth = (glb: LoadedGlbTrack, targetCurve: THREE.CatmullRomCurve3): number => {
-      if (glb.roadMeshes.length === 0) return 7.5;
-      const rc = new THREE.Raycaster();
-      const origin = new THREE.Vector3();
-      const down = new THREE.Vector3(0, -1, 0);
-      const pt = new THREE.Vector3();
-      const tan = new THREE.Vector3();
-      const nMat = new THREE.Matrix3();
-      const fNorm = new THREE.Vector3();
-      const uList = [0.96, 0.98, 0.0, 0.02, 0.04];
-      const dists = [3.5, 5.0, 6.5, 8.0, 9.5, 11.0];
-      let sumHalfW = 0;
-      let samples = 0;
-      for (let ui = 0; ui < uList.length; ui++) {
-        targetCurve.getPointAt(uList[ui], pt);
-        targetCurve.getTangentAt(uList[ui], tan);
-        tan.y = 0;
-        if (tan.lengthSq() < 1e-6) continue;
-        tan.normalize();
-        const rx = -tan.z;
-        const rz = tan.x;
-        for (const side of [-1, 1] as const) {
-          let maxRoadDist = 4.5;
-          for (let di = 0; di < dists.length; di++) {
-            const d = dists[di];
-            origin.set(pt.x + rx * side * d, pt.y + 4.0, pt.z + rz * side * d);
-            rc.set(origin, down);
-            rc.near = 0.2;
-            rc.far = 9.0;
-            const hits = rc.intersectObjects(glb.roadMeshes, false);
-            let hitRoad = false;
-            for (let h = 0; h < hits.length; h++) {
-              const hit = hits[h];
-              if (!hit.face) continue;
-              nMat.getNormalMatrix(hit.object.matrixWorld);
-              fNorm.copy(hit.face.normal).applyMatrix3(nMat).normalize();
-              if (fNorm.y > 0.72 && Math.abs(hit.point.y - (pt.y - 0.34)) < 2.2) {
-                hitRoad = true;
-                break;
-              }
-            }
-            if (hitRoad) maxRoadDist = d;
-            else break;
-          }
-          sumHalfW += maxRoadDist;
-          samples++;
-        }
-      }
-      if (samples === 0) return 7.5;
-      return THREE.MathUtils.clamp(sumHalfW / samples, 5.0, 11.0);
-    };
-
     const autoGenerateTrackEdges = () => {
-      if (!activeCurve || !activeGlb) return;
+      if (!activeCurve) return;
       const totalLen = Math.max(100, activeCurve.getLength());
-      const halfW = measureEditorTrackHalfWidth(activeGlb, activeCurve);
+      const halfW = 7.5;
       const offsetM = halfW * 0.88;
-      const numSamples = Math.max(24, Math.round(totalLen / 12));
+      const numSamples = Math.max(24, Math.round(totalLen / 18));
 
       // Detect saved pit entry/exit U interval & side ('left' | 'right') so pit side gets a clean gap
       const findNearestU = (target: THREE.Vector3): { u: number; signedLeft: number } => {
@@ -2208,7 +2156,7 @@ export default function TrackPitEditorModal({
         const lz = -tan.x / tLen;
         const ex = pt.x + lx * sideSign * offsetM;
         const ez = pt.z + lz * sideSign * offsetM;
-        const ey = sampleGlbY(ex, pt.y, ez, pt.y);
+        const ey = pt.y;
         return [
           Math.round(ex * 100) / 100,
           Math.round(ey * 100) / 100,
