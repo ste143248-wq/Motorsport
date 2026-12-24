@@ -2811,6 +2811,9 @@ function RaceCircuit3D({
     let smoothCamForwardInit = false;
     let smoothCamCenterInit = false;
     let lastSmoothCamDriverId: string | null = null;
+    let prevMediaCarSpeed = 0;
+    let prevMediaCarSpeedInit = false;
+    let mediaDynamicLongOffset = 0;
     let frameId = 0;
     let disposed = false;
     let overviewAngle = 0;
@@ -5058,14 +5061,55 @@ function RaceCircuit3D({
           followedObj = carHandles.get(followedDriverId)?.group ?? null;
         }
         if (followedObj && followedDriverId) {
-          setFollowCamFromBasis(
-            followedObj,
-            followedDriverId,
-            MEDIA_CAM_BACK,
-            MEDIA_CAM_RIGHT,
-            MEDIA_CAM_HEIGHT,
-            MEDIA_CAM_LOOK_AHEAD,
-            MEDIA_CAM_LOOK_Y
+          const targetCar = mediaTargetCar as RaceCarTelemetry;
+          const uCenter = (((targetCar.trackProgress ?? 0) % 1) + 1) % 1;
+          activeCurve.getPointAt(uCenter, _camCenterPt);
+          activeCurve.getTangentAt(uCenter, _camCenterTan);
+          const centerY = activeGlb ? _camCenterPt.y : followedObj.position.y;
+          const lenXZ = Math.hypot(_camCenterTan.x, _camCenterTan.z) || 1;
+          _camForward.set(_camCenterTan.x / lenXZ, 0, _camCenterTan.z / lenXZ);
+
+          const curSpeed = targetCar.currentSpeed || targetCar.speedKmh / 3.6 || 0;
+          if (!smoothCamForwardInit || lastSmoothCamDriverId !== followedDriverId || !prevMediaCarSpeedInit) {
+            _smoothCamForward.copy(_camForward);
+            _smoothCamCenterPt.copy(_camCenterPt);
+            smoothCamForwardInit = true;
+            smoothCamCenterInit = true;
+            lastSmoothCamDriverId = followedDriverId;
+            prevMediaCarSpeed = curSpeed;
+            prevMediaCarSpeedInit = true;
+            mediaDynamicLongOffset = 0;
+          } else {
+            const fwdAlpha = 1 - Math.exp(-3.5 * frameDelta);
+            _smoothCamForward.lerp(_camForward, fwdAlpha).normalize();
+            _smoothCamCenterPt.copy(_camCenterPt);
+
+            const deltaSpeed = speed > 0 ? curSpeed - prevMediaCarSpeed : 0;
+            prevMediaCarSpeed = curSpeed;
+            const rawTargetOffset = THREE.MathUtils.clamp(deltaSpeed * 2.5, -2.2, 2.2);
+            const offsetAlpha = 1 - Math.exp(-6.0 * frameDelta);
+            mediaDynamicLongOffset = THREE.MathUtils.lerp(
+              mediaDynamicLongOffset,
+              rawTargetOffset,
+              offsetAlpha
+            );
+          }
+
+          const fx = _smoothCamForward.x;
+          const fz = _smoothCamForward.z;
+          const rx = -fz;
+          const rz = fx;
+          const camLongOffset = 7.5 + mediaDynamicLongOffset;
+          const lookLongOffset = 9.0 + mediaDynamicLongOffset;
+          _desiredCamPos.set(
+            _camCenterPt.x + fx * camLongOffset + rx * MEDIA_CAM_RIGHT,
+            (activeGlb ? _camCenterPt.y : centerY) + MEDIA_CAM_HEIGHT,
+            _camCenterPt.z + fz * camLongOffset + rz * MEDIA_CAM_RIGHT
+          );
+          _lookTarget.set(
+            _camCenterPt.x + fx * lookLongOffset,
+            (activeGlb ? _camCenterPt.y : centerY) + MEDIA_CAM_LOOK_Y,
+            _camCenterPt.z + fz * lookLongOffset
           );
         }
       } else if (effectiveMode === 'P1' && (customFollowCar ?? p1Car)) {
@@ -5142,6 +5186,10 @@ function RaceCircuit3D({
           const exitAlpha = 1 - Math.exp(-5.0 * frameDelta);
           camera.position.lerp(_desiredCamPos, exitAlpha);
           _currentLook.lerp(_lookTarget, exitAlpha);
+          camera.lookAt(_currentLook);
+        } else if (effectiveMode === 'MEDIA' && followedObj) {
+          camera.position.copy(_desiredCamPos);
+          _currentLook.copy(_lookTarget);
           camera.lookAt(_currentLook);
         } else if (followedObj) {
           const camInertiaAlpha = 1 - Math.exp(-5.0 * frameDelta);
