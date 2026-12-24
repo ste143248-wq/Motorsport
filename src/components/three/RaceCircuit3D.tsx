@@ -4508,11 +4508,35 @@ function RaceCircuit3D({
                 if (dLong > halfTrackLen) dLong -= totalTrackLength;
                 if (dLong < -halfTrackLen) dLong += totalTrackLength;
 
-                if (dLong < -minLongitudinalGap * 0.5 || dLong > checkRangeLong) continue;
+                if (dLong < -minLongitudinalGap * 0.55 || dLong > checkRangeLong) continue;
 
                 const dLat = Math.abs(carA.lateral - carB.lateral);
-                // Cascading braking clamp: any car behind in the same < 1.80m band stays strictly behind carA
-                if (dLat < 1.80) {
+                const isSideBySide = Math.abs(dLong) <= minLongitudinalGap * 0.55;
+                const isTrulyBehind = dLong > minLongitudinalGap * 0.55;
+
+                // Side-by-side cars: NEVER push s_back backward; keep them separated laterally (±1.15 m) until overtake completes
+                if (isSideBySide) {
+                  const sideTarget = Math.min(1.15, trackHalfWidth * 0.44);
+                  const minSideSep = Math.max(minLateralGap, 1.15);
+                  if (dLat < minSideSep) {
+                    const signB =
+                      Math.abs(carB.lateral - carA.lateral) > 0.05
+                        ? carB.lateral >= carA.lateral
+                          ? 1
+                          : -1
+                        : bIdx % 2 === 0
+                          ? 1
+                          : -1;
+                    carA.lateral = -signB * sideTarget;
+                    carB.lateral = signB * sideTarget;
+                    carA.wasConstrained = true;
+                    carB.wasConstrained = true;
+                  }
+                  continue;
+                }
+
+                // Longitudinal clamp ONLY when carB is truly behind carA's rear (s_front - s_back > minLongitudinalGap * 0.55)
+                if (isTrulyBehind && dLat < 1.80) {
                   if (dLong < minLongitudinalGap) {
                     let newS = carA.s - minLongitudinalGap;
                     if (newS < 0) newS += totalTrackLength;
@@ -4525,7 +4549,7 @@ function RaceCircuit3D({
 
                 if (dLat >= minLateralGap) continue;
 
-                // Side-by-side cars: shift carB laterally by exact minLateralGap inside current local road width
+                // Side-by-side approaching cars: shift carB laterally by exact minLateralGap inside current local road width
                 const backSafeLat = getSafeLateralAtU(carB.u);
                 if (dLong < sideBySideRangeLong && dLat >= minLateralGap * 0.35) {
                   const candPlus = carA.lateral + minLateralGap;
@@ -4554,8 +4578,8 @@ function RaceCircuit3D({
                   }
                 }
 
-                // Fallback when no lateral room inside ±backSafeLat: hard longitudinal clamp behind carA
-                if (dLong < minLongitudinalGap) {
+                // Fallback when truly behind & no lateral room inside ±backSafeLat: longitudinal clamp behind carA
+                if (isTrulyBehind && dLong < minLongitudinalGap) {
                   let newS = carA.s - minLongitudinalGap;
                   if (newS < 0) newS += totalTrackLength;
                   carB.s = newS % totalTrackLength;
@@ -4581,7 +4605,7 @@ function RaceCircuit3D({
             }
             visualUMap.set(entry.car.driverId, entry.u);
 
-            const entrySafeLat = getSafeLateralAtU(entry.u);
+            const entrySafeLat = Math.max(getSafeLateralAtU(entry.u), Math.min(1.15, trackHalfWidth * 0.44));
             entry.car.smoothLateral = THREE.MathUtils.clamp(
               entry.lateral,
               -entrySafeLat,
