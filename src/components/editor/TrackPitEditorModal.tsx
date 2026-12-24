@@ -601,6 +601,7 @@ export default function TrackPitEditorModal({
   const isFreehandEdgeModeRef = useRef<boolean>(isFreehandEdgeMode);
   const isMap2DModeRef = useRef<boolean>(isMap2DMode);
   const applyMap2DModeFnRef = useRef<((enabled: boolean) => void) | null>(null);
+  const autoGenerateEdgesFnRef = useRef<(() => void) | null>(null);
 
   configRef.current = config;
   customPointsRef.current = customPoints;
@@ -644,6 +645,10 @@ export default function TrackPitEditorModal({
       }
       return next;
     });
+  }, []);
+
+  const handleAutoGenerateEdges = useCallback(() => {
+    autoGenerateEdgesFnRef.current?.();
   }, []);
 
   const handleSelectEditorMode = useCallback((mode: 'pit' | EdgeChannel) => {
@@ -1050,6 +1055,23 @@ export default function TrackPitEditorModal({
       lastPt: new THREE.Vector3(),
       count: 0,
     };
+    interface ControlNodeHandle {
+      mesh: THREE.Mesh;
+      channel: 'left' | 'right';
+      index: number;
+    }
+    let controlNodeHandles: ControlNodeHandle[] = [];
+    const nodeDrag = {
+      active: false,
+      pointerId: -1,
+      pointerType: 'mouse',
+      channel: 'left' as 'left' | 'right',
+      index: -1,
+      mesh: null as THREE.Mesh | null,
+      rafPending: false,
+      pendingTuple: null as EdgePointTuple | null,
+    };
+    const _projVec = new THREE.Vector3();
     const mapTouchPointers = new Map<number, { x: number; y: number }>();
     let mapPinchState: { prevMidX: number; prevMidY: number; prevDist: number } | null = null;
     let mapMousePan: { pointerId: number; lastX: number; lastY: number } | null = null;
@@ -1157,15 +1179,98 @@ export default function TrackPitEditorModal({
       };
     };
 
+    const findControlNodeAtScreenPos = (
+      clientX: number,
+      clientY: number,
+      isTouch: boolean
+    ): ControlNodeHandle | null => {
+      if (controlNodeHandles.length === 0) return null;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const activeCam = isMap2DModeRef.current ? orthoCamera : camera;
+      const hitRadiusPx = isTouch ? 26 : 22;
+      let best: ControlNodeHandle | null = null;
+      let bestDistSq = hitRadiusPx * hitRadiusPx;
+      for (let i = 0; i < controlNodeHandles.length; i++) {
+        const h = controlNodeHandles[i];
+        _projVec.copy(h.mesh.position).project(activeCam);
+        if (_projVec.z < -1 || _projVec.z > 1) continue;
+        const sx = rect.left + (_projVec.x * 0.5 + 0.5) * rect.width;
+        const sy = rect.top + (-_projVec.y * 0.5 + 0.5) * rect.height;
+        const dx = clientX - sx;
+        const dy = clientY - sy;
+        const dSq = dx * dx + dy * dy;
+        if (dSq <= bestDistSq) {
+          bestDistSq = dSq;
+          best = h;
+        }
+      }
+      return best;
+    };
+
+    const startNodeDrag = (e: PointerEvent, hit: ControlNodeHandle) => {
+      nodeDrag.active = true;
+      nodeDrag.pointerId = e.pointerId;
+      nodeDrag.pointerType = e.pointerType;
+      nodeDrag.channel = hit.channel;
+      nodeDrag.index = hit.index;
+      nodeDrag.mesh = hit.mesh;
+      nodeDrag.pendingTuple = null;
+      controls.enabled = false;
+      try {
+        renderer.domElement.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    };
+
+    const flushNodeDragUpdate = () => {
+      const tuple = nodeDrag.pendingTuple;
+      if (!tuple) return;
+      nodeDrag.pendingTuple = null;
+      const ch = nodeDrag.channel;
+      const idx = nodeDrag.index;
+      setEdgesData((prev) => {
+        const key = ch === 'left' ? 'leftEdgePoints' : 'rightEdgePoints';
+        const src = prev[key];
+        if (!src || idx < 0 || idx >= src.length) return prev;
+        const next = src.slice();
+        next[idx] = tuple;
+        return {
+          ...prev,
+          [key]: next,
+        };
+      });
+      setSaveFeedback(false);
+    };
+
+    const endNodeDrag = () => {
+      if (!nodeDrag.active) return;
+      flushNodeDragUpdate();
+      nodeDrag.active = false;
+      nodeDrag.pointerId = -1;
+      nodeDrag.mesh = null;
+      nodeDrag.rafPending = false;
+      if (!isMap2DModeRef.current && !isFreehandEdgeModeRef.current) {
+        controls.enabled = true;
+      }
+    };
+
     const onPointerDown = (e: PointerEvent) => {
-      // Google Maps style 2D Top-Down Mode: 2 fingers pan/zoom; 1 touch or S Pen draws directly!
+      const isEdgeChannel = editorModeRef.current !== 'pit';
+
+      // Google Maps style 2D Top-Down Mode: 2 fingers pan/zoom; 1 touch or S Pen drags nodes or draws!
       if (isMap2DModeRef.current) {
         e.preventDefault();
-        const isEdgeChannel = editorModeRef.current !== 'pit';
 
         if (e.pointerType === 'pen') {
           if (!activeGlb) return;
           if (isEdgeChannel) {
+            const nodeHit = findControlNodeAtScreenPos(e.clientX, e.clientY, false);
+            if (nodeHit) {
+              startNodeDrag(e, nodeHit);
+              return;
+            }
             const hp = raycastAsphaltPoint(e.clientX, e.clientY);
             if (!hp) return;
             freehandStrokeActive.active = true;
@@ -1188,6 +1293,9 @@ export default function TrackPitEditorModal({
         if (e.pointerType === 'touch') {
           mapTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
           if (mapTouchPointers.size >= 2) {
+            if (nodeDrag.active && nodeDrag.pointerType === 'touch') {
+              endNodeDrag();
+            }
             if (freehandStrokeActive.active && freehandStrokeActive.pointerType === 'touch') {
               // Roll back accidental tiny dot started < 280ms before the 2nd finger landed
               if (performance.now() - freehandStrokeActive.startedAt < 280 && freehandStrokeActive.count <= 3) {
@@ -1202,6 +1310,11 @@ export default function TrackPitEditorModal({
             return;
           }
           if (isEdgeChannel && activeGlb) {
+            const nodeHit = findControlNodeAtScreenPos(e.clientX, e.clientY, true);
+            if (nodeHit) {
+              startNodeDrag(e, nodeHit);
+              return;
+            }
             const hp = raycastAsphaltPoint(e.clientX, e.clientY);
             if (!hp) return;
             freehandStrokeActive.active = true;
@@ -1225,7 +1338,7 @@ export default function TrackPitEditorModal({
           return;
         }
 
-        // Mouse in 2D mode: right/middle button pans; left button draws (edge channel) or taps/pans (pit mode)
+        // Mouse in 2D mode: right/middle button pans; left button drags nodes/draws (edge) or taps/pans (pit)
         if (e.button === 1 || e.button === 2) {
           mapMousePan = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
           try {
@@ -1237,6 +1350,11 @@ export default function TrackPitEditorModal({
         }
         if (e.button === 0) {
           if (isEdgeChannel && activeGlb) {
+            const nodeHit = findControlNodeAtScreenPos(e.clientX, e.clientY, false);
+            if (nodeHit) {
+              startNodeDrag(e, nodeHit);
+              return;
+            }
             const hp = raycastAsphaltPoint(e.clientX, e.clientY);
             if (!hp) return;
             freehandStrokeActive.active = true;
@@ -1257,6 +1375,16 @@ export default function TrackPitEditorModal({
           }
         }
         return;
+      }
+
+      // 3D mode: allow grabbing any visible red control node directly with S Pen / left mouse / single touch
+      if (isEdgeChannel && activeGlb && (e.pointerType !== 'mouse' || e.button === 0)) {
+        const nodeHit = findControlNodeAtScreenPos(e.clientX, e.clientY, e.pointerType === 'touch');
+        if (nodeHit) {
+          e.preventDefault();
+          startNodeDrag(e, nodeHit);
+          return;
+        }
       }
 
       if (isFreehandEdgeModeRef.current && activeGlb) {
@@ -1289,6 +1417,29 @@ export default function TrackPitEditorModal({
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (nodeDrag.active && e.pointerId === nodeDrag.pointerId) {
+        e.preventDefault();
+        const hp = raycastAsphaltPoint(e.clientX, e.clientY);
+        if (!hp) return;
+        const tuple: EdgePointTuple = [
+          Math.round(hp.x * 100) / 100,
+          Math.round(hp.y * 100) / 100,
+          Math.round(hp.z * 100) / 100,
+        ];
+        if (nodeDrag.mesh) {
+          nodeDrag.mesh.position.set(tuple[0], tuple[1] + 0.25, tuple[2]);
+        }
+        nodeDrag.pendingTuple = tuple;
+        if (!nodeDrag.rafPending) {
+          nodeDrag.rafPending = true;
+          requestAnimationFrame(() => {
+            nodeDrag.rafPending = false;
+            flushNodeDragUpdate();
+          });
+        }
+        return;
+      }
+
       if (isMap2DModeRef.current) {
         if (e.pointerType === 'touch' && mapTouchPointers.has(e.pointerId)) {
           mapTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1349,6 +1500,10 @@ export default function TrackPitEditorModal({
         mapTouchPointers.delete(e.pointerId);
         if (mapTouchPointers.size < 2) mapPinchState = null;
       }
+      if (nodeDrag.active && e.pointerId === nodeDrag.pointerId) {
+        endNodeDrag();
+        return;
+      }
       if (mapMousePan?.pointerId === e.pointerId) mapMousePan = null;
       if (freehandStrokeActive.active && e.pointerId === freehandStrokeActive.pointerId) {
         finishFreehandStroke();
@@ -1363,6 +1518,10 @@ export default function TrackPitEditorModal({
       if (e.pointerType === 'touch') {
         mapTouchPointers.delete(e.pointerId);
         if (mapTouchPointers.size < 2) mapPinchState = null;
+      }
+      if (nodeDrag.active && e.pointerId === nodeDrag.pointerId) {
+        endNodeDrag();
+        return;
       }
       if (mapMousePan?.pointerId === e.pointerId) mapMousePan = null;
       if (freehandStrokeActive.active && e.pointerId === freehandStrokeActive.pointerId) {
@@ -1707,57 +1866,88 @@ export default function TrackPitEditorModal({
         }
       }
 
-      // Render smooth Track Edge White Lines & Curb Limit ribbons (2-pass Chaikin + CatmullRom every 0.5m)
+      // Reset draggable control nodes list on every overlay rebuild
+      controlNodeHandles = [];
+
+      // Render high-contrast bright red boundaries (#ff1e27, emissive 0.5, 0.34m) while editing
       const ed = edgesDataRef.current;
       const hasAnyEdgeRibbon =
-        (ed.leftEdgePoints?.length ?? 0) >= 2 ||
-        (ed.rightEdgePoints?.length ?? 0) >= 2 ||
-        (ed.curbLimitPoints?.length ?? 0) >= 2;
+        (ed.leftEdgePoints?.length ?? 0) >= 1 ||
+        (ed.rightEdgePoints?.length ?? 0) >= 1 ||
+        (ed.curbLimitPoints?.length ?? 0) >= 1;
       if (hasAnyEdgeRibbon) {
-        const whiteLineMat = new THREE.MeshStandardMaterial({
-          color: 0xe6e8ec,
-          roughness: 0.85,
+        const redEdgeMat = new THREE.MeshStandardMaterial({
+          color: 0xff1e27,
+          emissive: 0xff1e27,
+          emissiveIntensity: 0.5,
+          roughness: 0.5,
           metalness: 0.0,
           side: THREE.DoubleSide,
           polygonOffset: true,
-          polygonOffsetFactor: -2,
-          polygonOffsetUnits: -2,
+          polygonOffsetFactor: -3,
+          polygonOffsetUnits: -3,
         });
-        overlayDisposables.push(whiteLineMat);
+        const nodeGeo = new THREE.SphereGeometry(0.62, 10, 10);
+        const nodeMatActive = new THREE.MeshStandardMaterial({
+          color: 0xff1e27,
+          emissive: 0xff1e27,
+          emissiveIntensity: 0.85,
+          roughness: 0.3,
+        });
+        const nodeMatOther = new THREE.MeshStandardMaterial({
+          color: 0xdc2626,
+          emissive: 0x991b1b,
+          emissiveIntensity: 0.55,
+          roughness: 0.4,
+        });
+        const ringGeo = new THREE.SphereGeometry(0.84, 10, 10);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: 0xffffff,
+          side: THREE.BackSide,
+        });
+        overlayDisposables.push(redEdgeMat, nodeGeo, nodeMatActive, nodeMatOther, ringGeo, ringMat);
 
-        const renderWhiteEdge = (
+        const renderRedEdge = (
+          channel: 'left' | 'right',
           edgePts: EdgePointTuple[] | undefined,
           strokeLengths: number[] | undefined,
           closed: boolean
         ) => {
           if (!edgePts || edgePts.length === 0) return;
+          const isChannelActive = edgeChannelRef.current === channel;
           const strokes = closed ? [edgePts] : splitIntoStrokes(edgePts, strokeLengths);
           for (const st of strokes) {
-            if (st.length === 1) {
-              const dotGeo = new THREE.SphereGeometry(0.28, 10, 10);
-              const dotMat = new THREE.MeshBasicMaterial({ color: 0xe6e8ec });
-              overlayDisposables.push(dotGeo, dotMat);
-              const dot = new THREE.Mesh(dotGeo, dotMat);
-              dot.position.set(st[0][0], sampleGlbY(st[0][0], st[0][1], st[0][2], st[0][1]) + 0.08, st[0][2]);
-              dot.renderOrder = 15;
-              group.add(dot);
-              continue;
-            }
             if (st.length < 2) continue;
-            const samples = buildSmoothEdgeSamples(st, closed, sampleGlbY, 0.5, 0.015);
-            const geo = buildEdgeRibbonGeometry(samples, closed, 0.18);
+            const samples = buildSmoothEdgeSamples(st, closed, sampleGlbY, 0.5, 0.02);
+            const geo = buildEdgeRibbonGeometry(samples, closed, 0.34);
             if (!geo) continue;
             overlayDisposables.push(geo);
-            const mesh = new THREE.Mesh(geo, whiteLineMat);
+            const mesh = new THREE.Mesh(geo, redEdgeMat);
             mesh.renderOrder = 14;
             group.add(mesh);
           }
+          // Render draggable red control nodes for quick S Pen curve/chicane adjustments
+          for (let ni = 0; ni < edgePts.length; ni++) {
+            const p = edgePts[ni];
+            const nodeY = sampleGlbY(p[0], p[1], p[2], p[1]) + 0.25;
+            const nodeMesh = new THREE.Mesh(nodeGeo, isChannelActive ? nodeMatActive : nodeMatOther);
+            nodeMesh.position.set(p[0], nodeY, p[2]);
+            nodeMesh.renderOrder = 16;
+            const outline = new THREE.Mesh(ringGeo, ringMat);
+            outline.renderOrder = 15;
+            nodeMesh.add(outline);
+            group.add(nodeMesh);
+            controlNodeHandles.push({ mesh: nodeMesh, channel, index: ni });
+            if (nodeDrag.active && nodeDrag.channel === channel && nodeDrag.index === ni) {
+              nodeDrag.mesh = nodeMesh;
+            }
+          }
         };
 
-        renderWhiteEdge(ed.leftEdgePoints, ed.leftStrokeLengths, Boolean(ed.leftEdgeClosed));
-        renderWhiteEdge(ed.rightEdgePoints, ed.rightStrokeLengths, Boolean(ed.rightEdgeClosed));
+        renderRedEdge('left', ed.leftEdgePoints, ed.leftStrokeLengths, Boolean(ed.leftEdgeClosed));
+        renderRedEdge('right', ed.rightEdgePoints, ed.rightStrokeLengths, Boolean(ed.rightEdgeClosed));
 
-        if (ed.curbLimitPoints && ed.curbLimitPoints.length >= 2) {
+        if (ed.curbLimitPoints && ed.curbLimitPoints.length >= 1) {
           const curbTex = createCurbStripeTexture();
           const curbMat = new THREE.MeshStandardMaterial({
             map: curbTex,
@@ -1771,14 +1961,32 @@ export default function TrackPitEditorModal({
           overlayDisposables.push(curbTex, curbMat);
           const curbStrokes = splitIntoStrokes(ed.curbLimitPoints, ed.curbStrokeLengths);
           for (const st of curbStrokes) {
+            if (st.length === 1) {
+              const dotGeo = new THREE.SphereGeometry(0.32, 10, 10);
+              const dotMat = new THREE.MeshBasicMaterial({ color: 0xff1e27 });
+              overlayDisposables.push(dotGeo, dotMat);
+              const dot = new THREE.Mesh(dotGeo, dotMat);
+              dot.position.set(st[0][0], sampleGlbY(st[0][0], st[0][1], st[0][2], st[0][1]) + 0.08, st[0][2]);
+              dot.renderOrder = 15;
+              group.add(dot);
+              continue;
+            }
             if (st.length < 2) continue;
             const samples = buildSmoothEdgeSamples(st, false, sampleGlbY, 0.5, 0.02);
-            const geo = buildEdgeRibbonGeometry(samples, false, 0.45);
-            if (!geo) continue;
-            overlayDisposables.push(geo);
-            const mesh = new THREE.Mesh(geo, curbMat);
-            mesh.renderOrder = 13;
-            group.add(mesh);
+            const curbGeo = buildEdgeRibbonGeometry(samples, false, 0.48);
+            const redGeo = buildEdgeRibbonGeometry(samples, false, 0.34);
+            if (curbGeo) {
+              overlayDisposables.push(curbGeo);
+              const curbMesh = new THREE.Mesh(curbGeo, curbMat);
+              curbMesh.renderOrder = 13;
+              group.add(curbMesh);
+            }
+            if (redGeo) {
+              overlayDisposables.push(redGeo);
+              const redMesh = new THREE.Mesh(redGeo, redEdgeMat);
+              redMesh.renderOrder = 14;
+              group.add(redMesh);
+            }
           }
         }
       }
@@ -1867,6 +2075,184 @@ export default function TrackPitEditorModal({
       camTransitionActive = true;
     };
 
+    const measureEditorTrackHalfWidth = (glb: LoadedGlbTrack, targetCurve: THREE.CatmullRomCurve3): number => {
+      if (glb.roadMeshes.length === 0) return 7.5;
+      const rc = new THREE.Raycaster();
+      const origin = new THREE.Vector3();
+      const down = new THREE.Vector3(0, -1, 0);
+      const pt = new THREE.Vector3();
+      const tan = new THREE.Vector3();
+      const nMat = new THREE.Matrix3();
+      const fNorm = new THREE.Vector3();
+      const uList = [0.96, 0.98, 0.0, 0.02, 0.04];
+      const dists = [3.5, 5.0, 6.5, 8.0, 9.5, 11.0];
+      let sumHalfW = 0;
+      let samples = 0;
+      for (let ui = 0; ui < uList.length; ui++) {
+        targetCurve.getPointAt(uList[ui], pt);
+        targetCurve.getTangentAt(uList[ui], tan);
+        tan.y = 0;
+        if (tan.lengthSq() < 1e-6) continue;
+        tan.normalize();
+        const rx = -tan.z;
+        const rz = tan.x;
+        for (const side of [-1, 1] as const) {
+          let maxRoadDist = 4.5;
+          for (let di = 0; di < dists.length; di++) {
+            const d = dists[di];
+            origin.set(pt.x + rx * side * d, pt.y + 4.0, pt.z + rz * side * d);
+            rc.set(origin, down);
+            rc.near = 0.2;
+            rc.far = 9.0;
+            const hits = rc.intersectObjects(glb.roadMeshes, false);
+            let hitRoad = false;
+            for (let h = 0; h < hits.length; h++) {
+              const hit = hits[h];
+              if (!hit.face) continue;
+              nMat.getNormalMatrix(hit.object.matrixWorld);
+              fNorm.copy(hit.face.normal).applyMatrix3(nMat).normalize();
+              if (fNorm.y > 0.72 && Math.abs(hit.point.y - (pt.y - 0.34)) < 2.2) {
+                hitRoad = true;
+                break;
+              }
+            }
+            if (hitRoad) maxRoadDist = d;
+            else break;
+          }
+          sumHalfW += maxRoadDist;
+          samples++;
+        }
+      }
+      if (samples === 0) return 7.5;
+      return THREE.MathUtils.clamp(sumHalfW / samples, 5.0, 11.0);
+    };
+
+    const autoGenerateTrackEdges = () => {
+      if (!activeCurve || !activeGlb) return;
+      const totalLen = Math.max(100, activeCurve.getLength());
+      const halfW = measureEditorTrackHalfWidth(activeGlb, activeCurve);
+      const offsetM = halfW * 0.88;
+      const numSamples = Math.max(24, Math.round(totalLen / 12));
+
+      // Detect saved pit entry/exit U interval & side ('left' | 'right') so pit side gets a clean gap
+      const findNearestU = (target: THREE.Vector3): { u: number; signedLeft: number } => {
+        let bestU = 0;
+        let bestDistSq = Infinity;
+        let bestLeft = 0;
+        const probe = new THREE.Vector3();
+        const tan = new THREE.Vector3();
+        const BUCKETS = 360;
+        for (let i = 0; i < BUCKETS; i++) {
+          const u = i / BUCKETS;
+          activeCurve!.getPointAt(u, probe);
+          const dx = target.x - probe.x;
+          const dz = target.z - probe.z;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestU = u;
+            activeCurve!.getTangentAt(u, tan);
+            const tLen = Math.hypot(tan.x, tan.z) || 1;
+            // up × tan = (tan.z, 0, -tan.x) -> LEFT unit vector
+            bestLeft = (dx * tan.z - dz * tan.x) / tLen;
+          }
+        }
+        return { u: bestU, signedLeft: bestLeft };
+      };
+
+      const padU = 4 / totalLen;
+      let gapSide: 'left' | 'right' = configRef.current.pitSide === -1 ? 'left' : 'right';
+      let gapStartU =
+        (((configRef.current.pitCenterU -
+          configRef.current.pitLengthU * 0.5 -
+          configRef.current.rampLengthU -
+          padU) %
+          1) +
+          1) %
+        1;
+      let gapEndU =
+        (((configRef.current.pitCenterU +
+          configRef.current.pitLengthU * 0.5 +
+          configRef.current.rampLengthU +
+          padU) %
+          1) +
+          1) %
+        1;
+
+      const drawn = drawnPitDataRef.current;
+      if (drawn && drawn.orderedPoints.length >= 2) {
+        const entryHit = findNearestU(drawn.curve.getPointAt(0));
+        const exitHit = findNearestU(drawn.curve.getPointAt(1));
+        const midPt = drawn.curve.getPointAt((drawn.yellowStartT + drawn.yellowEndT) * 0.5);
+        const midHit = findNearestU(midPt);
+        gapSide = midHit.signedLeft >= 0 ? 'left' : 'right';
+        gapStartU = ((entryHit.u - padU) % 1 + 1) % 1;
+        gapEndU = (exitHit.u + padU) % 1;
+      }
+
+      const isInGap = (u: number): boolean => {
+        if (gapStartU <= gapEndU) {
+          return u >= gapStartU && u <= gapEndU;
+        }
+        return u >= gapStartU || u <= gapEndU;
+      };
+
+      const sampleEdgePoint = (u: number, sideSign: 1 | -1): EdgePointTuple => {
+        const pt = new THREE.Vector3();
+        const tan = new THREE.Vector3();
+        activeCurve!.getPointAt(u, pt);
+        activeCurve!.getTangentAt(u, tan);
+        const tLen = Math.hypot(tan.x, tan.z) || 1;
+        // up × tan = (tan.z, 0, -tan.x) -> LEFT (+1 = left, -1 = right)
+        const lx = tan.z / tLen;
+        const lz = -tan.x / tLen;
+        const ex = pt.x + lx * sideSign * offsetM;
+        const ez = pt.z + lz * sideSign * offsetM;
+        const ey = sampleGlbY(ex, pt.y, ez, pt.y);
+        return [
+          Math.round(ex * 100) / 100,
+          Math.round(ey * 100) / 100,
+          Math.round(ez * 100) / 100,
+        ];
+      };
+
+      const buildFullClosed = (sideSign: 1 | -1): EdgePointTuple[] => {
+        const out: EdgePointTuple[] = [];
+        for (let i = 0; i < numSamples; i++) {
+          out.push(sampleEdgePoint(i / numSamples, sideSign));
+        }
+        return out;
+      };
+
+      const buildGappedOpen = (sideSign: 1 | -1): EdgePointTuple[] => {
+        // Walk full ring starting immediately after gapEndU so the entire non-pit stretch is one clean stroke
+        const out: EdgePointTuple[] = [];
+        for (let i = 0; i < numSamples; i++) {
+          const u = (gapEndU + i / numSamples) % 1;
+          if (!isInGap(u)) {
+            out.push(sampleEdgePoint(u, sideSign));
+          }
+        }
+        return out;
+      };
+
+      const leftPts = gapSide === 'left' ? buildGappedOpen(1) : buildFullClosed(1);
+      const rightPts = gapSide === 'right' ? buildGappedOpen(-1) : buildFullClosed(-1);
+
+      setEdgesData((prev) => ({
+        ...prev,
+        leftEdgePoints: leftPts,
+        leftEdgeClosed: gapSide !== 'left',
+        leftStrokeLengths: gapSide === 'left' ? [leftPts.length] : undefined,
+        rightEdgePoints: rightPts,
+        rightEdgeClosed: gapSide !== 'right',
+        rightStrokeLengths: gapSide === 'right' ? [rightPts.length] : undefined,
+      }));
+      setEditorMode((cur) => (cur === 'pit' ? 'left' : cur));
+      setSaveFeedback(false);
+    };
+
+    autoGenerateEdgesFnRef.current = autoGenerateTrackEdges;
     rebuildOverlayFnRef.current = rebuildOverlay;
     centerCameraFnRef.current = triggerSmoothCenter;
 
@@ -2097,6 +2483,7 @@ export default function TrackPitEditorModal({
       controls.dispose();
       controlsRef.current = null;
       applyMap2DModeFnRef.current = null;
+      autoGenerateEdgesFnRef.current = null;
       rendererDomRef.current = null;
       drawnPitDataRef.current = null;
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
@@ -2324,7 +2711,7 @@ export default function TrackPitEditorModal({
             <>
               {isMap2DMode ? (
                 <span className="px-3 py-2 rounded-lg bg-sky-600/90 border border-sky-300 text-xs font-bold text-white whitespace-nowrap">
-                  ✍️ S Pen / 1 Dito: Disegna · 2 Dita: Pan/Zoom
+                  ✍️ S Pen: Trascina Nodi / Disegna · 2 Dita: Pan/Zoom
                 </span>
               ) : (
                 <button
@@ -2342,6 +2729,15 @@ export default function TrackPitEditorModal({
                     : '✏️ Disegno Libero (Blocca Camera)'}
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={handleAutoGenerateEdges}
+                disabled={isLoading || loadStatus.phase === 'FALLBACK'}
+                className="px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 border border-amber-300 text-xs font-bold text-zinc-950 whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                ✨ Genera Traccia Auto
+              </button>
 
               <button
                 type="button"
@@ -2426,8 +2822,8 @@ export default function TrackPitEditorModal({
           ) : (
             <>
               <span className="flex items-center gap-1.5 whitespace-nowrap">
-                <span className="w-2.5 h-1 rounded-xs bg-[#e6e8ec]" />
-                Linea Bianca (0.18 m)
+                <span className="w-2.5 h-1 rounded-xs bg-[#ff1e27]" />
+                Delimitazione (0.34 m)
               </span>
               <span className="flex items-center gap-1.5 whitespace-nowrap">
                 <span className="w-2.5 h-1 rounded-xs bg-red-500" />
@@ -2629,8 +3025,17 @@ export default function TrackPitEditorModal({
                 </span>
               </div>
 
+              <button
+                type="button"
+                disabled={isLoading || loadStatus.phase === 'FALLBACK'}
+                onClick={handleAutoGenerateEdges}
+                className="w-full py-2.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 border border-amber-300 text-xs font-bold text-zinc-950 cursor-pointer transition-colors disabled:opacity-50"
+              >
+                ✨ Genera Traccia Auto
+              </button>
+
               {isMap2DMode ? (
-                <div className="w-full py-2.5 px-3 rounded-lg border border-sky-300/60 bg-sky-600/25 text-xs font-bold text-sky-100 text-center">
+                <div className="w-full py-2 px-3 rounded-lg border border-sky-300/60 bg-sky-600/25 text-[11px] font-bold text-sky-100 text-center">
                   🗺️ Vista Mappa 2D (S Pen) Attiva
                 </div>
               ) : (
@@ -2652,10 +3057,10 @@ export default function TrackPitEditorModal({
 
               <p className="text-[11px] leading-snug text-zinc-400">
                 {isMap2DMode
-                  ? '1 tocco o S Pen disegna sull’asfalto senza muovere la mappa. 2 dita fanno Pan e Zoom piatto (stile Google Maps). Ogni sollevamento crea un tratto separato.'
+                  ? 'Afferra e trascina i pallini rossi con la S Pen per rifinire le curve, oppure disegna su asfalto libero. 2 dita fanno Pan e Zoom.'
                   : isFreehandEdgeMode
-                    ? 'Trascina sull’asfalto per campionare ogni 2.5 m. Sblocca la camera per spostarti: ogni ripresa crea un tratto separato.'
-                    : 'Spostati e zooma sulla curva, poi blocca la camera per tracciare il prossimo tratto senza coprire varchi box.'}
+                    ? 'Trascina i pallini rossi per correggere le curve, oppure disegna sull’asfalto per nuovi tratti.'
+                    : 'Usa ✨ Genera Traccia Auto come base, poi trascina i pallini rossi o blocca la camera per disegnare.'}
               </p>
 
               <div className="grid grid-cols-1 gap-1.5">
