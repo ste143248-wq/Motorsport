@@ -488,3 +488,282 @@ export function createTrackEdgeBoundaryLookup(
     },
   };
 }
+
+export type StrokeEnd = 'start' | 'end';
+
+export interface StrokeSplitResult {
+  points: EdgePointTuple[] | undefined;
+  strokeLengths: number[] | undefined;
+  closed: boolean;
+}
+
+export interface StrokeEndpointSnapHit {
+  ownStrokeIdx: number;
+  ownEnd: StrokeEnd;
+  targetStrokeIdx: number;
+  targetEnd: StrokeEnd;
+  snapPos: EdgePointTuple;
+  distSq: number;
+}
+
+function flattenStrokes(strokes: EdgePointTuple[][]): {
+  points: EdgePointTuple[] | undefined;
+  strokeLengths: number[] | undefined;
+} {
+  const nonEmpty = strokes.filter((s) => s.length > 0);
+  if (nonEmpty.length === 0) {
+    return { points: undefined, strokeLengths: undefined };
+  }
+  const points: EdgePointTuple[] = [];
+  const strokeLengths: number[] = [];
+  for (const s of nonEmpty) {
+    for (const p of s) points.push(p);
+    strokeLengths.push(s.length);
+  }
+  return { points, strokeLengths };
+}
+
+/**
+ * Deletes a control node and splits its stroke into two independent strokes
+ * (or opens a closed loop right at the deleted node) so no line bridges the gap.
+ */
+export function deleteAndSplitEdgeNode(
+  points: EdgePointTuple[],
+  strokeLengths: number[] | undefined,
+  closed: boolean,
+  index: number
+): StrokeSplitResult {
+  if (index < 0 || index >= points.length) {
+    return {
+      points: points.length > 0 ? points : undefined,
+      strokeLengths,
+      closed,
+    };
+  }
+
+  if (closed) {
+    const rotated = [...points.slice(index + 1), ...points.slice(0, index)];
+    return {
+      points: rotated.length > 0 ? rotated : undefined,
+      strokeLengths: rotated.length > 0 ? [rotated.length] : undefined,
+      closed: false,
+    };
+  }
+
+  const strokes = splitIntoStrokes(points, strokeLengths);
+  const nextStrokes: EdgePointTuple[][] = [];
+  let cursor = 0;
+
+  for (let si = 0; si < strokes.length; si++) {
+    const st = strokes[si];
+    if (index >= cursor && index < cursor + st.length) {
+      const localIdx = index - cursor;
+      const before = st.slice(0, localIdx);
+      const after = st.slice(localIdx + 1);
+      if (before.length > 0) nextStrokes.push(before);
+      if (after.length > 0) nextStrokes.push(after);
+    } else if (st.length > 0) {
+      nextStrokes.push(st);
+    }
+    cursor += st.length;
+  }
+
+  const flat = flattenStrokes(nextStrokes);
+  return {
+    points: flat.points,
+    strokeLengths: flat.strokeLengths,
+    closed: false,
+  };
+}
+
+/**
+ * Checks if `nodeIndex` is a start or end node of an open stroke and finds the closest
+ * endpoint belonging to another stroke in the same channel within `maxDistM`.
+ */
+export function findStrokeEndpointSnap(
+  points: EdgePointTuple[],
+  strokeLengths: number[] | undefined,
+  closed: boolean,
+  nodeIndex: number,
+  candidatePos: EdgePointTuple,
+  maxDistM = 2.0
+): StrokeEndpointSnapHit | null {
+  if (closed) return null;
+  const strokes = splitIntoStrokes(points, strokeLengths);
+  if (strokes.length < 2) return null;
+
+  let ownStrokeIdx = -1;
+  let ownEnd: StrokeEnd | null = null;
+  let cursor = 0;
+  for (let si = 0; si < strokes.length; si++) {
+    const st = strokes[si];
+    if (nodeIndex >= cursor && nodeIndex < cursor + st.length) {
+      const localIdx = nodeIndex - cursor;
+      if (localIdx === 0) ownEnd = 'start';
+      else if (localIdx === st.length - 1) ownEnd = 'end';
+      ownStrokeIdx = si;
+      break;
+    }
+    cursor += st.length;
+  }
+  if (ownStrokeIdx < 0 || !ownEnd) return null;
+
+  let best: StrokeEndpointSnapHit | null = null;
+  let bestDistSq = maxDistM * maxDistM;
+
+  for (let si = 0; si < strokes.length; si++) {
+    if (si === ownStrokeIdx) continue;
+    const st = strokes[si];
+    if (st.length === 0) continue;
+
+    const candidates: Array<{ end: StrokeEnd; pt: EdgePointTuple }> = [
+      { end: 'start', pt: st[0] },
+    ];
+    if (st.length > 1) {
+      candidates.push({ end: 'end', pt: st[st.length - 1] });
+    }
+
+    for (const c of candidates) {
+      const dx = candidatePos[0] - c.pt[0];
+      const dz = candidatePos[2] - c.pt[2];
+      const dSq = dx * dx + dz * dz;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        best = {
+          ownStrokeIdx,
+          ownEnd,
+          targetStrokeIdx: si,
+          targetEnd: c.end,
+          snapPos: [c.pt[0], c.pt[1], c.pt[2]],
+          distSq: dSq,
+        };
+      }
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Merges two distinct strokes into a single continuous stroke at `snapPos`,
+ * orienting both halves so there is no jump or duplicate overlapping vertex.
+ */
+export function mergeTwoEdgeStrokes(
+  points: EdgePointTuple[],
+  strokeLengths: number[] | undefined,
+  siA: number,
+  endA: StrokeEnd,
+  siB: number,
+  endB: StrokeEnd,
+  snapPos: EdgePointTuple
+): { points: EdgePointTuple[] | undefined; strokeLengths: number[] | undefined } | null {
+  const strokes = splitIntoStrokes(points, strokeLengths);
+  if (
+    siA === siB ||
+    siA < 0 ||
+    siB < 0 ||
+    siA >= strokes.length ||
+    siB >= strokes.length
+  ) {
+    return null;
+  }
+
+  const stA = strokes[siA];
+  const stB = strokes[siB];
+  if (stA.length === 0 || stB.length === 0) return null;
+
+  const orderedA = endA === 'end' ? stA.slice() : stA.slice().reverse();
+  const orderedB = endB === 'start' ? stB.slice() : stB.slice().reverse();
+
+  const merged: EdgePointTuple[] =
+    orderedA.length === 1 && orderedB.length === 1
+      ? [snapPos]
+      : [...orderedA.slice(0, -1), snapPos, ...orderedB.slice(1)];
+
+  const nextStrokes: EdgePointTuple[][] = [];
+  for (let i = 0; i < strokes.length; i++) {
+    if (i === siA) {
+      nextStrokes.push(merged);
+    } else if (i === siB) {
+      continue;
+    } else {
+      nextStrokes.push(strokes[i]);
+    }
+  }
+
+  return flattenStrokes(nextStrokes);
+}
+
+/**
+ * Finds the two closest endpoints across distinct open strokes and merges them
+ * at their midpoint into a single continuous stroke.
+ */
+export function mergeNearestEdgeStrokes(
+  points: EdgePointTuple[],
+  strokeLengths: number[] | undefined,
+  closed: boolean
+): { points: EdgePointTuple[] | undefined; strokeLengths: number[] | undefined } | null {
+  if (closed) return null;
+  const strokes = splitIntoStrokes(points, strokeLengths);
+  if (strokes.length < 2) return null;
+
+  let bestDistSq = Infinity;
+  let bestPair: {
+    siA: number;
+    endA: StrokeEnd;
+    ptA: EdgePointTuple;
+    siB: number;
+    endB: StrokeEnd;
+    ptB: EdgePointTuple;
+  } | null = null;
+
+  for (let i = 0; i < strokes.length; i++) {
+    const stA = strokes[i];
+    if (stA.length === 0) continue;
+    const endsA: Array<{ end: StrokeEnd; pt: EdgePointTuple }> = [{ end: 'start', pt: stA[0] }];
+    if (stA.length > 1) endsA.push({ end: 'end', pt: stA[stA.length - 1] });
+
+    for (let j = i + 1; j < strokes.length; j++) {
+      const stB = strokes[j];
+      if (stB.length === 0) continue;
+      const endsB: Array<{ end: StrokeEnd; pt: EdgePointTuple }> = [{ end: 'start', pt: stB[0] }];
+      if (stB.length > 1) endsB.push({ end: 'end', pt: stB[stB.length - 1] });
+
+      for (const eA of endsA) {
+        for (const eB of endsB) {
+          const dx = eA.pt[0] - eB.pt[0];
+          const dz = eA.pt[2] - eB.pt[2];
+          const dSq = dx * dx + dz * dz;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestPair = {
+              siA: i,
+              endA: eA.end,
+              ptA: eA.pt,
+              siB: j,
+              endB: eB.end,
+              ptB: eB.pt,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  if (!bestPair) return null;
+  const mid: EdgePointTuple = [
+    Math.round(((bestPair.ptA[0] + bestPair.ptB[0]) * 0.5) * 100) / 100,
+    Math.round(((bestPair.ptA[1] + bestPair.ptB[1]) * 0.5) * 100) / 100,
+    Math.round(((bestPair.ptA[2] + bestPair.ptB[2]) * 0.5) * 100) / 100,
+  ];
+  return mergeTwoEdgeStrokes(
+    points,
+    strokeLengths,
+    bestPair.siA,
+    bestPair.endA,
+    bestPair.siB,
+    bestPair.endB,
+    mid
+  );
+}
+

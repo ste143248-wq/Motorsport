@@ -41,9 +41,13 @@ import {
 import {
   buildEdgeRibbonGeometry,
   buildSmoothEdgeSamples,
+  deleteAndSplitEdgeNode,
   EdgeChannel,
   EdgePointTuple,
+  findStrokeEndpointSnap,
   loadAllTrackEdges,
+  mergeNearestEdgeStrokes,
+  mergeTwoEdgeStrokes,
   saveTrackEdges,
   splitIntoStrokes,
   TrackEdgesData,
@@ -726,6 +730,29 @@ export default function TrackPitEditorModal({
     setSaveFeedback(false);
   }, []);
 
+  const handleMergeNearestEdgeStrokes = useCallback(() => {
+    const ch = edgeChannelRef.current;
+    setEdgesData((prev) => {
+      const ptsKey =
+        ch === 'left' ? 'leftEdgePoints' : ch === 'right' ? 'rightEdgePoints' : 'curbLimitPoints';
+      const lenKey =
+        ch === 'left' ? 'leftStrokeLengths' : ch === 'right' ? 'rightStrokeLengths' : 'curbStrokeLengths';
+      const closedKey =
+        ch === 'left' ? 'leftEdgeClosed' : ch === 'right' ? 'rightEdgeClosed' : null;
+      const src = prev[ptsKey];
+      if (!src || src.length < 2) return prev;
+      const closed = closedKey ? Boolean(prev[closedKey]) : false;
+      const merged = mergeNearestEdgeStrokes(src, prev[lenKey], closed);
+      if (!merged) return prev;
+      return {
+        ...prev,
+        [ptsKey]: merged.points,
+        [lenKey]: merged.strokeLengths,
+      };
+    });
+    setSaveFeedback(false);
+  }, []);
+
   const handleResetEdgeChannel = useCallback(() => {
     const ch = edgeChannelRef.current;
     setEdgesData((prev) => {
@@ -1079,6 +1106,7 @@ export default function TrackPitEditorModal({
       mesh: null as THREE.Mesh | null,
       rafPending: false,
       pendingTuple: null as EdgePointTuple | null,
+      lastTuple: null as EdgePointTuple | null,
       startX: 0,
       startY: 0,
       moved: false,
@@ -1368,36 +1396,15 @@ export default function TrackPitEditorModal({
         const src = prev[ptsKey];
         if (!src || index < 0 || index >= src.length) return prev;
 
-        const nextPts = src.slice();
-        nextPts.splice(index, 1);
-
-        const patch: Partial<TrackEdgesData> = {
-          [ptsKey]: nextPts.length > 0 ? nextPts : undefined,
-        };
-
         const closed = closedKey ? Boolean(prev[closedKey]) : false;
-        if (closedKey && nextPts.length < 3) {
-          patch[closedKey] = false;
+        const result = deleteAndSplitEdgeNode(src, prev[lenKey], closed, index);
+        const patch: Partial<TrackEdgesData> = {
+          [ptsKey]: result.points,
+          [lenKey]: result.strokeLengths,
+        };
+        if (closedKey) {
+          patch[closedKey] = result.closed;
         }
-
-        const prevLens = prev[lenKey];
-        if (!closed && prevLens && prevLens.length > 0) {
-          const normLens = splitIntoStrokes(src, prevLens).map((s) => s.length);
-          let cursor = 0;
-          for (let si = 0; si < normLens.length; si++) {
-            const len = normLens[si];
-            if (index < cursor + len) {
-              normLens[si] = len - 1;
-              break;
-            }
-            cursor += len;
-          }
-          const filteredLens = normLens.filter((n) => n > 0);
-          patch[lenKey] = filteredLens.length > 0 ? filteredLens : undefined;
-        } else if (nextPts.length === 0) {
-          patch[lenKey] = undefined;
-        }
-
         return {
           ...prev,
           ...patch,
@@ -1419,6 +1426,7 @@ export default function TrackPitEditorModal({
       nodeDrag.index = index;
       nodeDrag.mesh = mesh;
       nodeDrag.pendingTuple = null;
+      nodeDrag.lastTuple = null;
       nodeDrag.startX = e.clientX;
       nodeDrag.startY = e.clientY;
       nodeDrag.moved = false;
@@ -1475,7 +1483,56 @@ export default function TrackPitEditorModal({
 
     const endNodeDrag = () => {
       if (!nodeDrag.active) return;
-      flushNodeDragUpdate();
+      const ch = nodeDrag.channel;
+      const idx = nodeDrag.index;
+      const finalTuple = nodeDrag.pendingTuple ?? nodeDrag.lastTuple;
+      nodeDrag.pendingTuple = null;
+      nodeDrag.lastTuple = null;
+
+      if (finalTuple) {
+        setEdgesData((prev) => {
+          const { ptsKey, lenKey, closedKey } = getEdgeChannelKeys(ch);
+          const src = prev[ptsKey];
+          if (!src || idx < 0 || idx >= src.length) return prev;
+          const updatedPts = src.slice();
+          updatedPts[idx] = finalTuple;
+
+          const closed = closedKey ? Boolean(prev[closedKey]) : false;
+          const snapHit = findStrokeEndpointSnap(
+            updatedPts,
+            prev[lenKey],
+            closed,
+            idx,
+            finalTuple,
+            2.0
+          );
+          if (snapHit) {
+            const merged = mergeTwoEdgeStrokes(
+              updatedPts,
+              prev[lenKey],
+              snapHit.ownStrokeIdx,
+              snapHit.ownEnd,
+              snapHit.targetStrokeIdx,
+              snapHit.targetEnd,
+              snapHit.snapPos
+            );
+            if (merged) {
+              return {
+                ...prev,
+                [ptsKey]: merged.points,
+                [lenKey]: merged.strokeLengths,
+              };
+            }
+          }
+
+          return {
+            ...prev,
+            [ptsKey]: updatedPts,
+          };
+        });
+        setSaveFeedback(false);
+      }
+
       if (nodeDrag.moved) {
         lastNodeTap = null;
       }
@@ -1686,15 +1743,36 @@ export default function TrackPitEditorModal({
         }
         const hp = raycastAsphaltPoint(e.clientX, e.clientY);
         if (!hp) return;
-        const tuple: EdgePointTuple = [
+        let tuple: EdgePointTuple = [
           Math.round(hp.x * 100) / 100,
           Math.round(hp.y * 100) / 100,
           Math.round(hp.z * 100) / 100,
         ];
+        // Magnetic snap preview when dragging a stroke endpoint within 2.0m of another stroke endpoint
+        const curEd = edgesDataRef.current;
+        const { ptsKey: dragPtsKey, lenKey: dragLenKey, closedKey: dragClosedKey } = getEdgeChannelKeys(
+          nodeDrag.channel
+        );
+        const curPts = curEd[dragPtsKey];
+        if (curPts) {
+          const curClosed = dragClosedKey ? Boolean(curEd[dragClosedKey]) : false;
+          const snapHit = findStrokeEndpointSnap(
+            curPts,
+            curEd[dragLenKey],
+            curClosed,
+            nodeDrag.index,
+            tuple,
+            2.0
+          );
+          if (snapHit) {
+            tuple = snapHit.snapPos;
+          }
+        }
         if (nodeDrag.mesh) {
           nodeDrag.mesh.position.set(tuple[0], tuple[1] + 0.25, tuple[2]);
         }
         nodeDrag.pendingTuple = tuple;
+        nodeDrag.lastTuple = tuple;
         if (!nodeDrag.rafPending) {
           nodeDrag.rafPending = true;
           requestAnimationFrame(() => {
@@ -2988,6 +3066,21 @@ export default function TrackPitEditorModal({
                 className="px-2.5 py-2 rounded-lg bg-zinc-950/92 hover:bg-zinc-900 border border-white/15 text-xs font-semibold text-zinc-200 hover:text-white whitespace-nowrap cursor-pointer disabled:opacity-40"
               >
                 ↩️ Annulla Tratto
+              </button>
+
+              <button
+                type="button"
+                onClick={handleMergeNearestEdgeStrokes}
+                disabled={
+                  (edgeChannel === 'left'
+                    ? (edgesData.leftEdgeClosed ? 1 : splitIntoStrokes(edgesData.leftEdgePoints ?? [], edgesData.leftStrokeLengths).length)
+                    : edgeChannel === 'right'
+                      ? (edgesData.rightEdgeClosed ? 1 : splitIntoStrokes(edgesData.rightEdgePoints ?? [], edgesData.rightStrokeLengths).length)
+                      : splitIntoStrokes(edgesData.curbLimitPoints ?? [], edgesData.curbStrokeLengths).length) < 2
+                }
+                className="px-2.5 py-2 rounded-lg bg-zinc-950/92 hover:bg-emerald-950/80 border border-emerald-500/40 text-xs font-semibold text-emerald-300 whitespace-nowrap cursor-pointer disabled:opacity-40"
+              >
+                🔗 Unisci Tratti
               </button>
 
               <button
