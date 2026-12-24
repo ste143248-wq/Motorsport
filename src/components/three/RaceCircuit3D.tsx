@@ -35,6 +35,7 @@ import {
   buildEdgeRibbonGeometry,
   buildSmoothEdgeSamples,
   createTrackEdgeBoundaryLookup,
+  EdgePointTuple,
   loadAllTrackEdges,
   splitIntoStrokes,
   TrackEdgeBoundaryLookup,
@@ -53,6 +54,255 @@ import {
 
 export type BroadcastCameraMode = 'OVERVIEW' | 'P1' | 'P2' | 'MEDIA' | 'PIT_ZOOM';
 export type RaceSessionMode = 'PRACTICE' | 'QUALIFYING' | 'RACE';
+
+/**
+ * CAD geometric regularization filter for Bordo Sinistro / Bordo Destro:
+ * 1. Resamples at uniform ~3.0m arc-length steps along an initial centripetal spline.
+ * 2. Detects straight runs (< 6 deg angular change over 35m, max lateral deviation 1.25m, >= 35m)
+ *    and projects intermediate points onto the pure straight line between straight start & end.
+ * 3. Applies a 5-sample weighted Gaussian moving average ([1, 4, 6, 4, 1] / 16) for smooth curves/chicanes.
+ */
+function regularizeEdgeStrokeCad(points: EdgePointTuple[], closed: boolean): EdgePointTuple[] {
+  if (points.length < 3) return points.map((p) => [p[0], p[1], p[2]]);
+
+  const rawVecs = points.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+  const rawCurve = new THREE.CatmullRomCurve3(rawVecs, closed, 'centripetal');
+  rawCurve.arcLengthDivisions = Math.max(400, Math.min(4000, rawVecs.length * 12));
+  rawCurve.updateArcLengths();
+  const totalLen = Math.max(1, rawCurve.getLength());
+  const numIntervals = Math.max(points.length, Math.min(4000, Math.round(totalLen / 3.0)));
+  const count = closed ? numIntervals : numIntervals + 1;
+  const ds = totalLen / Math.max(1, numIntervals);
+
+  const pts: THREE.Vector3[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    pts[i] = rawCurve.getPointAt(i / numIntervals);
+  }
+
+  // Straightaway detection: angular variation < 6 deg over 35m window
+  const halfWin = Math.max(2, Math.round(17.5 / Math.max(0.5, ds)));
+  const cos6Deg = Math.cos((6 * Math.PI) / 180);
+  const cos8Deg = Math.cos((8 * Math.PI) / 180);
+  const isStraightSample = new Uint8Array(count);
+
+  for (let i = 0; i < count; i++) {
+    const iPrev = closed ? (i - halfWin + count) % count : Math.max(0, i - halfWin);
+    const iNext = closed ? (i + halfWin) % count : Math.min(count - 1, i + halfWin);
+    const vInX = pts[i].x - pts[iPrev].x;
+    const vInZ = pts[i].z - pts[iPrev].z;
+    const vOutX = pts[iNext].x - pts[i].x;
+    const vOutZ = pts[iNext].z - pts[i].z;
+    const lIn = Math.hypot(vInX, vInZ);
+    const lOut = Math.hypot(vOutX, vOutZ);
+    if (lIn < 5.0 || lOut < 5.0) continue;
+    if ((vInX * vOutX + vInZ * vOutZ) / (lIn * lOut) >= cos6Deg) {
+      isStraightSample[i] = 1;
+    }
+  }
+
+  const straightRuns: number[][] = [];
+  if (closed) {
+    let firstFalse = -1;
+    for (let i = 0; i < count; i++) {
+      if (!isStraightSample[i]) {
+        firstFalse = i;
+        break;
+      }
+    }
+    if (firstFalse >= 0) {
+      let curRun: number[] = [];
+      for (let step = 0; step < count; step++) {
+        const idx = (firstFalse + 1 + step) % count;
+        if (isStraightSample[idx]) {
+          curRun.push(idx);
+        } else if (curRun.length > 0) {
+          straightRuns.push(curRun);
+          curRun = [];
+        }
+      }
+      if (curRun.length > 0) straightRuns.push(curRun);
+    }
+  } else {
+    let curRun: number[] = [];
+    for (let i = 0; i < count; i++) {
+      if (isStraightSample[i]) {
+        curRun.push(i);
+      } else if (curRun.length > 0) {
+        straightRuns.push(curRun);
+        curRun = [];
+      }
+    }
+    if (curRun.length > 0) straightRuns.push(curRun);
+  }
+
+  // Project intermediate points onto the pure geometric straight line A -> B
+  const minRunSamples = Math.max(3, Math.ceil(35 / Math.max(0.5, ds)));
+  const maxStraightDevM = 1.25;
+  for (const run of straightRuns) {
+    let aPos = 0;
+    while (aPos + minRunSamples - 1 < run.length) {
+      let bestB = -1;
+      for (let bPos = aPos + minRunSamples - 1; bPos < run.length; bPos++) {
+        const pA = pts[run[aPos]];
+        const pB = pts[run[bPos]];
+        const abx = pB.x - pA.x;
+        const abz = pB.z - pA.z;
+        const abLen = Math.hypot(abx, abz);
+        if (abLen < 35) continue;
+        const ux = abx / abLen;
+        const uz = abz / abLen;
+
+        let maxPerp = 0;
+        for (let k = aPos + 1; k < bPos; k++) {
+          const pK = pts[run[k]];
+          const perp = Math.abs((pK.x - pA.x) * -uz + (pK.z - pA.z) * ux);
+          if (perp > maxPerp) {
+            maxPerp = perp;
+            if (maxPerp > maxStraightDevM) break;
+          }
+        }
+        if (maxPerp > maxStraightDevM) break;
+
+        const sWin = Math.min(halfWin, Math.floor((bPos - aPos) * 0.4));
+        if (sWin >= 1) {
+          const pA2 = pts[run[aPos + sWin]];
+          const pB1 = pts[run[bPos - sWin]];
+          const tAx = pA2.x - pA.x;
+          const tAz = pA2.z - pA.z;
+          const tBx = pB.x - pB1.x;
+          const tBz = pB.z - pB1.z;
+          const lA = Math.hypot(tAx, tAz);
+          const lB = Math.hypot(tBx, tBz);
+          if (lA > 1 && lB > 1 && (tAx * tBx + tAz * tBz) / (lA * lB) < cos8Deg) {
+            break;
+          }
+        }
+        bestB = bPos;
+      }
+
+      if (bestB > aPos + 1) {
+        const pA = pts[run[aPos]];
+        const pB = pts[run[bestB]];
+        const abx = pB.x - pA.x;
+        const abz = pB.z - pA.z;
+        const abLenSq = abx * abx + abz * abz;
+        if (abLenSq > 1e-4) {
+          for (let k = aPos + 1; k < bestB; k++) {
+            const idx = run[k];
+            const t = THREE.MathUtils.clamp(
+              ((pts[idx].x - pA.x) * abx + (pts[idx].z - pA.z) * abz) / abLenSq,
+              0,
+              1
+            );
+            pts[idx].x = pA.x + abx * t;
+            pts[idx].z = pA.z + abz * t;
+          }
+        }
+        aPos = bestB;
+      } else {
+        aPos += 1;
+      }
+    }
+  }
+
+  // 5-sample weighted Gaussian moving average [1, 4, 6, 4, 1] / 16
+  const gaussWeights = [1, 4, 6, 4, 1];
+  const out: EdgePointTuple[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    if (!closed && (i === 0 || i === count - 1)) {
+      out[i] = [
+        Math.round(pts[i].x * 1000) / 1000,
+        Math.round(pts[i].y * 1000) / 1000,
+        Math.round(pts[i].z * 1000) / 1000,
+      ];
+      continue;
+    }
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    for (let k = -2; k <= 2; k++) {
+      const idx = closed
+        ? ((i + k) % count + count) % count
+        : Math.max(0, Math.min(count - 1, i + k));
+      const w = gaussWeights[k + 2];
+      sx += pts[idx].x * w;
+      sy += pts[idx].y * w;
+      sz += pts[idx].z * w;
+    }
+    out[i] = [
+      Math.round((sx / 16) * 1000) / 1000,
+      Math.round((sy / 16) * 1000) / 1000,
+      Math.round((sz / 16) * 1000) / 1000,
+    ];
+  }
+  return out;
+}
+
+function regularizeTrackEdgesCad(edges: TrackEdgesData | undefined): TrackEdgesData | undefined {
+  if (!edges) return edges;
+  const processChannel = (
+    pts: EdgePointTuple[] | undefined,
+    strokeLengths: number[] | undefined,
+    closed: boolean
+  ): { pts: EdgePointTuple[] | undefined; lens: number[] | undefined } => {
+    if (!pts || pts.length < 2) return { pts, lens: strokeLengths };
+    const strokes = closed ? [pts] : splitIntoStrokes(pts, strokeLengths);
+    const outPts: EdgePointTuple[] = [];
+    const outLens: number[] = [];
+    for (const st of strokes) {
+      const reg = regularizeEdgeStrokeCad(st, closed);
+      for (const p of reg) outPts.push(p);
+      outLens.push(reg.length);
+    }
+    return {
+      pts: outPts.length > 0 ? outPts : undefined,
+      lens: closed ? undefined : outLens.length > 0 ? outLens : undefined,
+    };
+  };
+
+  const leftRes = processChannel(
+    edges.leftEdgePoints,
+    edges.leftStrokeLengths,
+    Boolean(edges.leftEdgeClosed)
+  );
+  const rightRes = processChannel(
+    edges.rightEdgePoints,
+    edges.rightStrokeLengths,
+    Boolean(edges.rightEdgeClosed)
+  );
+
+  return {
+    ...edges,
+    leftEdgePoints: leftRes.pts,
+    leftStrokeLengths: leftRes.lens,
+    rightEdgePoints: rightRes.pts,
+    rightStrokeLengths: rightRes.lens,
+  };
+}
+
+function sampleHighResCadCurve(
+  points: EdgePointTuple[],
+  closed: boolean,
+  stepMeters = 0.5,
+  yOffset = 0.02
+): THREE.Vector3[] {
+  if (points.length < 2) return [];
+  const vecs = points.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+  const curve = new THREE.CatmullRomCurve3(vecs, closed, 'centripetal');
+  curve.arcLengthDivisions = Math.max(600, Math.min(8000, vecs.length * 16));
+  curve.updateArcLengths();
+
+  const totalLen = Math.max(1, curve.getLength());
+  const divisions = Math.max(16, Math.min(18000, Math.ceil(totalLen / Math.max(0.25, stepMeters))));
+  const out: THREE.Vector3[] = new Array(divisions + 1);
+  const tmp = new THREE.Vector3();
+  for (let i = 0; i <= divisions; i++) {
+    const t = closed ? (i % divisions) / divisions : i / divisions;
+    curve.getPointAt(t, tmp);
+    out[i] = new THREE.Vector3(tmp.x, tmp.y + yOffset, tmp.z);
+  }
+  return out;
+}
 
 export interface RaceHudSnapshot {
   activeWeather: WeatherCondition;
@@ -2241,7 +2491,7 @@ function RaceCircuit3D({
           addEditorRibbon(curbPts, edges?.curbStrokeLengths, false, curbGoldMat, 5);
         }
       } else {
-        // Race mode: auto-generate thin white lines (#e6e8ec, 0.18m) inset 0.35m toward track interior
+        // Race mode: auto-generate thin white lines (#e6e8ec, 0.18m) inset 0.04m (4 cm) toward track interior
         const lineMat = new THREE.MeshStandardMaterial({
           color: 0xe6e8ec,
           roughness: 0.85,
@@ -2263,7 +2513,7 @@ function RaceCircuit3D({
           centerZ[k] = centerProbe.z;
         }
 
-        const WHITE_LINE_INSET_M = 0.35;
+        const WHITE_LINE_INSET_M = 0.04;
         const addInsetWhiteRibbon = (
           pts: NonNullable<TrackEdgesData['leftEdgePoints']>,
           strokeLengths: number[] | undefined,
@@ -2272,7 +2522,9 @@ function RaceCircuit3D({
           const strokes = closed ? [pts] : splitIntoStrokes(pts, strokeLengths);
           for (const st of strokes) {
             if (st.length < 2) continue;
-            const rawSamples = buildSmoothEdgeSamples(st, closed, undefined, 1.5, 0.02);
+            // Apply CAD regularization (straight projection + 5-sample Gaussian) + high-res centripetal CatmullRomCurve3
+            const cadPts = regularizeEdgeStrokeCad(st, closed);
+            const rawSamples = sampleHighResCadCurve(cadPts, closed, 0.5, 0.02);
             const n = rawSamples.length;
             if (n < 2) continue;
 
@@ -3206,11 +3458,12 @@ function RaceCircuit3D({
           // Load optional user-traced track edge lines & curb limits for anti-grass containment
           const savedEdges = loadAllTrackEdges()[glbTrack.key];
           currentSavedEdges = savedEdges;
+          const cadRegularizedEdges = regularizeTrackEdgesCad(savedEdges);
           edgeBoundaryLookup = createTrackEdgeBoundaryLookup(
             activeCurve,
-            savedEdges,
+            cadRegularizedEdges,
             trackHalfWidth,
-            carWidth * 0.5 + 0.35
+            carWidth * 0.5 + 0.04
           );
           rebuildSavedEdgeLines(savedEdges, loaded, isEditorOpenRef.current);
 
