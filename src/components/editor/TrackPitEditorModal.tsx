@@ -908,7 +908,7 @@ export default function TrackPitEditorModal({
     }
   }, [trackKey]);
 
-  const handleDownloadTxt = useCallback(() => {
+  const handleDownloadTxt = useCallback(async () => {
     const latest = {
       ...loadCustomPitConfigs(),
       [trackKey]: configRef.current,
@@ -927,15 +927,46 @@ export default function TrackPitEditorModal({
       ...(hasCurrentEdges ? { [trackKey]: ed } : {}),
     };
     const code = generateExportTsWithPoints(latest, latestPoints, latestEdges);
-    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
+
+    // 1. Mobile WebView/iframe: open native share sheet directly
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'defaultTrackPitConfigs.txt',
+          text: code,
+        });
+        setDownloadFeedback(true);
+        window.setTimeout(() => setDownloadFeedback(false), 2600);
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+      }
+    }
+
+    // 2. Fallback: automatic clipboard copy + open data:text/plain in a new tab
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      copyTextFallback(code);
+    }
+
     const link = document.createElement('a');
-    link.href = url;
-    link.download = 'defaultTrackPitConfigs.txt';
+    link.href = `data:text/plain;charset=utf-8,${encodeURIComponent(code)}`;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+
     setDownloadFeedback(true);
     window.setTimeout(() => setDownloadFeedback(false), 2600);
   }, [trackKey]);
