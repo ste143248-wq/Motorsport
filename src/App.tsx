@@ -41,7 +41,6 @@ import {
   canSignSponsorOffer,
   confirmSeasonObjective,
   createNewCareer,
-  deleteCareer,
   getExpiredPersonnel,
   getMaxMechanicSlots,
   getPendingActionMails,
@@ -51,15 +50,31 @@ import {
   getSeasonLedger,
   getUsedMechanicSlots,
   isSpecPartActive,
-  loadCareer,
   proposeGmaRule,
   resolveMailAction,
-  saveCareer,
   startScoutingMission,
 } from './utils/careerEngine';
+import {
+  createSlotId,
+  deleteSlot,
+  ensureSlotsReady,
+  exportSlotsBackup,
+  getLastPlayedSlot,
+  listSlots,
+  loadSlot,
+  queueSaveSlot,
+  saveSlot,
+  type SlotMeta,
+} from './utils/saveSlots';
 
 export default function App() {
-  const [savedCareer, setSavedCareer] = useState<CareerState | null>(() => loadCareer());
+  // Salvataggi multi-slot (IndexedDB + gzip, vedi saveSlots.ts).
+  // `career` è la carriera attiva in memoria; lo slot attivo è quello
+  // che l'auto-save aggiorna in silenzio a ogni avanzamento.
+  const [slots, setSlots] = useState<SlotMeta[]>([]);
+  const [lastPlayedSlot, setLastPlayedSlot] = useState<SlotMeta | null>(null);
+  const [activeSlotId, setActiveSlotId] = useState<number | null>(null);
+  const [slotsReady, setSlotsReady] = useState(false);
   const [career, setCareer] = useState<CareerState | null>(null);
 
   const [activeSection, setActiveSection] = useState<NavSection>(NavSection.HOME);
@@ -68,13 +83,52 @@ export default function App() {
   const [contractBlockNotice, setContractBlockNotice] = useState<string | null>(null);
   const [seasonObjectiveModalOpen, setSeasonObjectiveModalOpen] = useState(false);
 
-  // Auto-save active career to localStorage
+  // All'avvio: migrazione legacy una-tantum (se presente) + elenco slot.
   useEffect(() => {
-    if (career) {
-      saveCareer(career);
-      setSavedCareer(career);
-    }
-  }, [career]);
+    let cancelled = false;
+    ensureSlotsReady()
+      .catch(() => undefined)
+      .then(async () => {
+        const [all, last] = await Promise.all([listSlots(), getLastPlayedSlot()]);
+        if (!cancelled) {
+          setSlots(all);
+          setLastPlayedSlot(last);
+          setSlotsReady(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSlotsReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const refreshSlots = async () => {
+    const [all, last] = await Promise.all([listSlots(), getLastPlayedSlot()]);
+    setSlots(all);
+    setLastPlayedSlot(last);
+  };
+
+  // Auto-save silenzioso: ogni avanzamento della carriera aggiorna lo
+  // slot attivo su IndexedDB (gzip, debounce 500 ms, scritture in serie).
+  // Niente più localStorage come percorso principale.
+  useEffect(() => {
+    if (!career || activeSlotId === null) return;
+    queueSaveSlot(activeSlotId, career);
+    setSlots((prev) =>
+      prev.map((s) =>
+        s.id === activeSlotId
+          ? { ...s, season: career.season, round: career.currentRoundIndex + 1, updatedAt: Date.now() }
+          : s,
+      ),
+    );
+    setLastPlayedSlot((prev) =>
+      prev && prev.id === activeSlotId
+        ? { ...prev, season: career.season, round: career.currentRoundIndex + 1, updatedAt: Date.now() }
+        : prev,
+    );
+  }, [career, activeSlotId]);
 
   // Automatically open Chairman Season Budget selector at the start of every season when unclaimed
   useEffect(() => {
@@ -83,17 +137,20 @@ export default function App() {
     }
   }, [career?.season, career?.seasonBudgetClaimed, career?.pendingPreSeasonSetup]);
 
-  const handleStartNewCareer = (payload: {
-    teamId: string;
-    managerName: string;
-    livery: LiveryConfig;
-    seasonTargetPos: number;
-    chairmanBudgetGrant: number;
-    chassisCost: number;
-    chassisProfile: ChassisProfile;
-    customTeams: Team[];
-    customDrivers: Driver[];
-  }) => {
+  const handleStartNewCareer = async (
+    payload: {
+      teamId: string;
+      managerName: string;
+      livery: LiveryConfig;
+      seasonTargetPos: number;
+      chairmanBudgetGrant: number;
+      chassisCost: number;
+      chassisProfile: ChassisProfile;
+      customTeams: Team[];
+      customDrivers: Driver[];
+    },
+    targetSlotId?: number | null,
+  ) => {
     const fresh = createNewCareer(
       payload.teamId,
       payload.managerName,
@@ -107,21 +164,38 @@ export default function App() {
       chassisCost: payload.chassisCost,
       chassisProfile: payload.chassisProfile,
     });
+    // La nuova carriera va in uno slot separato: quello scelto dall'utente,
+    // oppure un nuovo slot libero. Non sovrascrive mai gli altri slot.
+    // Se la prima scrittura fallisce, la carriera parte comunque in memoria
+    // e l'auto-save riproverà a ogni avanzamento: meglio che perdere la
+    // nuova carriera per un errore di storage.
+    const slotId = targetSlotId ?? (await createSlotId());
+    try {
+      await saveSlot(slotId, initialized);
+    } catch (e) {
+      console.error('[saveSlots] prima scrittura slot fallita, riprovo con auto-save:', e);
+    }
+    setActiveSlotId(slotId);
+    await refreshSlots().catch(() => undefined);
     setCareer(initialized);
     setActiveSection(NavSection.HOME);
   };
 
-  const handleContinueCareer = () => {
-    const loaded = loadCareer();
+  const handleContinueCareer = async (slotId?: number) => {
+    const id = slotId ?? lastPlayedSlot?.id ?? null;
+    if (id === null) return;
+    const loaded = await loadSlot(id);
     if (loaded) {
+      setActiveSlotId(id);
       setCareer(loaded);
       setActiveSection(NavSection.HOME);
     }
   };
 
-  const handleDeleteSave = () => {
-    deleteCareer();
-    setSavedCareer(null);
+  const handleDeleteSlot = async (slotId: number) => {
+    await deleteSlot(slotId);
+    if (activeSlotId === slotId) setActiveSlotId(null);
+    await refreshSlots();
   };
 
   const portraitOverlay = (
@@ -144,10 +218,16 @@ export default function App() {
       <>
         {portraitOverlay}
         <MainMenu
-          savedCareer={savedCareer}
+          slots={slots}
+          slotsReady={slotsReady}
+          lastPlayedSlot={lastPlayedSlot}
           onContinueCareer={handleContinueCareer}
+          onLoadSlot={handleContinueCareer}
+          onDeleteSlot={handleDeleteSlot}
           onStartNewCareer={handleStartNewCareer}
-          onDeleteSave={handleDeleteSave}
+          onExportBackup={() => {
+            exportSlotsBackup().catch(() => undefined);
+          }}
         />
       </>
     );

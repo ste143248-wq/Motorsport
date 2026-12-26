@@ -51,7 +51,11 @@ import {
   WeatherCondition,
 } from '../types/game';
 
-const STORAGE_KEY = 'apex_principal_career_v1';
+// Chiave del vecchio salvataggio unico. Esportata SOLO per la migrazione
+// una-tantum in saveSlots.ts: il percorso principale ora è IndexedDB
+// (multi-slot). saveCareer/loadCareer restano per compatibilità, ma App
+// non li usa più come percorso principale.
+export const STORAGE_KEY = 'apex_principal_career_v1';
 const CUSTOM_DB_KEY = 'apex_principal_custom_db_v2';
 
 export const POINTS_TABLE = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
