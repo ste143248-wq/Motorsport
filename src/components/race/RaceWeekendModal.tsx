@@ -62,7 +62,7 @@ import {
   SafetyCarType,
 } from '../../utils/raceSimulation';
 import { getTireCompoundColor } from '../../utils/liveryTexture';
-import { getGlbTrackForCircuit } from '../../data/glbTracks';
+import { getGlbTrackForCircuit, type GlbTrackDefinition } from '../../data/glbTracks';
 import {
   detectDefaultGraphicsQuality,
   getDeviceMemoryGB,
@@ -75,6 +75,12 @@ import RaceCircuit3D, {
   RaceSessionMode,
 } from '../three/RaceCircuit3D';
 
+export interface SingleWeekendStart {
+  initialPhase: 'PRACTICE' | 'QUALIFYING' | 'RACE_3D';
+  gridOrder: string[] | null;
+  forecast: WeatherCondition[];
+}
+
 interface RaceWeekendModalProps {
   career: CareerState;
   onCompleteRace: (
@@ -83,6 +89,10 @@ interface RaceWeekendModalProps {
     meta?: { poleDriverId?: string | null; hadRain?: boolean }
   ) => void;
   onAbortToHQ: () => void;
+  // WEEKEND SINGOLO (opzionale): se presente, il modal parte dalla fase indicata
+  // su una CareerState transitoria e non deve mai salvare nulla.
+  singleWeekend?: SingleWeekendStart | null;
+  glbTrackOverride?: GlbTrackDefinition | null;
 }
 
 type Phase = 'PRACTICE' | 'QUALIFYING' | 'RACE_3D' | 'PODIUM';
@@ -282,6 +292,8 @@ export default function RaceWeekendModal({
   career,
   onCompleteRace,
   onAbortToHQ,
+  singleWeekend,
+  glbTrackOverride,
 }: RaceWeekendModalProps) {
   const playerTeam = getPlayerTeam(career);
   const circuit = getCurrentCircuit(career);
@@ -308,10 +320,24 @@ export default function RaceWeekendModal({
     )
   ).sort((a, b) => a - b);
 
-  const [phase, setPhase] = useState<Phase>('PRACTICE');
-  const [weekend, setWeekend] = useState<RaceWeekendSetupState>(() =>
-    createRaceWeekendSetup(career)
-  );
+  const [phase, setPhase] = useState<Phase>(singleWeekend?.initialPhase ?? 'PRACTICE');
+  const [weekend, setWeekend] = useState<RaceWeekendSetupState>(() => {
+    const base = createRaceWeekendSetup(career);
+    if (!singleWeekend) return base;
+    // WEEKEND SINGOLO: meteo scelto dall'utente e, per "Solo Gara", griglia
+    // casuale con qualifiche già segnate come fatte (niente simulazione quali).
+    return {
+      ...base,
+      forecast: singleWeekend.forecast,
+      ...(singleWeekend.gridOrder
+        ? {
+            gridOrder: singleWeekend.gridOrder,
+            qualifyingDone: true,
+            poleDriverId: singleWeekend.gridOrder[0] ?? null,
+          }
+        : {}),
+    };
+  });
   const [qualiCompound, setQualiCompound] = useState<TireCompound>(
     weekend.forecast[0] === WeatherCondition.HEAVY_RAIN
       ? TireCompound.WET
@@ -462,13 +488,14 @@ export default function RaceWeekendModal({
   // Real GLB track mapping, local Cache API download progress, and device RAM quality selector
   const glbTrack = useMemo(
     () =>
+      glbTrackOverride ??
       getGlbTrackForCircuit(
         circuit,
         career.currentRoundIndex,
         career.season,
         playerTeam.tier
       ),
-    [circuit, career.currentRoundIndex, career.season, playerTeam.tier]
+    [glbTrackOverride, circuit, career.currentRoundIndex, career.season, playerTeam.tier]
   );
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() => {
     try {
@@ -1219,6 +1246,26 @@ export default function RaceWeekendModal({
     setPhase('RACE_3D');
   };
 
+  // WEEKEND SINGOLO: salta le fasi precedenti alla partenza scelta (solo avvio,
+  // una volta sola, mai salvataggi). Per "Solo Gara" la griglia casuale è già
+  // in weekend.gridOrder con qualifyingDone=true, quindi startRace3D() la usa.
+  const singleWeekendStartedRef = useRef(false);
+  useEffect(() => {
+    if (!singleWeekend || singleWeekendStartedRef.current) return;
+    singleWeekendStartedRef.current = true;
+    if (singleWeekend.initialPhase === 'QUALIFYING') {
+      enterQualifying();
+    } else if (singleWeekend.initialPhase === 'RACE_3D') {
+      qualiStageRef.current = 'FINISHED';
+      setQualiStage('FINISHED');
+      const grid = singleWeekend.gridOrder ?? weekendRef.current.gridOrder;
+      finalGridOrderRef.current = grid;
+      setFinalGridOrder(grid);
+      startRace3D();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const confirmPreRaceStrategy = () => {
     racePitSetsCountedRef.current = { 1: 0, 2: 0 };
     const allowTop10Lock =
@@ -1412,7 +1459,7 @@ export default function RaceWeekendModal({
               className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold flex items-center gap-2 cursor-pointer"
             >
               <Trophy className="w-4 h-4" />
-              Conferma Risultati e Torna in HQ
+              {singleWeekend ? 'Torna al Menu Principale' : 'Conferma Risultati e Torna in HQ'}
             </button>
           </div>
 
