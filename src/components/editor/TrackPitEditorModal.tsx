@@ -458,18 +458,6 @@ function formatTrackExportEntryLines(
   return lines;
 }
 
-const EXPORT_PART_RANGES: ReadonlyArray<{
-  part: 1 | 2 | 3 | 4;
-  label: string;
-  start: number;
-  end: number;
-}> = [
-  { part: 1, label: '📋 Copia Parte 1 (Circuiti 1-4)', start: 0, end: 4 },
-  { part: 2, label: '📋 Copia Parte 2 (Circuiti 5-8)', start: 4, end: 8 },
-  { part: 3, label: '📋 Copia Parte 3 (Circuiti 9-12)', start: 8, end: 12 },
-  { part: 4, label: '📋 Copia Parte 4 (Circuiti 13-15)', start: 12, end: 15 },
-];
-
 const EXPORT_HEADER_LINES: readonly string[] = [
   '// Configurazioni Corsia Box e Bordi Pista calibrate tramite Editor 3D',
   `import { GlbTrackKey } from './glbTracks';`,
@@ -494,28 +482,6 @@ const EXPORT_HEADER_LINES: readonly string[] = [
   '',
   'export const DEFAULT_TRACK_PIT_CONFIGS: Partial<Record<GlbTrackKey, SavedTrackPitExport>> = {',
 ];
-
-function generateExportTsChunk(
-  configs: Partial<Record<GlbTrackKey, TrackPitConfig>>,
-  allPoints: CustomPitPointsMap,
-  allEdges: TrackEdgesMap,
-  partIndex: 0 | 1 | 2 | 3
-): string {
-  const range = EXPORT_PART_RANGES[partIndex];
-  const lines: string[] = [];
-  if (partIndex === 0) {
-    lines.push(...EXPORT_HEADER_LINES);
-  }
-  const slice = GLB_TRACK_ORDER.slice(range.start, range.end);
-  for (const key of slice) {
-    lines.push(...formatTrackExportEntryLines(key, configs, allPoints, allEdges));
-  }
-  if (partIndex === 3) {
-    lines.push('};');
-    lines.push('');
-  }
-  return lines.join('\n');
-}
 
 function generateExportTsWithPoints(
   configs: Partial<Record<GlbTrackKey, TrackPitConfig>>,
@@ -607,7 +573,7 @@ export default function TrackPitEditorModal({
   const [copyFeedback, setCopyFeedback] = useState(false);
   const [downloadFeedback, setDownloadFeedback] = useState(false);
   const [showExportPartsModal, setShowExportPartsModal] = useState(false);
-  const [copiedPart, setCopiedPart] = useState<number | null>(null);
+  const [copiedExportItems, setCopiedExportItems] = useState<Record<string, boolean>>({});
   const [contextLost, setContextLost] = useState(false);
   const [loadStatus, setLoadStatus] = useState<GlbLoadStatus>({
     phase: 'CHECKING_CACHE',
@@ -959,30 +925,38 @@ export default function TrackPitEditorModal({
   }, [trackKey]);
 
   const handleDownloadTxt = useCallback(() => {
-    setCopiedPart(null);
+    setCopiedExportItems({});
     setShowExportPartsModal(true);
   }, []);
 
-  const handleCopyExportPart = useCallback(
-    async (partIndex: 0 | 1 | 2 | 3) => {
-      const latest = {
-        ...loadCustomPitConfigs(),
-        [trackKey]: configRef.current,
-      };
-      const latestPoints: CustomPitPointsMap = {
-        ...loadCustomPitPoints(),
-        ...(customPointsRef.current.length >= 2 ? { [trackKey]: customPointsRef.current } : {}),
-      };
-      const ed = edgesDataRef.current;
-      const hasCurrentEdges =
-        (ed.leftEdgePoints?.length ?? 0) >= 2 ||
-        (ed.rightEdgePoints?.length ?? 0) >= 2 ||
-        (ed.curbLimitPoints?.length ?? 0) >= 2;
-      const latestEdges: TrackEdgesMap = {
-        ...loadAllTrackEdges(),
-        ...(hasCurrentEdges ? { [trackKey]: ed } : {}),
-      };
-      const code = generateExportTsChunk(latest, latestPoints, latestEdges, partIndex);
+  const handleCopyExportItem = useCallback(
+    async (itemKey: 'header' | 'footer' | GlbTrackKey) => {
+      let code = '';
+      if (itemKey === 'header') {
+        code = EXPORT_HEADER_LINES.join('\n');
+      } else if (itemKey === 'footer') {
+        code = '};\n';
+      } else {
+        const latest = {
+          ...loadCustomPitConfigs(),
+          [trackKey]: configRef.current,
+        };
+        const latestPoints: CustomPitPointsMap = {
+          ...loadCustomPitPoints(),
+          ...(customPointsRef.current.length >= 2 ? { [trackKey]: customPointsRef.current } : {}),
+        };
+        const ed = edgesDataRef.current;
+        const hasCurrentEdges =
+          (ed.leftEdgePoints?.length ?? 0) >= 2 ||
+          (ed.rightEdgePoints?.length ?? 0) >= 2 ||
+          (ed.curbLimitPoints?.length ?? 0) >= 2;
+        const latestEdges: TrackEdgesMap = {
+          ...loadAllTrackEdges(),
+          ...(hasCurrentEdges ? { [trackKey]: ed } : {}),
+        };
+        code = formatTrackExportEntryLines(itemKey, latest, latestPoints, latestEdges).join('\n');
+      }
+      if (!code) return;
 
       let copied = false;
       try {
@@ -997,7 +971,7 @@ export default function TrackPitEditorModal({
         copied = copyTextFallback(code);
       }
       if (copied) {
-        setCopiedPart(partIndex + 1);
+        setCopiedExportItems((prev) => ({ ...prev, [itemKey]: true }));
         setDownloadFeedback(true);
         window.setTimeout(() => setDownloadFeedback(false), 2600);
       }
@@ -4107,21 +4081,21 @@ export default function TrackPitEditorModal({
         </div>
       )}
 
-      {/* 4-Part Quick Copy Modal */}
+      {/* Per-Circuit Quick Copy Modal */}
       {showExportPartsModal && (
         <div
           className="fixed inset-0 z-[140] bg-black/70 flex items-center justify-center p-4"
           onClick={() => setShowExportPartsModal(false)}
         >
           <div
-            className="w-full max-w-md rounded-2xl bg-zinc-950 border border-white/15 shadow-2xl p-5 space-y-4"
+            className="w-full max-w-md max-h-[82vh] flex flex-col rounded-2xl bg-zinc-950 border border-white/15 shadow-2xl p-5 gap-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start justify-between gap-3 shrink-0">
               <div>
-                <h3 className="text-sm font-bold text-white">Esporta Codice in 4 Parti</h3>
+                <h3 className="text-sm font-bold text-white">Esporta Codice per Circuito</h3>
                 <p className="text-xs text-zinc-400 mt-1">
-                  Copia un blocco alla volta per restare sotto il limite degli appunti Android.
+                  Copia ogni singolo blocco senza superare il limite degli appunti Android.
                 </p>
               </div>
               <button
@@ -4134,35 +4108,65 @@ export default function TrackPitEditorModal({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-2.5">
-              {EXPORT_PART_RANGES.map((range, idx) => {
-                const isCopied = copiedPart === range.part;
-                const names = GLB_TRACK_ORDER.slice(range.start, range.end)
-                  .map((k) => GLB_TRACKS[k].label)
-                  .join(', ');
+            <div className="flex-1 overflow-y-auto pr-1 space-y-2">
+              <button
+                type="button"
+                onClick={() => handleCopyExportItem('header')}
+                className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                  copiedExportItems.header
+                    ? 'bg-emerald-600 border-emerald-400 text-white'
+                    : 'bg-zinc-900 hover:bg-zinc-800 border-white/15 text-zinc-100'
+                }`}
+              >
+                <span>📋 Intestazione</span>
+                {copiedExportItems.header ? (
+                  <span className="flex items-center gap-1 text-[11px]">✓ Copiato</span>
+                ) : (
+                  <Copy className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                )}
+              </button>
+
+              {GLB_TRACK_ORDER.map((key, idx) => {
+                const isCopied = Boolean(copiedExportItems[key]);
                 return (
                   <button
-                    key={range.part}
+                    key={key}
                     type="button"
-                    onClick={() => handleCopyExportPart(idx as 0 | 1 | 2 | 3)}
-                    className={`w-full px-4 py-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                    onClick={() => handleCopyExportItem(key)}
+                    className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                       isCopied
                         ? 'bg-emerald-600 border-emerald-400 text-white'
                         : 'bg-zinc-900 hover:bg-zinc-800 border-white/15 text-zinc-100'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2 text-xs font-bold">
-                      <span>{isCopied ? `✓ Parte ${range.part} Copiata` : range.label}</span>
-                      {isCopied ? <Check className="w-4 h-4 shrink-0" /> : <Copy className="w-3.5 h-3.5 shrink-0 text-zinc-400" />}
-                    </div>
-                    <div className={`text-[11px] mt-1 ${isCopied ? 'text-emerald-100' : 'text-zinc-400'}`}>
-                      {names}
-                      {range.part === 1 ? ' · include intestazione import' : ''}
-                      {range.part === 4 ? ' · chiude con };' : ''}
-                    </div>
+                    <span>
+                      📋 {idx + 1}. {GLB_TRACKS[key].label}
+                    </span>
+                    {isCopied ? (
+                      <span className="flex items-center gap-1 text-[11px]">✓ Copiato</span>
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                    )}
                   </button>
                 );
               })}
+
+              <button
+                type="button"
+                onClick={() => handleCopyExportItem('footer')}
+                className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                  copiedExportItems.footer
+                    ? 'bg-emerald-600 border-emerald-400 text-white'
+                    : 'bg-zinc-900 hover:bg-zinc-800 border-white/15 text-zinc-100'
+                }`}
+              >
+                <span>{'📋 Chiusura };'}</span>
+                {copiedExportItems.footer ? (
+                  <span className="flex items-center gap-1 text-[11px]">✓ Copiato</span>
+                ) : (
+                  <Copy className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                )}
+              </button>
             </div>
           </div>
         </div>
