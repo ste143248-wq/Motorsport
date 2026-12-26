@@ -404,12 +404,12 @@ function createCurbStripeTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function formatTrackExportEntryLines(
+function formatTrackExportEntryParts(
   key: GlbTrackKey,
   configs: Partial<Record<GlbTrackKey, TrackPitConfig>>,
   allPoints: CustomPitPointsMap,
   allEdges: TrackEdgesMap
-): string[] {
+): { partA: string[]; partB: string[] } | null {
   const cfg = configs[key];
   const pts = allPoints[key];
   const ed = allEdges[key];
@@ -419,11 +419,11 @@ function formatTrackExportEntryLines(
         (ed.rightEdgePoints?.length ?? 0) >= 2 ||
         (ed.curbLimitPoints?.length ?? 0) >= 2)
   );
-  if (!cfg && (!pts || pts.length < 2) && !hasEd) return [];
+  if (!cfg && (!pts || pts.length < 2) && !hasEd) return null;
   const formatTupleList = (arr: EdgePointTuple[]) =>
     arr.map((p) => `[${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${p[2].toFixed(2)}]`).join(', ');
   const c = cfg ?? DEFAULT_PIT_CONFIG_FALLBACK;
-  const lines: string[] = [
+  const partA: string[] = [
     `  ${key}: {`,
     `    pitSide: ${c.pitSide},`,
     `    pitLateralDist: ${c.pitLateralDist.toFixed(2)},`,
@@ -438,24 +438,37 @@ function formatTrackExportEntryLines(
           `{ pos: [${p.pos[0].toFixed(2)}, ${p.pos[1].toFixed(2)}, ${p.pos[2].toFixed(2)}], phase: '${p.phase}' }`
       )
       .join(', ');
-    lines.push(`    customPitPoints: [${formattedPts}],`);
+    partA.push(`    customPitPoints: [${formattedPts}],`);
   }
   if (ed?.leftEdgePoints && ed.leftEdgePoints.length >= 2) {
-    lines.push(`    leftEdgePoints: [${formatTupleList(ed.leftEdgePoints)}],`);
-    if (ed.leftEdgeClosed) lines.push(`    leftEdgeClosed: true,`);
-    if (ed.leftStrokeLengths?.length) lines.push(`    leftStrokeLengths: [${ed.leftStrokeLengths.join(', ')}],`);
+    partA.push(`    leftEdgePoints: [${formatTupleList(ed.leftEdgePoints)}],`);
+    if (ed.leftEdgeClosed) partA.push(`    leftEdgeClosed: true,`);
+    if (ed.leftStrokeLengths?.length) partA.push(`    leftStrokeLengths: [${ed.leftStrokeLengths.join(', ')}],`);
   }
+
+  const partB: string[] = [];
   if (ed?.rightEdgePoints && ed.rightEdgePoints.length >= 2) {
-    lines.push(`    rightEdgePoints: [${formatTupleList(ed.rightEdgePoints)}],`);
-    if (ed.rightEdgeClosed) lines.push(`    rightEdgeClosed: true,`);
-    if (ed.rightStrokeLengths?.length) lines.push(`    rightStrokeLengths: [${ed.rightStrokeLengths.join(', ')}],`);
+    partB.push(`    rightEdgePoints: [${formatTupleList(ed.rightEdgePoints)}],`);
+    if (ed.rightEdgeClosed) partB.push(`    rightEdgeClosed: true,`);
+    if (ed.rightStrokeLengths?.length) partB.push(`    rightStrokeLengths: [${ed.rightStrokeLengths.join(', ')}],`);
   }
   if (ed?.curbLimitPoints && ed.curbLimitPoints.length >= 2) {
-    lines.push(`    curbLimitPoints: [${formatTupleList(ed.curbLimitPoints)}],`);
-    if (ed.curbStrokeLengths?.length) lines.push(`    curbStrokeLengths: [${ed.curbStrokeLengths.join(', ')}],`);
+    partB.push(`    curbLimitPoints: [${formatTupleList(ed.curbLimitPoints)}],`);
+    if (ed.curbStrokeLengths?.length) partB.push(`    curbStrokeLengths: [${ed.curbStrokeLengths.join(', ')}],`);
   }
-  lines.push(`  },`);
-  return lines;
+  partB.push(`  },`);
+
+  return { partA, partB };
+}
+
+function formatTrackExportEntryLines(
+  key: GlbTrackKey,
+  configs: Partial<Record<GlbTrackKey, TrackPitConfig>>,
+  allPoints: CustomPitPointsMap,
+  allEdges: TrackEdgesMap
+): string[] {
+  const parts = formatTrackExportEntryParts(key, configs, allPoints, allEdges);
+  return parts ? [...parts.partA, ...parts.partB] : [];
 }
 
 const EXPORT_HEADER_LINES: readonly string[] = [
@@ -930,8 +943,9 @@ export default function TrackPitEditorModal({
   }, []);
 
   const handleCopyExportItem = useCallback(
-    async (itemKey: 'header' | 'footer' | GlbTrackKey) => {
+    async (itemKey: 'header' | 'footer' | GlbTrackKey, part?: 'A' | 'B') => {
       let code = '';
+      const copiedKey = part ? `${itemKey}:${part}` : itemKey;
       if (itemKey === 'header') {
         code = EXPORT_HEADER_LINES.join('\n');
       } else if (itemKey === 'footer') {
@@ -954,7 +968,16 @@ export default function TrackPitEditorModal({
           ...loadAllTrackEdges(),
           ...(hasCurrentEdges ? { [trackKey]: ed } : {}),
         };
-        code = formatTrackExportEntryLines(itemKey, latest, latestPoints, latestEdges).join('\n');
+        const parts = formatTrackExportEntryParts(itemKey, latest, latestPoints, latestEdges);
+        if (parts) {
+          if (part === 'A') {
+            code = parts.partA.join('\n');
+          } else if (part === 'B') {
+            code = parts.partB.join('\n');
+          } else {
+            code = [...parts.partA, ...parts.partB].join('\n');
+          }
+        }
       }
       if (!code) return;
 
@@ -971,7 +994,7 @@ export default function TrackPitEditorModal({
         copied = copyTextFallback(code);
       }
       if (copied) {
-        setCopiedExportItems((prev) => ({ ...prev, [itemKey]: true }));
+        setCopiedExportItems((prev) => ({ ...prev, [copiedKey]: true }));
         setDownloadFeedback(true);
         window.setTimeout(() => setDownloadFeedback(false), 2600);
       }
@@ -4127,27 +4150,44 @@ export default function TrackPitEditorModal({
               </button>
 
               {GLB_TRACK_ORDER.map((key, idx) => {
-                const isCopied = Boolean(copiedExportItems[key]);
+                const isCopiedA = Boolean(copiedExportItems[`${key}:A`]);
+                const isCopiedB = Boolean(copiedExportItems[`${key}:B`]);
+                const label = `${idx + 1}. ${GLB_TRACKS[key].label}`;
                 return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => handleCopyExportItem(key)}
-                    className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                      isCopied
-                        ? 'bg-emerald-600 border-emerald-400 text-white'
-                        : 'bg-zinc-900 hover:bg-zinc-800 border-white/15 text-zinc-100'
-                    }`}
-                  >
-                    <span>
-                      📋 {idx + 1}. {GLB_TRACKS[key].label}
-                    </span>
-                    {isCopied ? (
-                      <span className="flex items-center gap-1 text-[11px]">✓ Copiato</span>
-                    ) : (
-                      <Copy className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
-                    )}
-                  </button>
+                  <div key={key} className="space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyExportItem(key, 'A')}
+                      className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                        isCopiedA
+                          ? 'bg-emerald-600 border-emerald-400 text-white'
+                          : 'bg-zinc-900 hover:bg-zinc-800 border-white/15 text-zinc-100'
+                      }`}
+                    >
+                      <span>{`📋 ${label} - Parte A (Box + Sx)`}</span>
+                      {isCopiedA ? (
+                        <span className="flex items-center gap-1 text-[11px] shrink-0">✓ Copiato</span>
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyExportItem(key, 'B')}
+                      className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                        isCopiedB
+                          ? 'bg-emerald-600 border-emerald-400 text-white'
+                          : 'bg-zinc-900 hover:bg-zinc-800 border-white/15 text-zinc-100'
+                      }`}
+                    >
+                      <span>{`📋 ${label} - Parte B (Dx + Cordoli)`}</span>
+                      {isCopiedB ? (
+                        <span className="flex items-center gap-1 text-[11px] shrink-0">✓ Copiato</span>
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                      )}
+                    </button>
+                  </div>
                 );
               })}
 
