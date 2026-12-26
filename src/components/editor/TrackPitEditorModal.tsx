@@ -404,6 +404,119 @@ function createCurbStripeTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function formatTrackExportEntryLines(
+  key: GlbTrackKey,
+  configs: Partial<Record<GlbTrackKey, TrackPitConfig>>,
+  allPoints: CustomPitPointsMap,
+  allEdges: TrackEdgesMap
+): string[] {
+  const cfg = configs[key];
+  const pts = allPoints[key];
+  const ed = allEdges[key];
+  const hasEd = Boolean(
+    ed &&
+      ((ed.leftEdgePoints?.length ?? 0) >= 2 ||
+        (ed.rightEdgePoints?.length ?? 0) >= 2 ||
+        (ed.curbLimitPoints?.length ?? 0) >= 2)
+  );
+  if (!cfg && (!pts || pts.length < 2) && !hasEd) return [];
+  const formatTupleList = (arr: EdgePointTuple[]) =>
+    arr.map((p) => `[${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${p[2].toFixed(2)}]`).join(', ');
+  const c = cfg ?? DEFAULT_PIT_CONFIG_FALLBACK;
+  const lines: string[] = [
+    `  ${key}: {`,
+    `    pitSide: ${c.pitSide},`,
+    `    pitLateralDist: ${c.pitLateralDist.toFixed(2)},`,
+    `    pitCenterU: ${c.pitCenterU.toFixed(4)},`,
+    `    pitLengthU: ${c.pitLengthU.toFixed(4)},`,
+    `    rampLengthU: ${c.rampLengthU.toFixed(4)},`,
+  ];
+  if (pts && pts.length >= 2) {
+    const formattedPts = pts
+      .map(
+        (p) =>
+          `{ pos: [${p.pos[0].toFixed(2)}, ${p.pos[1].toFixed(2)}, ${p.pos[2].toFixed(2)}], phase: '${p.phase}' }`
+      )
+      .join(', ');
+    lines.push(`    customPitPoints: [${formattedPts}],`);
+  }
+  if (ed?.leftEdgePoints && ed.leftEdgePoints.length >= 2) {
+    lines.push(`    leftEdgePoints: [${formatTupleList(ed.leftEdgePoints)}],`);
+    if (ed.leftEdgeClosed) lines.push(`    leftEdgeClosed: true,`);
+    if (ed.leftStrokeLengths?.length) lines.push(`    leftStrokeLengths: [${ed.leftStrokeLengths.join(', ')}],`);
+  }
+  if (ed?.rightEdgePoints && ed.rightEdgePoints.length >= 2) {
+    lines.push(`    rightEdgePoints: [${formatTupleList(ed.rightEdgePoints)}],`);
+    if (ed.rightEdgeClosed) lines.push(`    rightEdgeClosed: true,`);
+    if (ed.rightStrokeLengths?.length) lines.push(`    rightStrokeLengths: [${ed.rightStrokeLengths.join(', ')}],`);
+  }
+  if (ed?.curbLimitPoints && ed.curbLimitPoints.length >= 2) {
+    lines.push(`    curbLimitPoints: [${formatTupleList(ed.curbLimitPoints)}],`);
+    if (ed.curbStrokeLengths?.length) lines.push(`    curbStrokeLengths: [${ed.curbStrokeLengths.join(', ')}],`);
+  }
+  lines.push(`  },`);
+  return lines;
+}
+
+const EXPORT_PART_RANGES: ReadonlyArray<{
+  part: 1 | 2 | 3 | 4;
+  label: string;
+  start: number;
+  end: number;
+}> = [
+  { part: 1, label: '📋 Copia Parte 1 (Circuiti 1-4)', start: 0, end: 4 },
+  { part: 2, label: '📋 Copia Parte 2 (Circuiti 5-8)', start: 4, end: 8 },
+  { part: 3, label: '📋 Copia Parte 3 (Circuiti 9-12)', start: 8, end: 12 },
+  { part: 4, label: '📋 Copia Parte 4 (Circuiti 13-15)', start: 12, end: 15 },
+];
+
+const EXPORT_HEADER_LINES: readonly string[] = [
+  '// Configurazioni Corsia Box e Bordi Pista calibrate tramite Editor 3D',
+  `import { GlbTrackKey } from './glbTracks';`,
+  `import { TrackPitConfig } from './customPitConfigs';`,
+  '',
+  'export interface CustomPitPoint {',
+  '  pos: [number, number, number];',
+  `  phase: 'entry' | 'pit' | 'exit';`,
+  '}',
+  '',
+  'export interface SavedTrackPitExport extends TrackPitConfig {',
+  '  customPitPoints?: CustomPitPoint[];',
+  '  leftEdgePoints?: [number, number, number][];',
+  '  rightEdgePoints?: [number, number, number][];',
+  '  curbLimitPoints?: [number, number, number][];',
+  '  leftEdgeClosed?: boolean;',
+  '  rightEdgeClosed?: boolean;',
+  '  leftStrokeLengths?: number[];',
+  '  rightStrokeLengths?: number[];',
+  '  curbStrokeLengths?: number[];',
+  '}',
+  '',
+  'export const DEFAULT_TRACK_PIT_CONFIGS: Partial<Record<GlbTrackKey, SavedTrackPitExport>> = {',
+];
+
+function generateExportTsChunk(
+  configs: Partial<Record<GlbTrackKey, TrackPitConfig>>,
+  allPoints: CustomPitPointsMap,
+  allEdges: TrackEdgesMap,
+  partIndex: 0 | 1 | 2 | 3
+): string {
+  const range = EXPORT_PART_RANGES[partIndex];
+  const lines: string[] = [];
+  if (partIndex === 0) {
+    lines.push(...EXPORT_HEADER_LINES);
+  }
+  const slice = GLB_TRACK_ORDER.slice(range.start, range.end);
+  for (const key of slice) {
+    lines.push(...formatTrackExportEntryLines(key, configs, allPoints, allEdges));
+  }
+  if (partIndex === 3) {
+    lines.push('};');
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
 function generateExportTsWithPoints(
   configs: Partial<Record<GlbTrackKey, TrackPitConfig>>,
   allPoints: CustomPitPointsMap,
@@ -419,74 +532,9 @@ function generateExportTsWithPoints(
   if (!hasAnyPoints && !hasAnyEdges) {
     return generateCustomPitConfigsTs(configs);
   }
-  const formatTupleList = (arr: EdgePointTuple[]) =>
-    arr.map((p) => `[${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${p[2].toFixed(2)}]`).join(', ');
-  const lines: string[] = [
-    '// Configurazioni Corsia Box e Bordi Pista calibrate tramite Editor 3D',
-    `import { GlbTrackKey } from './glbTracks';`,
-    `import { TrackPitConfig } from './customPitConfigs';`,
-    '',
-    'export interface CustomPitPoint {',
-    '  pos: [number, number, number];',
-    `  phase: 'entry' | 'pit' | 'exit';`,
-    '}',
-    '',
-    'export interface SavedTrackPitExport extends TrackPitConfig {',
-    '  customPitPoints?: CustomPitPoint[];',
-    '  leftEdgePoints?: [number, number, number][];',
-    '  rightEdgePoints?: [number, number, number][];',
-    '  curbLimitPoints?: [number, number, number][];',
-    '  leftEdgeClosed?: boolean;',
-    '  rightEdgeClosed?: boolean;',
-    '  leftStrokeLengths?: number[];',
-    '  rightStrokeLengths?: number[];',
-    '  curbStrokeLengths?: number[];',
-    '}',
-    '',
-    'export const DEFAULT_TRACK_PIT_CONFIGS: Partial<Record<GlbTrackKey, SavedTrackPitExport>> = {',
-  ];
+  const lines: string[] = [...EXPORT_HEADER_LINES];
   for (const key of GLB_TRACK_ORDER) {
-    const cfg = configs[key];
-    const pts = allPoints[key];
-    const ed = allEdges[key];
-    const hasEd = Boolean(
-      ed &&
-        ((ed.leftEdgePoints?.length ?? 0) >= 2 ||
-          (ed.rightEdgePoints?.length ?? 0) >= 2 ||
-          (ed.curbLimitPoints?.length ?? 0) >= 2)
-    );
-    if (!cfg && (!pts || pts.length < 2) && !hasEd) continue;
-    const c = cfg ?? DEFAULT_PIT_CONFIG_FALLBACK;
-    lines.push(`  ${key}: {`);
-    lines.push(`    pitSide: ${c.pitSide},`);
-    lines.push(`    pitLateralDist: ${c.pitLateralDist.toFixed(2)},`);
-    lines.push(`    pitCenterU: ${c.pitCenterU.toFixed(4)},`);
-    lines.push(`    pitLengthU: ${c.pitLengthU.toFixed(4)},`);
-    lines.push(`    rampLengthU: ${c.rampLengthU.toFixed(4)},`);
-    if (pts && pts.length >= 2) {
-      const formattedPts = pts
-        .map(
-          (p) =>
-            `{ pos: [${p.pos[0].toFixed(2)}, ${p.pos[1].toFixed(2)}, ${p.pos[2].toFixed(2)}], phase: '${p.phase}' }`
-        )
-        .join(', ');
-      lines.push(`    customPitPoints: [${formattedPts}],`);
-    }
-    if (ed?.leftEdgePoints && ed.leftEdgePoints.length >= 2) {
-      lines.push(`    leftEdgePoints: [${formatTupleList(ed.leftEdgePoints)}],`);
-      if (ed.leftEdgeClosed) lines.push(`    leftEdgeClosed: true,`);
-      if (ed.leftStrokeLengths?.length) lines.push(`    leftStrokeLengths: [${ed.leftStrokeLengths.join(', ')}],`);
-    }
-    if (ed?.rightEdgePoints && ed.rightEdgePoints.length >= 2) {
-      lines.push(`    rightEdgePoints: [${formatTupleList(ed.rightEdgePoints)}],`);
-      if (ed.rightEdgeClosed) lines.push(`    rightEdgeClosed: true,`);
-      if (ed.rightStrokeLengths?.length) lines.push(`    rightStrokeLengths: [${ed.rightStrokeLengths.join(', ')}],`);
-    }
-    if (ed?.curbLimitPoints && ed.curbLimitPoints.length >= 2) {
-      lines.push(`    curbLimitPoints: [${formatTupleList(ed.curbLimitPoints)}],`);
-      if (ed.curbStrokeLengths?.length) lines.push(`    curbStrokeLengths: [${ed.curbStrokeLengths.join(', ')}],`);
-    }
-    lines.push(`  },`);
+    lines.push(...formatTrackExportEntryLines(key, configs, allPoints, allEdges));
   }
   lines.push('};');
   lines.push('');
@@ -558,6 +606,8 @@ export default function TrackPitEditorModal({
   const [saveFeedback, setSaveFeedback] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState(false);
   const [downloadFeedback, setDownloadFeedback] = useState(false);
+  const [showExportPartsModal, setShowExportPartsModal] = useState(false);
+  const [copiedPart, setCopiedPart] = useState<number | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const [loadStatus, setLoadStatus] = useState<GlbLoadStatus>({
     phase: 'CHECKING_CACHE',
@@ -908,68 +958,52 @@ export default function TrackPitEditorModal({
     }
   }, [trackKey]);
 
-  const handleDownloadTxt = useCallback(async () => {
-    const latest = {
-      ...loadCustomPitConfigs(),
-      [trackKey]: configRef.current,
-    };
-    const latestPoints: CustomPitPointsMap = {
-      ...loadCustomPitPoints(),
-      ...(customPointsRef.current.length >= 2 ? { [trackKey]: customPointsRef.current } : {}),
-    };
-    const ed = edgesDataRef.current;
-    const hasCurrentEdges =
-      (ed.leftEdgePoints?.length ?? 0) >= 2 ||
-      (ed.rightEdgePoints?.length ?? 0) >= 2 ||
-      (ed.curbLimitPoints?.length ?? 0) >= 2;
-    const latestEdges: TrackEdgesMap = {
-      ...loadAllTrackEdges(),
-      ...(hasCurrentEdges ? { [trackKey]: ed } : {}),
-    };
-    const code = generateExportTsWithPoints(latest, latestPoints, latestEdges);
+  const handleDownloadTxt = useCallback(() => {
+    setCopiedPart(null);
+    setShowExportPartsModal(true);
+  }, []);
 
-    // 1. Mobile WebView/iframe: open native share sheet directly
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+  const handleCopyExportPart = useCallback(
+    async (partIndex: 0 | 1 | 2 | 3) => {
+      const latest = {
+        ...loadCustomPitConfigs(),
+        [trackKey]: configRef.current,
+      };
+      const latestPoints: CustomPitPointsMap = {
+        ...loadCustomPitPoints(),
+        ...(customPointsRef.current.length >= 2 ? { [trackKey]: customPointsRef.current } : {}),
+      };
+      const ed = edgesDataRef.current;
+      const hasCurrentEdges =
+        (ed.leftEdgePoints?.length ?? 0) >= 2 ||
+        (ed.rightEdgePoints?.length ?? 0) >= 2 ||
+        (ed.curbLimitPoints?.length ?? 0) >= 2;
+      const latestEdges: TrackEdgesMap = {
+        ...loadAllTrackEdges(),
+        ...(hasCurrentEdges ? { [trackKey]: ed } : {}),
+      };
+      const code = generateExportTsChunk(latest, latestPoints, latestEdges, partIndex);
+
+      let copied = false;
       try {
-        await navigator.share({
-          title: 'defaultTrackPitConfigs.txt',
-          text: code,
-        });
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(code);
+          copied = true;
+        }
+      } catch {
+        copied = false;
+      }
+      if (!copied) {
+        copied = copyTextFallback(code);
+      }
+      if (copied) {
+        setCopiedPart(partIndex + 1);
         setDownloadFeedback(true);
         window.setTimeout(() => setDownloadFeedback(false), 2600);
-        return;
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          return;
-        }
       }
-    }
-
-    // 2. Fallback: automatic clipboard copy + open data:text/plain in a new tab
-    let copied = false;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(code);
-        copied = true;
-      }
-    } catch {
-      copied = false;
-    }
-    if (!copied) {
-      copyTextFallback(code);
-    }
-
-    const link = document.createElement('a');
-    link.href = `data:text/plain;charset=utf-8,${encodeURIComponent(code)}`;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-
-    setDownloadFeedback(true);
-    window.setTimeout(() => setDownloadFeedback(false), 2600);
-  }, [trackKey]);
+    },
+    [trackKey]
+  );
 
   const handleToggleTestPit = useCallback(() => {
     setIsTestingPit((prev) => {
@@ -4069,6 +4103,67 @@ export default function TrackPitEditorModal({
                 </div>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* 4-Part Quick Copy Modal */}
+      {showExportPartsModal && (
+        <div
+          className="fixed inset-0 z-[140] bg-black/70 flex items-center justify-center p-4"
+          onClick={() => setShowExportPartsModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-zinc-950 border border-white/15 shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-white">Esporta Codice in 4 Parti</h3>
+                <p className="text-xs text-zinc-400 mt-1">
+                  Copia un blocco alla volta per restare sotto il limite degli appunti Android.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowExportPartsModal(false)}
+                className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-300 hover:text-white cursor-pointer"
+                aria-label="Chiudi modale"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5">
+              {EXPORT_PART_RANGES.map((range, idx) => {
+                const isCopied = copiedPart === range.part;
+                const names = GLB_TRACK_ORDER.slice(range.start, range.end)
+                  .map((k) => GLB_TRACKS[k].label)
+                  .join(', ');
+                return (
+                  <button
+                    key={range.part}
+                    type="button"
+                    onClick={() => handleCopyExportPart(idx as 0 | 1 | 2 | 3)}
+                    className={`w-full px-4 py-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                      isCopied
+                        ? 'bg-emerald-600 border-emerald-400 text-white'
+                        : 'bg-zinc-900 hover:bg-zinc-800 border-white/15 text-zinc-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                      <span>{isCopied ? `✓ Parte ${range.part} Copiata` : range.label}</span>
+                      {isCopied ? <Check className="w-4 h-4 shrink-0" /> : <Copy className="w-3.5 h-3.5 shrink-0 text-zinc-400" />}
+                    </div>
+                    <div className={`text-[11px] mt-1 ${isCopied ? 'text-emerald-100' : 'text-zinc-400'}`}>
+                      {names}
+                      {range.part === 1 ? ' · include intestazione import' : ''}
+                      {range.part === 4 ? ' · chiude con };' : ''}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
