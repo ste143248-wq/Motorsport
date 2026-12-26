@@ -909,12 +909,23 @@ export default function TrackPitEditorModal({
   }, [trackKey]);
 
   const handleDownloadTxt = useCallback(() => {
-    const latest = saveCustomPitConfig(trackKey, configRef.current);
-    const latestPoints = saveCustomPitPoints(trackKey, customPointsRef.current);
-    const latestEdges = saveTrackEdges(trackKey, edgesDataRef.current);
-    setSavedConfigs(latest);
-    setSavedPointsMap(latestPoints);
-    setSavedEdgesMap(latestEdges);
+    const latest = {
+      ...loadCustomPitConfigs(),
+      [trackKey]: configRef.current,
+    };
+    const latestPoints: CustomPitPointsMap = {
+      ...loadCustomPitPoints(),
+      ...(customPointsRef.current.length >= 2 ? { [trackKey]: customPointsRef.current } : {}),
+    };
+    const ed = edgesDataRef.current;
+    const hasCurrentEdges =
+      (ed.leftEdgePoints?.length ?? 0) >= 2 ||
+      (ed.rightEdgePoints?.length ?? 0) >= 2 ||
+      (ed.curbLimitPoints?.length ?? 0) >= 2;
+    const latestEdges: TrackEdgesMap = {
+      ...loadAllTrackEdges(),
+      ...(hasCurrentEdges ? { [trackKey]: ed } : {}),
+    };
     const code = generateExportTsWithPoints(latest, latestPoints, latestEdges);
     const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -3390,7 +3401,7 @@ export default function TrackPitEditorModal({
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             onClick={handleToggleMap2D}
