@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export type TrackBiome = 'HARBOUR' | 'PARK' | 'NIGHT' | 'DESERT';
+export type TrackBiome = 'HARBOUR' | 'PARK' | 'NIGHT' | 'DESERT' | 'SUNSET';
 
 function setupTex(
   canvas: HTMLCanvasElement,

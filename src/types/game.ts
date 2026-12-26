@@ -270,7 +270,7 @@ export interface Circuit {
   splinePoints: [number, number, number][]; // 3D closed track control points
   pitSplinePoints?: [number, number, number][]; // 3D pit lane polyline matching painted pit road
   mapTexture?: string; // /images/circuit-*.webp
-  mapTheme?: 'HARBOUR' | 'PARK' | 'NIGHT' | 'DESERT';
+  mapTheme?: 'HARBOUR' | 'PARK' | 'NIGHT' | 'DESERT' | 'SUNSET';
   carScale?: number;
 }
 
