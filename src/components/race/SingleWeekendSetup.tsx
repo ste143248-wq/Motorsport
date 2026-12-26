@@ -47,6 +47,25 @@ const TIMES_OF_DAY: Array<{ id: SingleWeekendTimeOfDay; label: string }> = [
   { id: 'SUNSET', label: 'Tramonto' },
 ];
 
+// Mappatura inversa modello 3D -> circuito standard (calendario Carriera,
+// mappa WMC in glbTracks.ts). Motegi, Zolder e Nürburgring NON hanno un
+// circuito standard corrispondente: sono solo modello 3D e corrono sul
+// tracciato base scelto, con giri e regole di quel tracciato.
+const GLB_TO_CIRCUIT: Partial<Record<GlbTrackKey, string>> = {
+  monza: 'monza',
+  silverstone: 'silverstone',
+  marina_bay: 'singapore',
+  suzuka: 'suzuka',
+  spa: 'spa',
+  bahrain: 'doha',
+  barcelona: 'barcelona',
+  shanghai: 'interlagos',
+  imola: 'mugello',
+  albert_park: 'blacksea',
+  hungaroring: 'vancouver',
+  yas_marina: 'dubai',
+};
+
 function getCarStars(avgChassis: number): number {
   if (avgChassis >= 84) return 5;
   if (avgChassis >= 70) return 4;
@@ -102,6 +121,16 @@ export default function SingleWeekendSetup({ onBack, onStart }: SingleWeekendSet
   const handleSelectTeam = (teamId: string) => {
     setSelectedTeamId(teamId);
     setSelectedDriverId(null);
+  };
+
+  // Sceglie il modello 3D; se ha un circuito standard corrispondente, seleziona
+  // anche quello come tracciato base (giri, lunghezza e regole della gara).
+  // Motegi, Zolder e Nürburgring non hanno circuito standard: resta il
+  // tracciato base già scelto e cambia solo il modello 3D.
+  const handleSelectGlbModel = (key: GlbTrackKey) => {
+    setGlbTrackKey(key);
+    const circuitIdForModel = GLB_TO_CIRCUIT[key];
+    if (circuitIdForModel) setCircuitId(circuitIdForModel);
   };
 
   const handleStart = () => {
@@ -224,8 +253,51 @@ export default function SingleWeekendSetup({ onBack, onStart }: SingleWeekendSet
                 ))}
               </select>
               <span className="text-[10.5px] text-zinc-500">
-                Motegi e tutti i 15 circuiti 3D sono selezionabili qui.
+                Tutti i 15 modelli 3D sono selezionabili anche dalla griglia qui sotto, incluso
+                Motegi.
               </span>
+            </div>
+          </section>
+
+          {/* Modelli 3D — tutti i 15 di glbTracks.ts */}
+          <section className="bg-zinc-950/90 border border-white/15 rounded-2xl p-3 space-y-2">
+            <SectionTitle>Modelli 3D · Tutti i circuiti (15)</SectionTitle>
+            <p className="text-[11px] text-zinc-400">
+              Tocca un modello per usarlo in gara. I modelli con un circuito standard
+              selezionano anche quel tracciato base; Motegi, Zolder e Nürburgring sono solo
+              modello 3D e corrono sul tracciato base scelto sopra (giri e regole restano
+              quelli del tracciato base).
+            </p>
+            <div className="grid grid-cols-3 lg:grid-cols-5 gap-2">
+              {GLB_TRACK_ORDER.map((key) => {
+                const glb = GLB_TRACKS[key];
+                const active = glbTrackKey === key;
+                const baseCircuitId = GLB_TO_CIRCUIT[key];
+                const baseCircuit = baseCircuitId
+                  ? CIRCUITS.find((c) => c.id === baseCircuitId)
+                  : undefined;
+                return (
+                  <button
+                    key={key}
+                    onClick={() => handleSelectGlbModel(key)}
+                    className={`text-left p-3 rounded-xl border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-rose-600/25 border-rose-500 text-white'
+                        : 'bg-zinc-900/80 border-white/10 text-zinc-200 hover:border-white/25'
+                    }`}
+                  >
+                    <div className="text-sm font-bold leading-tight">{glb.label}</div>
+                    <div className="text-[11px] text-zinc-400">
+                      {glb.country} · {glb.lengthKm} km · {glb.approxSizeMB} MB
+                    </div>
+                    <div className="text-[10px] text-amber-300/90 truncate">
+                      {baseCircuit
+                        ? `Circuito: ${baseCircuit.name}`
+                        : 'Solo modello 3D · usa il tracciato base scelto'}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </section>
 
