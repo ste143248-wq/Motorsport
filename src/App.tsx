@@ -6,6 +6,12 @@ import PreSeasonSetupScreen from './components/PreSeasonSetupScreen';
 import SeasonObjectiveModal from './components/SeasonObjectiveModal';
 import TopBar from './components/TopBar';
 import RaceWeekendModal from './components/race/RaceWeekendModal';
+import { GLB_TRACKS } from './data/glbTracks';
+import {
+  buildSingleWeekendSession,
+  type SingleWeekendConfig,
+  type SingleWeekendSession,
+} from './utils/singleWeekend';
 import CarSection, { CarSubTab, StartDesignPayload } from './components/sections/CarSection';
 import ChampionshipSection from './components/sections/ChampionshipSection';
 import DriversSection from './components/sections/DriversSection';
@@ -68,6 +74,11 @@ export default function App() {
   const [contractBlockNotice, setContractBlockNotice] = useState<string | null>(null);
   const [seasonObjectiveModalOpen, setSeasonObjectiveModalOpen] = useState(false);
 
+  // WEEKEND SINGOLO: sessione solo in memoria. È uno stato separato da `career`:
+  // l'auto-save qui sopra osserva solo `career`, quindi questa sessione non viene
+  // mai scritta in localStorage e sparisce quando si torna al menu.
+  const [singleWeekend, setSingleWeekend] = useState<SingleWeekendSession | null>(null);
+
   // Auto-save active career to localStorage
   useEffect(() => {
     if (career) {
@@ -124,6 +135,15 @@ export default function App() {
     setSavedCareer(null);
   };
 
+  const handleStartSingleWeekend = (config: SingleWeekendConfig) => {
+    setSingleWeekend(buildSingleWeekendSession(config));
+  };
+
+  const handleExitSingleWeekend = () => {
+    // Scarta la sessione transitoria senza toccare i salvataggi Carriera.
+    setSingleWeekend(null);
+  };
+
   const portraitOverlay = (
     <div className="portrait-lock-overlay fixed inset-0 z-[999] w-screen h-screen bg-zinc-950 text-zinc-100 flex-col items-center justify-center p-8 text-center gap-4">
       <div className="w-16 h-16 rounded-2xl bg-orange-500/20 border border-orange-500/50 flex items-center justify-center text-orange-400">
@@ -138,6 +158,29 @@ export default function App() {
     </div>
   );
 
+  // Weekend Singolo: il modal di gara riusa il flusso weekend esistente su una
+  // CareerState transitoria. onCompleteRace / onAbortToHQ scartano tutto.
+  if (singleWeekend) {
+    return (
+      <>
+        {portraitOverlay}
+        <RaceWeekendModal
+          career={singleWeekend.career}
+          singleWeekend={{
+            initialPhase: singleWeekend.initialPhase,
+            gridOrder: singleWeekend.gridOrder,
+            forecast: singleWeekend.forecast,
+          }}
+          glbTrackOverride={
+            singleWeekend.glbTrackKey === 'AUTO' ? null : GLB_TRACKS[singleWeekend.glbTrackKey]
+          }
+          onCompleteRace={handleExitSingleWeekend}
+          onAbortToHQ={handleExitSingleWeekend}
+        />
+      </>
+    );
+  }
+
   // Main Menu Screen
   if (!career) {
     return (
@@ -148,6 +191,7 @@ export default function App() {
           onContinueCareer={handleContinueCareer}
           onStartNewCareer={handleStartNewCareer}
           onDeleteSave={handleDeleteSave}
+          onStartSingleWeekend={handleStartSingleWeekend}
         />
       </>
     );

@@ -569,6 +569,19 @@ function getBiomePalette(biome: TrackBiome, isWet: boolean) {
       exposure: 1.08,
     };
   }
+  if (biome === 'SUNSET') {
+    // Tramonto (solo Weekend Singolo): cielo arancione, sole basso e caldo.
+    return {
+      bg: isWet ? 0x475569 : 0xea580c,
+      fog: isWet ? 0.00085 : 0.0005,
+      sunCol: isWet ? 0xe2e8f0 : 0xff8c42,
+      sunInt: isWet ? 1.1 : 1.7,
+      hemiSky: 0xfdba74,
+      hemiGround: 0x451a03,
+      hemiInt: 0.66,
+      exposure: 1.12,
+    };
+  }
   return {
     bg: isWet ? 0x334155 : 0x7fb5d5,
     fog: isWet ? 0.0009 : 0.00042,
@@ -1287,7 +1300,9 @@ function RaceCircuit3D({
         ? new THREE.Vector3(-240, 140, 180)
         : biome === 'NIGHT'
           ? new THREE.Vector3(110, 240, 130)
-          : new THREE.Vector3(180, 230, 150);
+          : biome === 'SUNSET'
+            ? new THREE.Vector3(-260, 55, 140)
+            : new THREE.Vector3(180, 230, 150);
     sunLight.position.copy(sunOffset);
     sunLight.castShadow = shadowsInit;
     sunLight.shadow.mapSize.set(2048, 2048);
@@ -1666,7 +1681,7 @@ function RaceCircuit3D({
     // 10. Biome-Specific 3D Scenography (zero fake cones)
     let waterMat: THREE.MeshStandardMaterial | null = null;
 
-    if (biome === 'PARK') {
+    if (biome === 'PARK' || biome === 'SUNSET') {
       const trunkMat = trackDisp(new THREE.MeshStandardMaterial({ color: 0x5c3d2e, roughness: 0.92 }));
       const leafMats = [
         trackDisp(new THREE.MeshStandardMaterial({ color: 0x2d6a2e, roughness: 0.85 })),

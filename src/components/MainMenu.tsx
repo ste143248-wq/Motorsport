@@ -1,3 +1,4 @@
+['successfully downloaded text file (SHA: 22c40be8539c1526692d707e4569254768409529)', '']
 import { useMemo, useState } from 'react';
 import { ArrowLeft, Database, Download, Maximize2, Play, Plus, Star, Trash2, Wrench } from 'lucide-react';
 import {
@@ -22,6 +23,7 @@ import {
 import TrackPitEditorModal from './editor/TrackPitEditorModal';
 import PreSeasonSetupScreen from './PreSeasonSetupScreen';
 import EditorSection from './sections/EditorSection';
+import SingleWeekendSetup, { type SingleWeekendConfig } from './race/SingleWeekendSetup';
 
 interface MainMenuProps {
   savedCareer: CareerState | null;
@@ -38,9 +40,10 @@ interface MainMenuProps {
     customDrivers: Driver[];
   }) => void;
   onDeleteSave: () => void;
+  onStartSingleWeekend: (config: SingleWeekendConfig) => void;
 }
 
-type MenuStep = 'TITLE' | 'TEAM_SELECT' | 'CUSTOMIZE' | 'EDITOR';
+type MenuStep = 'TITLE' | 'TEAM_SELECT' | 'CUSTOMIZE' | 'EDITOR' | 'SINGLE_WEEKEND';
 
 function getCarStars(avgChassis: number): number {
   if (avgChassis >= 84) return 5;
@@ -62,6 +65,7 @@ export default function MainMenu({
   onContinueCareer,
   onStartNewCareer,
   onDeleteSave,
+  onStartSingleWeekend,
 }: MainMenuProps) {
   const [step, setStep] = useState<MenuStep>('TITLE');
   const [selectedTier, setSelectedTier] = useState<SeriesTier>(SeriesTier.ERS);
@@ -140,6 +144,13 @@ export default function MainMenu({
           />
         </div>
       </div>
+    );
+  }
+
+  // STEP: WEEKEND SINGOLO (standalone, senza Carriera)
+  if (step === 'SINGLE_WEEKEND') {
+    return (
+      <SingleWeekendSetup onBack={() => setStep('TITLE')} onStart={onStartSingleWeekend} />
     );
   }
 
@@ -410,6 +421,13 @@ export default function MainMenu({
             <Plus className="w-5 h-5" />
             NUOVA CARRIERA
           </button>
+
+          <button
+            onClick={() => setStep('SINGLE_WEEKEND')}
+            className="w-full py-4 px-6 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-white font-display text-2xl font-bold tracking-wider flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+          >
+            🏁 WEEKEND SINGOLO
+          </button>
         </div>
 
         {/* Discreet Corner Actions: PWA Install / Fullscreen (browser only) + Database Editor */}
@@ -486,3 +504,4 @@ export default function MainMenu({
     </div>
   );
 }
+
