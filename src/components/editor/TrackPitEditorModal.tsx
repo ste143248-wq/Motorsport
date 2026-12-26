@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Copy,
   Crosshair,
+  Download,
   Loader2,
   Pencil,
   Play,
@@ -556,6 +557,7 @@ export default function TrackPitEditorModal({
   const [isTestingPit, setIsTestingPit] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState(false);
+  const [downloadFeedback, setDownloadFeedback] = useState(false);
   const [contextLost, setContextLost] = useState(false);
   const [loadStatus, setLoadStatus] = useState<GlbLoadStatus>({
     phase: 'CHECKING_CACHE',
@@ -904,6 +906,27 @@ export default function TrackPitEditorModal({
       setCopyFeedback(true);
       window.setTimeout(() => setCopyFeedback(false), 2600);
     }
+  }, [trackKey]);
+
+  const handleDownloadTxt = useCallback(() => {
+    const latest = saveCustomPitConfig(trackKey, configRef.current);
+    const latestPoints = saveCustomPitPoints(trackKey, customPointsRef.current);
+    const latestEdges = saveTrackEdges(trackKey, edgesDataRef.current);
+    setSavedConfigs(latest);
+    setSavedPointsMap(latestPoints);
+    setSavedEdgesMap(latestEdges);
+    const code = generateExportTsWithPoints(latest, latestPoints, latestEdges);
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'defaultTrackPitConfigs.txt';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setDownloadFeedback(true);
+    window.setTimeout(() => setDownloadFeedback(false), 2600);
   }, [trackKey]);
 
   const handleToggleTestPit = useCallback(() => {
@@ -3424,6 +3447,18 @@ export default function TrackPitEditorModal({
           >
             {copyFeedback ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
             {copyFeedback ? 'Codice Copiato' : 'Copia Codice Definitivo'}
+          </button>
+
+          <button
+            onClick={handleDownloadTxt}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              downloadFeedback
+                ? 'bg-emerald-600 border-emerald-400 text-white'
+                : 'bg-zinc-900 hover:bg-zinc-800 border-white/15 text-zinc-100'
+            }`}
+          >
+            {downloadFeedback ? <Check className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
+            {downloadFeedback ? 'File Scaricato' : 'Scarica File (.txt)'}
           </button>
 
           <button
